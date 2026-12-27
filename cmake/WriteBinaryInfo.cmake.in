@@ -1,0 +1,33 @@
+# Expanded at configure time, then evaluated by install(CODE) for the
+# selected configuration. Report the installed bytes, including in CPack.
+function(_adjointforge_binary_info)
+    set(libdir "@CMAKE_INSTALL_LIBDIR@")
+    set(datadir "@CMAKE_INSTALL_DATADIR@")
+    foreach(dir IN ITEMS libdir datadir)
+        if(NOT IS_ABSOLUTE "${${dir}}")
+            set(${dir} "${CMAKE_INSTALL_PREFIX}/${${dir}}")
+        endif()
+    endforeach()
+    set(name "$<TARGET_FILE_NAME:adjointforge_acceleration>")
+    file(SHA256 "$ENV{DESTDIR}${libdir}/${name}" digest)
+    set(directory "$ENV{DESTDIR}${datadir}/AdjointForge")
+    file(MAKE_DIRECTORY "${directory}")
+    set(config "${CMAKE_INSTALL_CONFIG_NAME}")
+    if(config STREQUAL "")
+        set(config default)
+    endif()
+    file(WRITE "${directory}/build-${config}.txt"
+         "version=@PROJECT_VERSION@\n"
+         "revision=@ADJOINTFORGE_SOURCE_REVISION@\n"
+         "system=@CMAKE_SYSTEM_NAME@\n"
+         "bits=@target_bits@\n"
+         "target=@adjointforge_target_name@\n"
+         "simd=@adjointforge_simd_display@\n"
+         "compiler=@CMAKE_CXX_COMPILER_ID@ @CMAKE_CXX_COMPILER_VERSION@\n"
+         "configuration=${config}\n"
+         "msvc_runtime=@adjointforge_runtime@\n"
+         "jit=@adjointforge_has_jit@\n"
+         "archive=${name}\n"
+         "sha256=${digest}\n")
+endfunction()
+_adjointforge_binary_info()

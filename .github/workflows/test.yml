@@ -26,6 +26,7 @@ jobs:
           -DADJOINTFORGE_BUILD_BENCHMARKS=ON -DADJOINTFORGE_BUILD_ACCELERATION=ON
           -DADJOINTFORGE_ENABLE_JIT=ON -DADJOINTFORGE_REQUIRE_JIT_TEST=ON
           -DEXPECTED_BITS=${{ matrix.bits }} -DCMAKE_BUILD_TYPE=Release
+          -DADJOINTFORGE_SOURCE_REVISION=${{ github.sha }}
       - run: cmake --build build --config Release
       - run: ctest --test-dir build -C Release --output-on-failure --no-tests=error
       - name: Log available SIMD and JIT results
@@ -38,12 +39,14 @@ jobs:
         run: cpack -C Release -G ZIP
       - name: Extract and relocate the package
         working-directory: build
-        run: cmake -P ../tests/check_package.cmake
+        run: cmake -DEXPECTED_REVISION=${{ github.sha }} -P ../tests/check_package.cmake
+      - name: Check target mismatch diagnostics
+        run: cmake "-DADJOINTFORGE_PREFIX=${{ github.workspace }}/build/installed" -P tests/package_compatibility.cmake
       - name: Configure an independent consumer
         run: >-
           cmake -S tests/consumer -B consumer-build ${{ matrix.platform }}
           -DCMAKE_BUILD_TYPE=Release -DEXPECTED_BITS=${{ matrix.bits }}
-          -DEXPECT_ACCELERATION=ON -DEXPECT_JIT=ON
+          -DEXPECT_ACCELERATION=ON -DEXPECT_JIT=ON -DEXPECTED_REVISION=${{ github.sha }}
           "-DCMAKE_PREFIX_PATH=${{ github.workspace }}/build/installed"
       - run: cmake --build consumer-build --config Release
       - run: ctest --test-dir consumer-build -C Release --verbose --no-tests=error

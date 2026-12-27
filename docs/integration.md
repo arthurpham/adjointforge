@@ -4,6 +4,14 @@ Start with a fixed set of payments or one vanilla option. Keep the existing
 calculation available so you can compare results on the same market snapshot
 and turn off the integration without changing callers.
 
+## Verify the build
+
+Pin a source revision, rebuild the consumer with its matching headers
+and retain the [binary build record](package-compatibility.md).
+Test a relocated installation in a separate build directory. Check
+the compiler runtime and configuration before using the package in a
+host that loads several libraries into the same process.
+
 ## Keep the pricing boundary small
 
 1. Link [the package](installation.md) privately. Keep the public inputs and

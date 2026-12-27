@@ -18,6 +18,15 @@ if(NOT CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
     return()
 endif()
 
+set(ADJOINTFORGE_SOURCE_REVISION "" CACHE STRING "Full Git commit ID of the packaged source, if known")
+if(NOT ADJOINTFORGE_SOURCE_REVISION STREQUAL "")
+    string(LENGTH "${ADJOINTFORGE_SOURCE_REVISION}" revision_length)
+    if(NOT ADJOINTFORGE_SOURCE_REVISION MATCHES "^[0-9a-fA-F]+$" OR
+       NOT (revision_length EQUAL 40 OR revision_length EQUAL 64))
+        message(FATAL_ERROR "ADJOINTFORGE_SOURCE_REVISION must be a full hexadecimal Git commit ID")
+    endif()
+endif()
+
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 set(package_dir "${CMAKE_INSTALL_LIBDIR}/cmake/AdjointForge")
@@ -37,6 +46,9 @@ if(ADJOINTFORGE_BUILD_ACCELERATION AND ADJOINTFORGE_ENABLE_JIT AND
    ADJOINTFORGE_ENABLE_SIMD AND ADJOINTFORGE_CAN_BUILD_SSE2 AND
    (WIN32 OR (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SIZEOF_VOID_P EQUAL 8)))
     set(adjointforge_has_jit ON)
+endif()
+if(ADJOINTFORGE_BUILD_ACCELERATION)
+    include(cmake/BinaryInfo.cmake)
 endif()
 configure_package_config_file(cmake/AdjointForgeConfig.cmake.in
     "${CMAKE_CURRENT_BINARY_DIR}/AdjointForgeConfig.cmake"
@@ -243,7 +255,6 @@ endif()
 set(CPACK_GENERATOR ZIP)
 set(CPACK_PACKAGE_FILE_NAME "AdjointForge-${PROJECT_VERSION}-dev")
 if(ADJOINTFORGE_BUILD_ACCELERATION)
-    math(EXPR target_bits "8 * ${CMAKE_SIZEOF_VOID_P}")
     string(APPEND CPACK_PACKAGE_FILE_NAME "-${CMAKE_SYSTEM_NAME}-${target_bits}bit-${CMAKE_CXX_COMPILER_ID}")
     if(adjointforge_has_jit)
         string(APPEND CPACK_PACKAGE_FILE_NAME "-jit")
