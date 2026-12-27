@@ -1,4 +1,4 @@
-#include <adjointforge/acceleration.hpp>
+#include <adjointforge/parallel.hpp>
 #include <vector>
 
 int main() {
@@ -12,6 +12,9 @@ int main() {
     auto scratch = a.createWorkspace();
     std::vector<double> inputs(17, 3.0), values(17), gradients(17);
     a.evaluate(scratch, inputs, 17, values, &gradients);
+    adjointforge::ParallelEvaluator pool(a, 2, adjointforge::WorkspaceMode::valuesAndGradients, 1);
+    inputs.assign(17, 4.0);
+    pool.evaluate(inputs, inputs.size(), values, &gradients);
     for (std::size_t i = 0; i < inputs.size(); ++i)
-        if (values[i] != 9.0 || gradients[i] != 6.0) return 1;
+        if (values[i] != 16.0 || gradients[i] != 8.0) return 1;
 }

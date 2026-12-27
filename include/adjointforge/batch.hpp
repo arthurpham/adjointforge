@@ -32,6 +32,15 @@ inline void validateBatch(const Function& f, const Workspace& w,
         throw std::invalid_argument("Incorrect batch buffer size");
 }
 
+inline void invalidateRows(const Function& f, std::size_t row, std::size_t end,
+                           std::vector<double>& values, std::vector<double>* gradients) {
+    const auto missing = std::numeric_limits<double>::quiet_NaN();
+    const auto m = f.outputCount(), n = f.inputCount();
+    std::fill_n(values.data() + row * m, (end - row) * m, missing);
+    if (gradients && n)
+        std::fill_n(gradients->data() + row * n, (end - row) * n, missing);
+}
+
 inline void scalarRows(const Function& f, Workspace& w,
                        const std::vector<double>& inputs, std::size_t rows,
                        std::vector<double>& values, std::vector<double>* gradients,
@@ -52,10 +61,7 @@ inline void scalarRows(const Function& f, Workspace& w,
         }
     } catch (...) {
         // Keep completed rows and invalidate the entire uncomputed suffix.
-        const auto missing = std::numeric_limits<double>::quiet_NaN();
-        std::fill_n(values.data() + row * m, (rows - row) * m, missing);
-        if (gradients && n)
-            std::fill_n(gradients->data() + row * n, (rows - row) * n, missing);
+        invalidateRows(f, row, rows, values, gradients);
         throw;
     }
 }

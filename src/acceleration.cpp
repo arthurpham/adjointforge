@@ -142,20 +142,33 @@ BatchWorkspace Accelerator::createWorkspace(WorkspaceMode mode) const {
 void Accelerator::evaluate(BatchWorkspace& w, const std::vector<double>& inputs,
                            std::size_t rows, std::vector<double>& values,
                            std::vector<double>* gradients, std::size_t output) const {
+    validate(w, inputs, rows, values, gradients, output);
+    evaluateRange(w, inputs, 0, rows, values, gradients, output);
+}
+
+void Accelerator::validate(const BatchWorkspace& w, const std::vector<double>& inputs,
+                           std::size_t rows, const std::vector<double>& values,
+                           const std::vector<double>* gradients, std::size_t output) const {
     if (w.plan_ != plan_) throw std::invalid_argument("Incompatible accelerator workspace");
+    detail::validateBatch(plan_->function, w.scalar_, inputs, rows, values, gradients, output);
+}
+
+// The complete batch is checked before any worker receives its partition.
+// A scalar retry writes only within [row, end), even on failure.
+void Accelerator::evaluateRange(BatchWorkspace& w, const std::vector<double>& inputs,
+                                std::size_t row, std::size_t end, std::vector<double>& values,
+                                std::vector<double>* gradients, std::size_t output) const {
     const auto& f = plan_->function;
-    detail::validateBatch(f, w.scalar_, inputs, rows, values, gradients, output);
     const auto& p = *f.program_;
     const auto lanes = width();
     const auto m = f.outputCount();
-    std::size_t row = 0;
     if (plan_->target.kernel) {
         const detail::Block block{p, w.values_.data(), gradients ? w.adjoints_.data() : nullptr, output, plan_->native.get()};
         // Publish only complete, successful blocks. If any lane failed,
         // replay the current block in row order for the precise exception
         // and the same valid prefix / NaN suffix as evaluateBatch.
         try {
-            for (; rows - row >= lanes; row += lanes) {
+            for (; end - row >= lanes; row += lanes) {
                 for (std::size_t i = 0; i < p.inputs; ++i)
                     for (std::size_t j = 0; j < lanes; ++j)
                         block.values[i * lanes + j] = detail::inputValue(inputs[(row + j) * p.inputs + i]);
@@ -172,10 +185,15 @@ void Accelerator::evaluate(BatchWorkspace& w, const std::vector<double>& inputs,
             // Recover from the first unpublished row below.
         } catch (const std::overflow_error&) {
             // The scalar path distinguishes domain errors and overflow.
+        } catch (...) {
+            // Even failure to allocate an exception must not leave the
+            // unfinished partition looking valid.
+            detail::invalidateRows(f, row, end, values, gradients);
+            throw;
         }
     }
-    if (row < rows)
-        detail::scalarRows(f, w.scalar_, inputs, rows, values, gradients, output, row);
+    if (row < end)
+        detail::scalarRows(f, w.scalar_, inputs, end, values, gradients, output, row);
 }
 
 } // namespace adjointforge
