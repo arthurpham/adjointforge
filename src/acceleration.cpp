@@ -142,38 +142,52 @@ BatchWorkspace Accelerator::createWorkspace(WorkspaceMode mode) const {
 void Accelerator::evaluate(BatchWorkspace& w, const std::vector<double>& inputs,
                            std::size_t rows, std::vector<double>& values,
                            std::vector<double>* gradients, std::size_t output) const {
-    const detail::BatchRequest job{inputs, values, gradients, output};
-    validate(w, job, rows);
-    evaluateRange(w, job, 0, rows);
+    run(w, detail::vectorBatch(inputs, rows, values, gradients, output));
 }
 
 void Accelerator::evaluateVjp(BatchWorkspace& w, const std::vector<double>& inputs,
                               std::size_t rows, std::vector<double>& values,
                               const std::vector<double>& seeds, std::vector<double>& gradients) const {
-    const detail::BatchRequest job{inputs, values, &gradients, 0, &seeds};
-    validate(w, job, rows);
-    evaluateRange(w, job, 0, rows);
+    run(w, detail::vectorBatch(inputs, rows, values, &gradients, 0, &seeds));
 }
 
-void Accelerator::validate(const BatchWorkspace& w, const detail::BatchRequest& job,
-                           std::size_t rows) const {
+void Accelerator::evaluate(BatchWorkspace& w, BatchView batch) const {
+    run(w, {batch, std::nullopt, 0});
+}
+
+void Accelerator::evaluate(BatchWorkspace& w, BatchView batch, BufferView gradients,
+                           std::size_t output) const {
+    run(w, {batch, gradients, output});
+}
+
+void Accelerator::evaluateVjp(BatchWorkspace& w, BatchView batch, ConstBufferView seeds,
+                              BufferView gradients) const {
+    run(w, {batch, gradients, 0, seeds});
+}
+
+void Accelerator::run(BatchWorkspace& w, const detail::BatchRequest& job) const {
+    validate(w, job);
+    evaluateRange(w, job, 0, job.batch.rows);
+}
+
+void Accelerator::validate(const BatchWorkspace& w, const detail::BatchRequest& job) const {
     if (w.plan_ != plan_) throw std::invalid_argument("Incompatible accelerator workspace");
-    detail::validateBatch(plan_->function, w.scalar_, job, rows);
+    detail::validateBatch(plan_->function, w.scalar_, job);
 }
 
 // The complete batch is checked before any worker receives its partition.
 // A scalar retry writes only within [row, end), even on failure.
 void Accelerator::evaluateRange(BatchWorkspace& w, const detail::BatchRequest& job,
                                 std::size_t row, std::size_t end) const {
-    const auto& inputs = job.inputs;
-    auto& values = job.values;
-    auto* gradients = job.gradients;
+    const auto* inputs = job.batch.inputs.data;
+    auto* values = job.batch.values.data;
+    auto* gradients = job.gradients ? job.gradients->data : nullptr;
     const auto& f = plan_->function;
     const auto& p = *f.program_;
     const auto lanes = width();
     const auto m = f.outputCount();
     if (plan_->target.kernel) {
-        detail::Block block{p, w.values_.data(), gradients ? w.adjoints_.data() : nullptr,
+        detail::Block block{p, w.values_.data(), job.gradients ? w.adjoints_.data() : nullptr,
                             job.output, plan_->native.get(), nullptr};
         // Publish only complete, successful blocks. If any lane failed,
         // replay the current block in row order for the precise exception
@@ -183,7 +197,7 @@ void Accelerator::evaluateRange(BatchWorkspace& w, const detail::BatchRequest& j
                 for (std::size_t i = 0; i < p.inputs; ++i)
                     for (std::size_t j = 0; j < lanes; ++j)
                         block.values[i * lanes + j] = detail::inputValue(inputs[(row + j) * p.inputs + i]);
-                if (job.seeds) block.seeds = job.seeds->data() + row * m;
+                if (job.seeds) block.seeds = job.seeds->data + row * m;
                 plan_->target.kernel(block);
                 for (std::size_t i = 0; i < m; ++i)
                     for (std::size_t j = 0; j < lanes; ++j)
@@ -191,7 +205,7 @@ void Accelerator::evaluateRange(BatchWorkspace& w, const detail::BatchRequest& j
                 if (gradients)
                     for (std::size_t i = 0; i < p.inputs; ++i)
                         for (std::size_t j = 0; j < lanes; ++j)
-                            (*gradients)[(row + j) * p.inputs + i] = block.adjoints[i * lanes + j];
+                            gradients[(row + j) * p.inputs + i] = block.adjoints[i * lanes + j];
             }
         } catch (const std::domain_error&) {
             // Recover from the first unpublished row below.

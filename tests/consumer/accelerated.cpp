@@ -12,6 +12,7 @@ int main() {
     auto scratch = a.createWorkspace();
     std::vector<double> inputs(17, 3.0), values(17), gradients(17);
     a.evaluate(scratch, inputs, 17, values, &gradients);
+    if (values.front() != 9.0 || gradients.back() != 6.0) return 4;
     adjointforge::ParallelEvaluator pool(a, 2, adjointforge::WorkspaceMode::valuesAndGradients, 1);
     inputs.assign(17, 4.0);
     pool.evaluate(inputs, inputs.size(), values, &gradients);
@@ -20,4 +21,9 @@ int main() {
     const std::vector<double> weights(inputs.size(), -2.0);
     pool.evaluateVjp(inputs, inputs.size(), values, weights, gradients);
     if (gradients.front() != -16.0 || gradients.back() != -16.0) return 3;
+    const double data[] = {3.0, 4.0};
+    double prices[2]{}, risk[2]{};
+    const adjointforge::BatchView batch{2, {data, 2}, {prices, 2}};
+    pool.evaluateVjp(batch, batch.inputs, {risk, 2});
+    if (prices[0] != 9.0 || prices[1] != 16.0 || risk[0] != 18.0 || risk[1] != 32.0) return 5;
 }

@@ -30,8 +30,8 @@ public:
 class Accelerator {
     friend struct detail::ParallelState;
     std::shared_ptr<const detail::Execution> plan_;
-    void validate(const BatchWorkspace& scratch, const detail::BatchRequest& job,
-                  std::size_t rows) const;
+    void validate(const BatchWorkspace& scratch, const detail::BatchRequest& job) const;
+    void run(BatchWorkspace& scratch, const detail::BatchRequest& job) const;
     void evaluateRange(BatchWorkspace& scratch, const detail::BatchRequest& job,
                        std::size_t begin, std::size_t end) const;
 public:
@@ -46,6 +46,12 @@ public:
     std::size_t width() const noexcept;
     std::uint64_t workspaceBytes(WorkspaceMode mode = WorkspaceMode::valuesAndGradients) const noexcept;
     BatchWorkspace createWorkspace(WorkspaceMode mode = WorkspaceMode::valuesAndGradients) const;
+
+    void evaluate(BatchWorkspace& scratch, BatchView batch) const;
+    void evaluate(BatchWorkspace& scratch, BatchView batch,
+                  BufferView gradients, std::size_t output = 0) const;
+    void evaluateVjp(BatchWorkspace& scratch, BatchView batch, ConstBufferView seeds,
+                     BufferView gradients) const;
 
     void evaluate(BatchWorkspace& scratch, const std::vector<double>& inputs,
                   std::size_t rows, std::vector<double>& values,

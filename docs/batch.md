@@ -105,3 +105,52 @@ inside the recorded model if the weights themselves depend on the inputs.
 
 See the [portfolio benchmark](../benchmarks/portfolio.md) for a 12-bond
 example with an independent check of each sensitivity.
+
+## Caller-owned arrays
+
+Use `BatchView` for contiguous arrays, an existing C++ library's buffers,
+or a slice of a larger allocation. Sizes count doubles. The view types
+carry no ownership and require only C++17.
+
+```cpp
+#include <adjointforge/parallel.hpp>
+
+int main() {
+    namespace af = adjointforge;
+    af::Recorder r;
+    auto x = r.input();
+    const auto f = r.finalize({x * x, x + 1.0});
+    const double inputs[] = {3, 4};
+    double prices[4]{}, risk[2]{};
+    const double positions[] = {2, -1, 0.5, 3};
+    const af::BatchView batch{2, {inputs, 2}, {prices, 4}};
+    const af::BufferView gradient{risk, 2};
+
+    auto w = f.createWorkspace();
+    af::evaluateBatch(f, w, batch);                  // values only
+    af::evaluateBatch(f, w, batch, gradient, 1);     // second output
+
+    const af::Accelerator a(f, af::Backend::automatic, af::Compilation::jit);
+    auto scratch = a.createWorkspace();
+    a.evaluateVjp(scratch, batch, {positions, 4}, gradient);
+    return risk[0] == 11 && risk[1] == 7 ? 0 : 1;
+}
+```
+
+For the core alone, include `<adjointforge/batch.hpp>` and use
+`af::evaluateBatchVjp(f, w, batch, {positions, 4}, gradient)`. The parallel
+API accepts `pool.evaluate(batch, gradient, 1)` and
+`pool.evaluateVjp(batch, {positions, 4}, gradient)`. All variants use the
+same validation and numerical error handling as the vector versions.
+
+- Keep every referenced array alive, contiguous, correctly aligned for
+  `double` and large enough for the declared element count. No special SIMD
+  alignment is needed. A null pointer is valid only for a zero-length view.
+- Provide exactly the required row-major lengths. Each view is bounded by
+  `PTRDIFF_MAX` bytes. The library checks shape, alignment and address
+  arithmetic. It cannot verify the actual size or lifetime of an allocation.
+- Writable ranges cannot overlap any other range, even by one element.
+  Adjacent ranges in one allocation are valid. Inputs and weights may overlap
+  each other. Do not write to the arrays concurrently with evaluation.
+- The views avoid copying caller arrays into staging vectors. The SIMD
+  kernel still gathers lanes into its prepared workspace.

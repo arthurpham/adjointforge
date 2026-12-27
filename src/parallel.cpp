@@ -10,7 +10,6 @@ namespace adjointforge {
 namespace detail {
 
 struct ParallelState {
-    using Buffer = std::vector<double>;
     using Job = BatchRequest;
     struct Worker {
         BatchWorkspace scratch;
@@ -82,9 +81,10 @@ struct ParallelState {
         }
     }
 
-    void evaluate(const Job& job, Index rows) {
+    void evaluate(const Job& job) {
         std::lock_guard<std::mutex> call(calls);
-        model.validate(workers.front().scratch, job, rows);
+        model.validate(workers.front().scratch, job);
+        const auto rows = job.batch.rows;
         const auto width = model.width();
         const auto blocks = rows / width;
         // Round the requested grain up to a whole vector without adding
@@ -125,13 +125,13 @@ struct ParallelState {
         for (Index i = 0; i < active; ++i) {
             const auto& w = workers[i];
             if (!w.error) continue;
-            const auto invalidate = [&](Buffer& buffer) {
-                const auto offset = w.end * (buffer.size() / rows);
-                if (offset < buffer.size())
-                    std::fill_n(buffer.data() + offset, buffer.size() - offset,
+            const auto invalidate = [&](BufferView buffer) {
+                const auto offset = w.end * (buffer.size / rows);
+                if (offset < buffer.size)
+                    std::fill_n(buffer.data + offset, buffer.size - offset,
                                 std::numeric_limits<double>::quiet_NaN());
             };
-            invalidate(job.values);
+            invalidate(job.batch.values);
             if (job.gradients) invalidate(*job.gradients);
             std::rethrow_exception(w.error);
         }
@@ -154,15 +154,30 @@ std::size_t ParallelEvaluator::workers() const noexcept {
 void ParallelEvaluator::evaluate(const std::vector<double>& inputs, std::size_t rows,
                                  std::vector<double>& values, std::vector<double>* gradients,
                                  std::size_t output) {
-    if (!state_) throw std::logic_error("Moved parallel evaluator");
-    state_->evaluate({inputs, values, gradients, output}, rows);
+    run(detail::vectorBatch(inputs, rows, values, gradients, output));
 }
 
 void ParallelEvaluator::evaluateVjp(const std::vector<double>& inputs, std::size_t rows,
                                     std::vector<double>& values, const std::vector<double>& seeds,
                                     std::vector<double>& gradients) {
+    run(detail::vectorBatch(inputs, rows, values, &gradients, 0, &seeds));
+}
+
+void ParallelEvaluator::evaluate(BatchView batch) {
+    run({batch, std::nullopt, 0});
+}
+
+void ParallelEvaluator::evaluate(BatchView batch, BufferView gradients, std::size_t output) {
+    run({batch, gradients, output});
+}
+
+void ParallelEvaluator::evaluateVjp(BatchView batch, ConstBufferView seeds, BufferView gradients) {
+    run({batch, gradients, 0, seeds});
+}
+
+void ParallelEvaluator::run(const detail::BatchRequest& job) {
     if (!state_) throw std::logic_error("Moved parallel evaluator");
-    state_->evaluate({inputs, values, &gradients, 0, &seeds}, rows);
+    state_->evaluate(job);
 }
 
 } // namespace adjointforge
