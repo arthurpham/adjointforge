@@ -6,11 +6,13 @@
 namespace adjointforge {
 
 class Tape;
+namespace detail { struct Record; }
 
 // A handle owns its recording, so neither the recorder's address nor the
 // vector's storage is part of the lifetime contract.
 class Scalar {
     friend class Tape;
+    friend struct detail::Record;
     std::shared_ptr<detail::Graph> graph_;
     detail::Index id_;
 

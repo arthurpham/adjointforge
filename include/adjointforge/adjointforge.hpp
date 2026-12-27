@@ -1,7 +1,7 @@
 #pragma once
 
 #include "function.hpp"
-#include "scalar.hpp"
+#include "operations.hpp"
 
 namespace adjointforge {
 

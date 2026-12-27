@@ -53,6 +53,8 @@ if(BUILD_TESTING)
     adjointforge_add_test(allocations tests/allocations.cpp)
     adjointforge_add_test(unary tests/unary.cpp)
     adjointforge_add_test(option_risk tests/black_scholes.cpp)
+    adjointforge_add_test(binary_math tests/binary.cpp)
+    adjointforge_add_test(selection tests/selection.cpp)
 endif()
 
 option(ADJOINTFORGE_BUILD_EXAMPLES "Build the option pricing example" OFF)

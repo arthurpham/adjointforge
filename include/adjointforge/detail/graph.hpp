@@ -1,5 +1,6 @@
 #pragma once
 
+#include "binary.hpp"
 #include "unary.hpp"
 #include <cmath>
 #include <cstddef>
@@ -10,14 +11,31 @@
 namespace adjointforge::detail {
 
 using Index = std::size_t;
-enum class Op : unsigned char { input, constant, unary, add, sub, mul, div };
+enum class Op : unsigned char { input, constant, unary, add, sub, mul, div, binary, compare, choose, fused };
+enum class Comparison : unsigned char { lt, le, eq, ne, gt, ge };
+
+inline bool compare(Comparison op, double x, double y) {
+    switch (op) {
+    case Comparison::lt: return x < y;
+    case Comparison::le: return x <= y;
+    case Comparison::eq: return x == y;
+    case Comparison::ne: return x != y;
+    case Comparison::gt: return x > y;
+    case Comparison::ge: return x >= y;
+    }
+    throw std::logic_error("Unknown comparison");
+}
 
 struct Node {
-    Index a, b;
+    Index a, b, c = 0;
     double literal;
     Unary unary;
+    Binary binary = Binary::power;
+    Comparison comparison = Comparison::lt;
     Op op;
     bool active = false;
+
+    bool ternary() const noexcept { return op == Op::choose || op == Op::fused; }
 
     Node(Op kind, Index first = 0, Index second = 0, double value = 0.0,
          Unary function = Unary::neg)
@@ -54,6 +72,7 @@ struct Program {
             if (n.op == Op::constant) continue;
             used[n.a] = 1;
             if (n.op != Op::unary) used[n.b] = 1;
+            if (n.ternary()) used[n.c] = 1;
         }
 
         nodes.reserve(count);
@@ -71,6 +90,10 @@ struct Program {
                     if (n.op != Op::unary) {
                         n.b = slot[n.b];
                         n.active = n.active || nodes[n.b].active;
+                    }
+                    if (n.ternary()) {
+                        n.c = slot[n.c];
+                        n.active = n.active || nodes[n.c].active;
                     }
                 }
                 slot[i] = nodes.size();
