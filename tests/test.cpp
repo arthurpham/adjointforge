@@ -17,7 +17,26 @@ void rejects(F f) {
     throw std::runtime_error("Expected invalid_argument");
 }
 
+// Exact powers of two isolate range loss from rounding error.
+void divisionRange() {
+    adjointforge::Tape tape;
+    auto x = tape.input();
+    auto y = tape.input();
+    auto ratio = x / y;
+    auto scaled = [&](double a, double b, double seed, double dy) {
+        auto shifted = ratio - tape.constant(a / b);
+        auto r = tape.evaluate(shifted * tape.constant(seed), {a, b});
+        if (r.value != 0.0 || r.gradient.at(0) != seed / b || r.gradient.at(1) != dy)
+            throw std::runtime_error("Division pullback lost exponent range");
+    };
+    scaled(0x1p960, 0x1p400, 0x1p560, -0x1p720);      // product overflows
+    scaled(0x1p-960, 0x1p-400, 0x1p-560, -0x1p-720); // product underflows
+    scaled(0x1p-950, -0x1p150, 0x1p800, -0x1p-450);  // quotient rounds to zero
+    scaled(6.0, -2.0, -3.0, 4.5);
+}
+
 int main() {
+    divisionRange();
     adjointforge::Tape tape, other;
     auto x = tape.input();
     auto y = tape.input();
