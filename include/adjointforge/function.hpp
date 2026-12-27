@@ -1,0 +1,187 @@
+#pragma once
+
+#include "detail/division.hpp"
+#include "detail/graph.hpp"
+#include <algorithm>
+#include <initializer_list>
+#include <memory>
+#include <type_traits>
+
+namespace adjointforge {
+
+// Scratch memory for one evaluation stream. The workspace holds its program
+// alive and can be reused after a failed forward or reverse pass.
+class Workspace {
+    friend class Function;
+    using Index = detail::Index;
+    enum class State { empty, inputs, values, gradients };
+    State state_ = State::empty;
+    std::shared_ptr<const detail::Program> program_;
+    std::vector<double> values_;
+    std::vector<double> adjoints_;
+
+    explicit Workspace(std::shared_ptr<const detail::Program> program)
+        : program_(std::move(program)), values_(program_->nodes.size()),
+          adjoints_(values_.size()) {}
+
+public:
+    Workspace(const Workspace&) = default;
+    Workspace(Workspace&&) noexcept = default;
+
+    // Keep the program and both buffers together if copying runs out of memory.
+    Workspace& operator=(Workspace other) noexcept {
+        std::swap(state_, other.state_);
+        program_.swap(other.program_);
+        values_.swap(other.values_);
+        adjoints_.swap(other.adjoints_);
+        return *this;
+    }
+
+    void setInputs(const double* data, Index count) {
+        state_ = State::empty;
+        if (!program_) throw std::logic_error("Moved workspace");
+        if (count != program_->inputs || (!data && count))
+            throw std::invalid_argument("Wrong input buffer or count");
+        for (Index i = 0; i < count; ++i)
+            values_[i] = detail::inputValue(data[i]);
+        state_ = State::inputs;
+    }
+    void setInputs(std::initializer_list<double> inputs) {
+        setInputs(inputs.begin(), inputs.size());
+    }
+    void setInputs(const std::vector<double>& inputs) {
+        setInputs(inputs.data(), inputs.size());
+    }
+
+    double value(Index output = 0) const {
+        if (!program_ || state_ < State::values)
+            throw std::logic_error("Run forward before reading values");
+        return values_[program_->outputs.at(output)];
+    }
+    double gradient(Index input) const {
+        if (!program_ || state_ != State::gradients)
+            throw std::logic_error("Run reverse before reading gradients");
+        if (input >= program_->inputs) throw std::out_of_range("Input index");
+        return adjoints_[input];
+    }
+};
+
+class Function {
+    friend class Tape;
+    using Index = detail::Index;
+    using State = Workspace::State;
+    std::shared_ptr<const detail::Program> program_;
+
+    explicit Function(std::shared_ptr<const detail::Program> program)
+        : program_(std::move(program)) {}
+
+    void require(const Workspace& w, State minimum) const {
+        if (program_ != w.program_) throw std::invalid_argument("Incompatible workspace");
+        if (w.state_ < minimum) throw std::logic_error("Missing inputs or forward values");
+    }
+
+    void resetAdjoints(Workspace& w) const {
+        require(w, State::values);
+        w.state_ = State::values;
+        std::fill(w.adjoints_.begin(), w.adjoints_.end(), 0.0);
+    }
+
+    void propagate(Workspace& w) const {
+        using detail::Op;
+        const auto& nodes = program_->nodes;
+        const auto& v = w.values_;
+        auto& adj = w.adjoints_;
+        auto add = [&](Index slot, double delta) {
+            if (nodes[slot].active) adj[slot] = detail::checked(adj[slot] + delta);
+        };
+        for (Index i = nodes.size(); i-- > inputCount();) {
+            const auto& n = nodes[i];
+            const double d = adj[i];
+            if (d == 0.0 || !n.active) continue;
+            const auto a = n.a, b = n.b;
+            // Identical operands cancel exactly. Accumulating each term can
+            // erase an existing gradient or overflow before cancellation.
+            if (a == b && (n.op == Op::sub || n.op == Op::div)) continue;
+            switch (n.op) {
+            case Op::input:
+            case Op::constant: break;
+            case Op::unary:
+                add(a, detail::unaryPullback(n.unary, v[a], v[i], d));
+                break;
+            case Op::add: add(a, d); add(b, d); break;
+            case Op::sub: add(a, d); add(b, -d); break;
+            case Op::mul: add(a, d * v[b]); add(b, d * v[a]); break;
+            case Op::div:
+                add(a, d / v[b]);
+                add(b, -detail::denominatorContribution(d, v[a], v[b], v[i]));
+                break;
+            }
+        }
+        w.state_ = State::gradients;
+    }
+
+public:
+    Function(const Function&) = default;
+    Function& operator=(const Function&) = default;
+
+    Index inputCount() const noexcept { return program_->inputs; }
+    Index outputCount() const noexcept { return program_->outputs.size(); }
+    Index nodeCount() const noexcept { return program_->nodes.size(); }
+
+    Workspace createWorkspace() const { return Workspace(program_); }
+
+    void forward(Workspace& w) const {
+        using detail::Op;
+        require(w, State::inputs);
+        w.state_ = State::inputs;
+        auto& v = w.values_;
+        for (Index i = inputCount(); i < nodeCount(); ++i) {
+            const auto& n = program_->nodes[i];
+            const auto a = n.a, b = n.b;
+            switch (n.op) {
+            case Op::input: break;
+            case Op::constant: v[i] = n.literal; break;
+            case Op::unary: v[i] = detail::unaryValue(n.unary, v[a]); break;
+            case Op::add: v[i] = v[a] + v[b]; break;
+            case Op::sub: v[i] = v[a] - v[b]; break;
+            case Op::mul: v[i] = v[a] * v[b]; break;
+            case Op::div:
+                if (v[b] == 0.0) throw std::domain_error("Division by zero");
+                v[i] = v[a] / v[b];
+                break;
+            }
+            detail::checked(v[i]);
+        }
+        w.state_ = State::values;
+    }
+
+    // One row of the Jacobian.
+    void reverse(Workspace& w, Index output = 0) const {
+        resetAdjoints(w);
+        w.adjoints_[program_->outputs.at(output)] = 1.0;
+        propagate(w);
+    }
+
+    // Floating point arguments are seeds, never implicit output indices.
+    template<class T, std::enable_if_t<std::is_floating_point_v<T>, int> = 0>
+    void reverse(Workspace&, T) const = delete;
+
+    // Vector-Jacobian product. Multiple outputs can refer to the same node.
+    void reverse(Workspace& w, const double* seeds, Index count) const {
+        resetAdjoints(w);
+        if (!seeds || count != outputCount()) throw std::invalid_argument("Wrong seed buffer or count");
+        for (Index i = 0; i < count; ++i) {
+            auto& d = w.adjoints_[program_->outputs[i]];
+            d = detail::checked(d + detail::inputValue(seeds[i]));
+        }
+        propagate(w);
+    }
+    void reverse(Workspace& w, std::initializer_list<double> seeds) const {
+        reverse(w, seeds.begin(), seeds.size());
+    }
+    void reverse(Workspace& w, const std::vector<double>& seeds) const {
+        reverse(w, seeds.data(), seeds.size());
+    }
+};
+
+} // namespace adjointforge

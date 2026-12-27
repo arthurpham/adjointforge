@@ -48,4 +48,8 @@ if(BUILD_TESTING)
     endfunction()
 
     adjointforge_add_test(adjointforge_tests tests/test.cpp)
+    adjointforge_add_test(contracts tests/contracts.cpp)
+    adjointforge_add_test(replay tests/replay.cpp)
+    adjointforge_add_test(allocations tests/allocations.cpp)
+    adjointforge_add_test(unary tests/unary.cpp)
 endif()
