@@ -14,6 +14,7 @@ foreach(path IN ITEMS
         include/adjointforge/acceleration.hpp
         include/adjointforge/jvp.hpp
         include/adjointforge/checkpoint.hpp
+        include/adjointforge/sparse.hpp
         include/adjointforge/tuning.hpp
         include/adjointforge/parallel.hpp
         include/adjointforge/buffer.hpp

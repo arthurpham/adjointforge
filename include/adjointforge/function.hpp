@@ -82,6 +82,7 @@ class Function {
     friend class JvpAccelerator;
     friend class ValuePlan;
     friend class CheckpointPlan;
+    friend class SparseJacobian;
     friend class AcceleratorCache;
     friend class SecondOrder;
     friend Function optimize(const Function&);

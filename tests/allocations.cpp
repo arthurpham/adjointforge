@@ -1,6 +1,7 @@
 #include <adjointforge/second_order.hpp>
 #include <adjointforge/compact.hpp>
 #include <adjointforge/checkpoint.hpp>
+#include <adjointforge/sparse.hpp>
 #include <adjointforge/batch.hpp>
 #ifdef AF_TEST_ACCELERATION
 #include <adjointforge/cache.hpp>
@@ -96,6 +97,9 @@ int main() {
     auto minimal = compact.createWorkspace();
     const adjointforge::CheckpointPlan checkpoint(f, 1);
     auto blocks = checkpoint.createWorkspace();
+    const adjointforge::SparseJacobian sparse(f);
+    auto sparseScratch = sparse.createWorkspace();
+    std::vector<double> entries(sparse.nonzeros()), totals(f.outputCount());
     const auto before = allocations;
     for (int i = 1; i <= 1000; ++i) {
         point[0] = i;
@@ -109,6 +113,8 @@ int main() {
         f.jvp(w, direction, derivative);
         if (derivative[0] != 6 - i || derivative[1] != 1) return 1;
         f.jacobian(w, matrix);
+        sparse.evaluate(sparseScratch, point, totals, entries);
+        if (entries != matrix || totals[0] != i*3.0 || totals[1] != i+3.0) return 1;
         if (matrix[0] != 3 || matrix[1] != i || matrix[2] != 1 || matrix[3] != 1) return 1;
         f.reverse(w);
         if (w.gradient(1) != i) return 1;

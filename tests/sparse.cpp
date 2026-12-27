@@ -1,0 +1,213 @@
+#include <adjointforge/sparse.hpp>
+#include <adjointforge/optimize.hpp>
+#include <adjointforge/serialization.hpp>
+#include <algorithm>
+#include <cmath>
+#include <future>
+#include <limits>
+#include <random>
+#include <stdexcept>
+#include <utility>
+#include <vector>
+
+namespace {
+namespace af = adjointforge;
+using Index = std::size_t;
+using Buffer = std::vector<double>;
+using Indices = std::vector<Index>;
+using Invalid = std::invalid_argument;
+
+void check(bool valid, const char* message) {
+    if (!valid) throw std::runtime_error(message);
+}
+
+template<class Error, class F>
+void rejects(F action) {
+    try { action(); }
+    catch (const Error&) { return; }
+    throw std::runtime_error("Expected sparse Jacobian error");
+}
+
+void parity(const af::Function& f, const af::SparseJacobian& plan,
+            af::SparseJacobianWorkspace& w, const Buffer& x) {
+    const auto m = f.outputCount(), n = f.inputCount();
+    auto dense = f.createWorkspace();
+    Buffer matrix(m*n), values(m, -999), entries(plan.nonzeros(), -999);
+    dense.setInputs(x);
+    f.forward(dense);
+    f.jacobian(dense, matrix);
+    plan.evaluate(w, x, values, entries);
+
+    const auto& offsets = plan.rowOffsets();
+    const auto& columns = plan.columnIndices();
+    check(offsets.size() == m+1 && offsets.front() == 0 && offsets.back() == entries.size() &&
+          columns.size() == entries.size(), "Invalid CSR sizes");
+    for (Index i = 0; i < m; ++i) {
+        check(values[i] == dense.value(i) && std::signbit(values[i]) == std::signbit(dense.value(i)),
+              "Incorrect sparse output");
+        Index k = offsets[i];
+        const Index end = offsets[i+1];
+        check(k <= end && end <= columns.size(), "Invalid row bounds");
+        for (Index j = 0; j < n; ++j) {
+            const double actual = k != end && columns[k] == j ? entries[k++] : 0.0;
+            check(actual == matrix[i*n+j], "Sparse and dense derivatives differ");
+        }
+        check(k == end, "Columns must be increasing and in range");
+    }
+}
+
+void layout() {
+    af::Recorder r;
+    const auto x = r.input(), y = r.input(), gate = r.input(), a = r.input(), b = r.input();
+    (void)r.input();
+    const auto p = af::fma(y, x, y);
+    const auto f = r.finalize({p, af::select(gate > 0.0, a, b), gate, -0.0, a, x, p,
+                               af::select(gate < 0.0, 1.0, 2.0)});
+    const af::SparseJacobian plan(f);
+    check(plan.rowOffsets() == Indices{0,2,4,5,5,6,7,9,9} &&
+          plan.columnIndices() == Indices{0,1,3,4,2,3,0,0,1}, "Unexpected branch pattern");
+    check(plan.sweeps() == 3 && plan.nonzeros() == 9, "Greedy row grouping");
+    auto run = [&](double offset) {
+        const auto copy = plan;
+        auto w = plan.createWorkspace();
+        for (double z : {0.0, -2.0, 3.0})
+            parity(f, copy, w, {z, offset, z, 2.0, offset-z, 123.0});
+    };
+    auto pending = std::async(std::launch::async, run, -4.0);
+    run(0.0);
+    pending.get();
+}
+
+void sparseGraphs() {
+    std::minstd_rand rng(19421);
+    for (unsigned trial = 0; trial < 12; ++trial) {
+        af::Recorder r;
+        std::vector<af::Scalar> x, outputs;
+        for (Index j = 0; j < 31; ++j) x.push_back(r.input());
+        for (unsigned i = 0; i < 53; ++i) {
+            const auto a = x[rng()%x.size()], b = x[rng()%x.size()], c = x[rng()%x.size()];
+            const auto u = 1.0+a*a;
+            switch (i%5) {
+            case 0: outputs.push_back(af::fma(a, b, c)); break;
+            case 1: outputs.push_back(af::sin(b)/u); break;
+            case 2: outputs.push_back(af::select(c > b, af::exp(a), b)); break;
+            case 3: outputs.push_back((af::min)(a, (af::max)(b, c))); break;
+            default: outputs.push_back(af::pow(u, b) + af::log1p(c*c)); break;
+            }
+        }
+        const auto f = af::deserialize(af::serialize(af::optimize(r.finalize(outputs))));
+        const af::SparseJacobian plan(f);
+        auto w = plan.createWorkspace();
+        Buffer point(x.size());
+        for (unsigned pass = 0; pass < 4; ++pass) {
+            for (double& value : point) value = (static_cast<double>(rng()%33)-16)/32;
+            parity(f, plan, w, point);
+        }
+    }
+}
+
+void largeDiagonal() {
+    // A dense matrix here exceeds 32 GiB. Keep a single sweep and linear storage.
+    constexpr Index n = 65537;
+    af::Recorder r;
+    std::vector<af::Scalar> outputs;
+    outputs.reserve(n);
+    for (Index i = 0; i < n; ++i) {
+        const auto x = r.input();
+        outputs.push_back(x*x);
+    }
+    const auto f = r.finalize(outputs);
+    const af::SparseJacobian plan(f);
+    check(plan.nonzeros() == n && plan.sweeps() == 1, "Diagonal coloring");
+    auto w = plan.createWorkspace();
+    Buffer x(n), y(n), entries(n);
+    for (Index i = 0; i < n; ++i) x[i] = static_cast<double>(i);
+    plan.evaluate(w, x, y, entries);
+    for (Index i = 0; i < n; ++i)
+        check(plan.rowOffsets()[i] == i && plan.columnIndices()[i] == i &&
+              y[i] == x[i]*x[i] && entries[i] == 2*x[i], "Diagonal row mismatch");
+}
+
+void contracts() {
+    af::Recorder r;
+    const auto x = r.input(), y = r.input();
+    const auto f = r.finalize({x*x, y});
+    const af::SparseJacobian plan(f);
+    auto old = plan.createWorkspace();
+    auto w = std::move(old);
+    auto foreign = af::SparseJacobian(f).createWorkspace();
+    Buffer in{3, 5}, values{7, 9}, entries{1, 2}, wrong{11};
+    rejects<Invalid>([&] { plan.evaluate(old, in, values, entries); });
+    rejects<Invalid>([&] { plan.evaluate(foreign, in, values, entries); });
+    rejects<Invalid>([&] { plan.evaluate(w, in, in, entries); });
+    rejects<Invalid>([&] { plan.evaluate(w, in, values, in); });
+    rejects<Invalid>([&] { plan.evaluate(w, in, values, values); });
+    rejects<Invalid>([&] { plan.evaluate(w, wrong, values, entries); });
+    rejects<Invalid>([&] { plan.evaluate(w, in, wrong, entries); });
+    rejects<Invalid>([&] { plan.evaluate(w, in, values, wrong); });
+    check(in == Buffer{3,5} && values == Buffer{7,9} && entries == Buffer{1,2} &&
+          wrong == Buffer{11}, "Preflight changed a destination");
+    parity(f, plan, w, in);
+
+    af::Recorder passive;
+    const auto constant = passive.finalize({-0.0, 4.0});
+    const af::SparseJacobian empty(constant);
+    check(empty.nonzeros() == 0 && empty.sweeps() == 0, "Constant sweep");
+    auto wc = empty.createWorkspace();
+    parity(constant, empty, wc, {});
+    Buffer same;
+    rejects<Invalid>([&] { empty.evaluate(wc, same, values, same); });
+}
+
+void errors() {
+    af::Recorder r;
+    const auto x = r.input(), y = r.input(), z = r.input();
+    const auto f = r.finalize({x*x, af::sqrt(x), z, y});
+    const af::SparseJacobian plan(f);
+    auto w = plan.createWorkspace();
+    Buffer values(f.outputCount()), entries(plan.nonzeros());
+    auto fail = [&](double first) {
+        rejects<std::domain_error>([&] { plan.evaluate(w, {first,1,2}, values, entries); });
+        for (double v : values) check(std::isnan(v), "Partial prices escaped");
+        for (double v : entries) check(std::isnan(v), "Partial derivatives escaped");
+        parity(f, plan, w, {4,1,2});
+    };
+    fail(0);
+    fail(-1);
+    fail(std::numeric_limits<double>::quiet_NaN());
+
+    // If these two rows were seeded together, opposite contributions at
+    // the shared root would hide a derivative error seen by dense replay.
+    const auto root = af::sqrt(af::select(z > 0.0, 0.0, 1.0));
+    const auto guarded = r.finalize({x+root, y-root});
+    const af::SparseJacobian p(guarded);
+    check(p.columnIndices() == Indices{0,1}, "Control input acquired a column");
+    auto scratch = p.createWorkspace();
+    Buffer v(2), g(2);
+    rejects<std::domain_error>([&] { p.evaluate(scratch, {1,2,3}, v, g); });
+    parity(guarded, p, scratch, {1,2,-3});
+
+    // Independent choices of passive branches must not all conflict.
+    const auto independent = r.finalize({x*af::select(z > 0, 1, 2), y*af::select(z <= 0, 3, 4)});
+    const af::SparseJacobian grouped(independent);
+    check(grouped.sweeps() == 1, "Independent control paths should share a sweep");
+    auto groupedWork = grouped.createWorkspace();
+    parity(independent, grouped, groupedWork, {1,2,-3});
+
+    // Several components fail in a single group. Match the first output
+    // in declaration order even when the reverse graph visits the last first.
+    const auto multi = r.finalize({af::sqrt(x), (y * 1e300) * 1e300});
+    const af::SparseJacobian ordered(multi);
+    auto work = ordered.createWorkspace();
+    rejects<std::domain_error>([&] { ordered.evaluate(work, {0,0,0}, v, g); });
+    rejects<std::overflow_error>([&] { ordered.evaluate(work, {1,0,0}, v, g); });
+}
+} // namespace
+
+int main() {
+    layout();
+    sparseGraphs();
+    largeDiagonal();
+    contracts();
+    errors();
+}

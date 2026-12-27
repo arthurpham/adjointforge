@@ -3,6 +3,7 @@
 #include <adjointforge/second_order.hpp>
 #include <adjointforge/compact.hpp>
 #include <adjointforge/checkpoint.hpp>
+#include <adjointforge/sparse.hpp>
 #include <pricing.hpp>
 
 namespace pricing {
@@ -28,6 +29,13 @@ double compactPrice(double cash, double rate) {
     double value = 0.0;
     plan.evaluateBatch(workspace, {1, {x, 2}, {&value, 1}});
     return value;
+}
+Quote sparseRisk(double cash, double rate) {
+    static const adjointforge::SparseJacobian plan(recordPrice());
+    thread_local auto workspace = plan.createWorkspace();
+    std::vector<double> values(1), entries(plan.nonzeros());
+    plan.evaluate(workspace, {cash, rate}, values, entries);
+    return {values[0], entries.at(0), entries.at(1)};
 }
 Quote checkpointRisk(double cash, double rate) {
     static const adjointforge::CheckpointPlan plan(recordPrice(), 2);

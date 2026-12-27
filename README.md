@@ -18,6 +18,7 @@ The API is still evolving. Pin the source revision when integrating a model.
 
 - [Unary math](docs/math.md), [binary math](docs/binary.md) and [conditional payoffs](docs/selection.md)
 - [Directional derivatives](docs/jvp.md), [Jacobians](docs/jacobian.md) and [batch evaluation](docs/batch.md)
+- [Sparse Jacobians](docs/sparse.md) and [weekly curve benchmark](benchmarks/sparse.md)
 - [Batched directional derivatives](docs/jvp.md#batch-evaluation-with-simd-and-jit) and [bond strip benchmark](benchmarks/jvp.md)
 - [Measured backend selection](docs/tuning.md) and [bond benchmark](benchmarks/tuning.md)
 - [Fused multiply-add](docs/acceleration.md#fused-multiply-add) and [polynomial benchmark](benchmarks/fused.md)
@@ -114,6 +115,8 @@ f.reverse(workspace, {2.0, 1.0}); // gradient of 2 * pv + (cash - pv)
 
 For a single input shock across all outputs, use a [directional derivative](docs/jvp.md).
 Use a [dense Jacobian](docs/jacobian.md) when every output derivative is needed.
+If each output uses a small subset of inputs, a [sparse Jacobian](docs/sparse.md)
+can share reverse sweeps across outputs and store only structural entries.
 A weighted reverse sweep is cheaper for the sensitivity of a single portfolio total.
 
 Indices are zero-based. `reverse(w)` selects output zero. Braces specify

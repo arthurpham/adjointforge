@@ -82,6 +82,7 @@ if(BUILD_TESTING)
     adjointforge_add_test(second_order tests/second_order.cpp)
     adjointforge_add_test(passive tests/passive.cpp)
     adjointforge_add_test(jacobian tests/jacobian.cpp)
+    adjointforge_add_test(sparse tests/sparse.cpp)
     adjointforge_add_test(jvp tests/jvp.cpp)
     adjointforge_add_test(compact tests/compact.cpp)
     adjointforge_add_test(compact_random tests/compact_random.cpp)
@@ -198,6 +199,8 @@ if(ADJOINTFORGE_BUILD_BENCHMARKS)
             add_test(NAME curve_validation COMMAND adjointforge_acceleration_benchmark --curve 1)
         endif()
     endif()
+    add_executable(adjointforge_sparse_benchmark benchmarks/sparse.cpp)
+    target_link_libraries(adjointforge_sparse_benchmark PRIVATE AdjointForge::AdjointForge)
     add_executable(adjointforge_compact_benchmark benchmarks/compact.cpp)
     target_link_libraries(adjointforge_compact_benchmark PRIVATE AdjointForge::AdjointForge)
     add_executable(adjointforge_second_order_benchmark benchmarks/second_order.cpp)
@@ -212,15 +215,18 @@ if(ADJOINTFORGE_BUILD_BENCHMARKS)
             COMMAND adjointforge_jvp_benchmark
             COMMAND adjointforge_hvp_benchmark
             COMMAND adjointforge_dense_benchmark
+            COMMAND adjointforge_sparse_benchmark
             COMMAND adjointforge_compact_benchmark
             COMMAND adjointforge_cache_benchmark
             DEPENDS adjointforge_fused_benchmark
                     adjointforge_tuning_benchmark adjointforge_jvp_benchmark
                     adjointforge_hvp_benchmark adjointforge_dense_benchmark
-                    adjointforge_compact_benchmark adjointforge_cache_benchmark
+                    adjointforge_sparse_benchmark adjointforge_compact_benchmark
+                    adjointforge_cache_benchmark
             USES_TERMINAL VERBATIM)
     endif()
     if(BUILD_TESTING)
+        add_test(NAME sparse_validation COMMAND adjointforge_sparse_benchmark --smoke)
         add_test(NAME compact_validation COMMAND adjointforge_compact_benchmark --smoke)
         add_test(NAME second_order_validation COMMAND adjointforge_second_order_benchmark --smoke)
         add_test(NAME benchmark_validation COMMAND adjointforge_benchmark 5)

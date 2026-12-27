@@ -9,7 +9,11 @@ bool check(double cash, double rate) {
     const auto value = pricing::price(cash, rate);
     const auto quote = pricing::priceWithRisk(cash, rate);
     const auto saved = pricing::checkpointRisk(cash, rate);
-    return std::abs(saved.value - value) < 1e-12 &&
+    const auto sparse = pricing::sparseRisk(cash, rate);
+    return std::abs(sparse.value - value) < 1e-12 &&
+           std::abs(sparse.dCash - quote.dCash) < 1e-12 &&
+           std::abs(sparse.dRate - quote.dRate) < 1e-12 &&
+           std::abs(saved.value - value) < 1e-12 &&
            std::abs(saved.dCash - quote.dCash) < 1e-12 &&
            std::abs(saved.dRate - quote.dRate) < 1e-12 &&
            std::abs(quote.value - value) < 1e-12 &&

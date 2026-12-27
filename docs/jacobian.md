@@ -37,6 +37,10 @@ no memory, overwrites every entry and leaves the final row in `w.gradient(j)`.
 For one row, call `f.reverse(w, i)`. For a weighted sum of rows, call
 `f.reverse(w, weights)` to avoid building the full matrix.
 
+For a model with many independent or locally connected outputs, use a
+[sparse Jacobian](sparse.md) to group rows with disjoint input dependencies.
+It returns a compressed row layout and a reusable execution plan.
+
 ## Errors and recovery
 
 An incompatible workspace or incorrect vector size raises `std::invalid_argument`.
