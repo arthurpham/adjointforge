@@ -5,7 +5,7 @@
 
 namespace adjointforge::detail {
 
-enum class Unary {
+enum class Unary : unsigned char {
     neg, exp, log, sqrt, expm1, log1p, sin, cos, tan, atan, sinh, cosh,
     tanh, abs, erf, erfc, normal_pdf, normal_cdf
 };

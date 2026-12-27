@@ -91,6 +91,8 @@ void domains_and_ownership() {
     af::Recorder recorder, other;
     auto x = recorder.input();
     auto y = other.input();
+    rejects<std::invalid_argument>([&] { (void)af::select(true, x, y); });
+    check(recorder.evaluate(af::select(false, 0.0, x), {3.0}).value == 3.0, "Fixed condition");
     auto positive = x > 0.0;
     rejects<std::invalid_argument>([&] { (void)(x > y); });
     rejects<std::invalid_argument>([&] { (void)af::select(positive, y, x); });

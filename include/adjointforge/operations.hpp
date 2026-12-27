@@ -29,6 +29,12 @@ struct Record {
         return Scalar::apply(op, x, y, z);
     }
 
+    static Scalar choose(bool condition, const Scalar& yes, const Scalar& no) {
+        if (yes.graph_ && no.graph_ && yes.graph_ != no.graph_)
+            throw std::invalid_argument("Different recordings");
+        return condition ? yes : no;
+    }
+
     static const Scalar& test(const Predicate& p) { return p.test_; }
 };
 } // namespace detail
@@ -80,7 +86,7 @@ inline Predicate operator>=(const Scalar& a, const Scalar& b) {
 inline double select(bool condition, double yes, double no) { return condition ? yes : no; }
 
 inline Scalar select(bool condition, const Scalar& yes, const Scalar& no) {
-    return condition ? yes : no;
+    return detail::Record::choose(condition, yes, no);
 }
 
 inline Scalar select(const Predicate& p, const Scalar& yes, const Scalar& no) {

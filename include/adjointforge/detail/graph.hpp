@@ -4,9 +4,11 @@
 #include "unary.hpp"
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <limits>
 #include <stdexcept>
-#include <vector>
 #include <utility>
+#include <vector>
 
 namespace adjointforge::detail {
 
@@ -26,21 +28,39 @@ inline bool compare(Comparison op, double x, double y) {
     throw std::logic_error("Unknown comparison");
 }
 
+// Keep public indices at size_t width. Check every transition into compact
+// operand storage, including remapping during compaction and optimization.
+class Slot {
+    std::uint32_t id_;
+
+public:
+    static constexpr Index limit = (std::numeric_limits<std::uint32_t>::max)();
+
+    Slot(Index id = 0) {
+        if (id >= limit) throw std::length_error("Operand exceeds graph size limit");
+        id_ = static_cast<std::uint32_t>(id);
+    }
+
+    operator Index() const noexcept { return id_; }
+};
+
 struct Node {
-    Index a, b, c = 0;
     double literal;
+    Slot a, b, c;
     Unary unary;
     Binary binary = Binary::power;
     Comparison comparison = Comparison::lt;
-    Op op;
-    bool active = false;
+    Op op : 7;
+    unsigned char active : 1;
 
     bool ternary() const noexcept { return op == Op::choose || op == Op::fused; }
 
     Node(Op kind, Index first = 0, Index second = 0, double value = 0.0,
          Unary function = Unary::neg)
-        : a(first), b(second), literal(value), unary(function), op(kind) {}
+        : literal(value), a(first), b(second), unary(function), op(kind), active(false) {}
 };
+
+static_assert(sizeof(Node) <= 24, "Unexpected recording node size");
 
 // The same arithmetic applies to recorded nodes and passive scalars.
 inline double compute(const Node& n, double a, double b, double c, bool exponentActive) {
@@ -76,6 +96,7 @@ struct Graph {
     Index inputs = 0;
 
     Index append(Node n) {
+        if (nodes.size() >= Slot::limit) throw std::length_error("Graph node limit reached");
         nodes.push_back(n);
         return nodes.size() - 1;
     }
@@ -106,7 +127,7 @@ struct Program {
 
         nodes.reserve(count);
         nodes.resize(inputs, Node{Op::input});
-        std::vector<Index> slot(src.size());
+        std::vector<Slot> slot(src.size());
         for (Index i = 0; i < src.size(); ++i) {
             auto n = src[i];
             if (n.op == Op::input) {

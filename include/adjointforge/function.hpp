@@ -4,6 +4,7 @@
 #include "detail/graph.hpp"
 #include <algorithm>
 #include <initializer_list>
+#include <limits>
 #include <memory>
 #include <type_traits>
 
@@ -165,6 +166,26 @@ public:
         for (Index i = inputCount(); i < nodeCount(); ++i)
             w.values_[i] = detail::checked(detail::evaluateNode(program_->nodes, i, w.values_));
         w.state_ = State::values;
+    }
+
+    // Full Jacobian in output-major order. Do not leave a partially
+    // computed matrix looking valid if any reverse sweep fails.
+    void jacobian(Workspace& w, std::vector<double>& destination) const {
+        require(w, State::values);
+        if (inputCount() > destination.max_size() / outputCount())
+            throw std::length_error("Jacobian exceeds vector capacity");
+        if (destination.size() != outputCount() * inputCount())
+            throw std::invalid_argument("Wrong Jacobian size");
+        try {
+            for (Index row = 0; row < outputCount(); ++row) {
+                reverse(w, row);
+                for (Index col = 0; col < inputCount(); ++col)
+                    destination[row * inputCount() + col] = w.adjoints_[col];
+            }
+        } catch (...) {
+            std::fill(destination.begin(), destination.end(), std::numeric_limits<double>::quiet_NaN());
+            throw;
+        }
     }
 
     // One row of the Jacobian.

@@ -82,6 +82,9 @@ f.reverse(workspace, 1);          // gradient of the second output
 f.reverse(workspace, {2.0, 1.0}); // gradient of 2 * pv + (cash - pv)
 ```
 
+Use a [dense Jacobian](docs/jacobian.md) when every output derivative is needed.
+A weighted reverse sweep is cheaper for the sensitivity of a single portfolio total.
+
 Indices are zero-based. `reverse(w)` selects output zero. Braces specify
 one seed per output. Inputs and seeds can also be supplied as a
 `std::vector<double>` or a pointer plus count. The caller retains the buffers.

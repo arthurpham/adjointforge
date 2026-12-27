@@ -1,0 +1,28 @@
+// Some host libraries include the Windows SDK before numerical headers.
+// Exercise this ordering without requiring project-wide NOMINMAX.
+#include <windows.h>
+#include <adjointforge/batch.hpp>
+#include <adjointforge/optimize.hpp>
+#include <algorithm>
+
+template<class T>
+T clamp_positive(T x, T upper) {
+    using std::min;
+    using std::max;
+    using adjointforge::min;
+    using adjointforge::max;
+    return (min)((max)(T{}, x), upper);
+}
+
+int main() {
+    adjointforge::Recorder r;
+    auto x = r.input();
+    auto cap = r.input();
+    const auto f = adjointforge::optimize(r.finalize(clamp_positive(x, cap)));
+    auto w = f.createWorkspace();
+    std::vector<double> inputs{-1, 2, 1, 2, 3, 2}, values(3), gradients(6);
+    adjointforge::evaluateBatch(f, w, inputs, 3, values, &gradients);
+    for (unsigned i = 0; i < 3; ++i)
+        if (values[i] != clamp_positive(inputs[i * 2], inputs[i * 2 + 1])) return 1;
+    return gradients == std::vector<double>{0, 0, 1, 0, 0, 1} ? 0 : 1;
+}
