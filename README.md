@@ -4,7 +4,14 @@ A header-only C++17 library for forward- and reverse-mode automatic differentiat
 Record a numerical model once, then evaluate its values and first derivatives
 at new inputs. The interpreter uses double precision and the C++ standard library.
 
-[Installation and CMake](docs/installation.md) · [Unary math](docs/math.md) · [Binary math](docs/binary.md) · [Conditions](docs/selection.md) · [Batches](docs/batch.md) · [Optimization](docs/optimization.md) · [MIT license](LICENSE)
+[Installation and CMake](docs/installation.md) · [Integration guide](docs/integration.md) · [MIT license](LICENSE)
+
+The 0.1.0 development snapshot targets Windows x86, Windows x64 and Linux x64.
+The API is still evolving. Pin the source revision when integrating a model.
+
+- [Unary math](docs/math.md), [binary math](docs/binary.md) and [conditional payoffs](docs/selection.md)
+- [Directional derivatives](docs/jvp.md), [Jacobians](docs/jacobian.md) and [batch evaluation](docs/batch.md)
+- [Graph optimization](docs/optimization.md) and [performance measurement](benchmarks/README.md)
 
 ## Use one calculation for pricing and risk
 

@@ -84,3 +84,24 @@ recorded scalars. [The risk calculation](../tests/consumer/risk.cpp) uses a
 read-only function and a thread-local workspace for repeated synchronous calls.
 Use separate workspaces for concurrent or reentrant calls, including nested
 requests on the same thread. A pool can bound memory when there are many threads.
+
+## Build a portable ZIP
+
+With CMake and CPack installed, run the following from the source directory.
+Use the generator and architecture options above if you need a specific
+Visual Studio setup.
+
+```sh
+cmake -S . -B build-package -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release
+cmake --build build-package --config Release --target package
+```
+
+Extract `build-package/AdjointForge-0.1.0-dev.zip` and set
+`CMAKE_PREFIX_PATH` to the extracted `AdjointForge-0.1.0-dev` directory.
+The ZIP contains headers, CMake files and the license. There is no compiled
+runtime to deploy. Rebuild consumers when you change the headers. CMake
+reports the development version as 0.1.0. Pin a commit or archive checksum
+to distinguish development snapshots with the same version.
+
+On each supported target CI builds the ZIP, extracts and moves the package,
+then builds and runs a separate consumer against the relocated installation.

@@ -81,3 +81,12 @@ if(ADJOINTFORGE_BUILD_BENCHMARKS)
         add_test(NAME benchmark_validation COMMAND adjointforge_benchmark 5)
     endif()
 endif()
+
+# A relocatable, architecture-independent development snapshot. The user
+# compiling the headers chooses the platform, compiler and C++ runtime.
+set(CPACK_GENERATOR ZIP)
+set(CPACK_PACKAGE_FILE_NAME "AdjointForge-${PROJECT_VERSION}-dev")
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "C++17 automatic differentiation")
+set(CPACK_PACKAGE_VENDOR "AdjointForge contributors")
+set(CPACK_RESOURCE_FILE_LICENSE "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE")
+include(CPack)
