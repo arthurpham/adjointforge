@@ -142,6 +142,7 @@ public:
     Index inputCount() const noexcept { return program_->inputs; }
     Index outputCount() const noexcept { return program_->outputs.size(); }
     Index nodeCount() const noexcept { return program_->nodes.size(); }
+    bool accepts(const Workspace& w) const noexcept { return program_ == w.program_; }
 
     Workspace createWorkspace() const { return Workspace(program_); }
 
