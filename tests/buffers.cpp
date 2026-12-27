@@ -115,6 +115,23 @@ int main() {
     auto x = r.input(), y = r.input();
     const auto f = r.finalize({x * y, sqrt(x) + y});
     auto w = f.createWorkspace();
+#if defined(_MSC_VER) && defined(_M_IX86)
+    // Exercise genuine Win32 double subobjects with only four-byte
+    // alignment, even when the compiler happens to align the stack to 8.
+#pragma pack(push, 4)
+    struct Local {
+        std::uint32_t guard;
+        double inputs[2], values[2], gradients[2];
+    };
+#pragma pack(pop)
+    alignas(8) Local local{42, {4, 2}, {}, {}};
+    check(reinterpret_cast<std::uintptr_t>(local.inputs) % 8 == 4, "Win32 layout");
+    const af::BatchView packed{1, {local.inputs, 2}, {local.values, 2}};
+    af::evaluateBatchVjp(f, w, packed, packed.inputs, {local.gradients, 2});
+    check(local.values[0] == 8 && local.values[1] == 4 &&
+          local.gradients[0] == 8.5 && local.gradients[1] == 18 && local.guard == 42,
+          "Win32 local double arrays");
+#endif
     contract([&](auto... args) { af::evaluateBatch(f, w, args...); },
              [&](auto... args) { af::evaluateBatchVjp(f, w, args...); });
 #ifdef AF_TEST_ACCELERATION

@@ -47,7 +47,15 @@ struct BufferRange {
 inline BufferRange bufferRange(const double* data, Index size) {
     if (!size) return {};
     const auto first = reinterpret_cast<std::uintptr_t>(data);
-    if (!data || first % alignof(double))
+#if defined(_MSC_VER) && defined(_M_IX86)
+    // 32-bit MSVC can place genuine double arrays on a 4-byte aligned
+    // stack despite alignof(double) being 8. Caller arrays use scalar loads
+    // and stores. SIMD instructions only touch our packed workspace.
+    constexpr auto alignment = alignof(std::uint32_t);
+#else
+    constexpr auto alignment = alignof(double);
+#endif
+    if (!data || first % alignment)
         throw std::invalid_argument("Invalid double buffer address");
     if (size > ((std::numeric_limits<std::uintptr_t>::max)() - first) / sizeof(double))
         throw std::length_error("Batch buffer address range exceeds capacity");

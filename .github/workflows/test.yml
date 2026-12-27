@@ -43,7 +43,7 @@ jobs:
           -DEXPECT_ACCELERATION=ON -DEXPECT_JIT=ON
           "-DCMAKE_PREFIX_PATH=${{ github.workspace }}/build/installed"
       - run: cmake --build consumer-build --config Release
-      - run: ctest --test-dir consumer-build -C Release --output-on-failure --no-tests=error
+      - run: ctest --test-dir consumer-build -C Release --verbose --no-tests=error
 
       - name: Save the tested Release package
         if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
