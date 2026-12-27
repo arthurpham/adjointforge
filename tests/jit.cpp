@@ -60,6 +60,29 @@ void verify(const af::Function& f, const af::Accelerator& accelerator, unsigned 
     }
 }
 
+void displacementBoundaries(Backend request) {
+    if (request == Backend::automatic || request == Backend::scalar || !af::isAvailable(request))
+        return;
+    // Signed byte displacements end at slots 7 (SSE2) and 3 (AVX2).
+    // For full EVEX tuples, the byte counts vectors and ends at slot 127.
+    const std::size_t limit = request == Backend::sse2 ? 7 : request == Backend::avx2 ? 3 : 127;
+    std::size_t compact = 0;
+    for (auto count : {limit, limit + 1, limit + 2}) {
+        af::Recorder r;
+        auto first = r.input();
+        for (std::size_t i = 1; i + 1 < count; ++i) (void)r.input();
+        auto last = r.input();
+        // Sweep across the boundary with both the final operand and first result.
+        const auto f = r.finalize(first * last);
+        const af::Accelerator jit(f, request, af::Compilation::jit);
+        if (!jit.compiled()) continue;
+        verify(f, jit, 401);
+        if (count == limit) compact = jit.codeBytes();
+        if (count == limit + 2 && compact)
+            check(compact < jit.codeBytes(), "Expected compact slot addressing");
+    }
+}
+
 void replay(Backend request, bool mixed) {
     const auto f = af::optimize(model(mixed));
     const af::Accelerator ordinary(f, request);
@@ -169,6 +192,7 @@ void recovery(Backend request) {
 int main() {
     for (auto request : {Backend::scalar, Backend::sse2, Backend::avx2,
                          Backend::avx512, Backend::automatic}) {
+        displacementBoundaries(request);
         replay(request, false);
         replay(request, true);
         recovery(request);

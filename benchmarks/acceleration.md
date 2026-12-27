@@ -15,6 +15,35 @@ Run `.\build-bench\Release\adjointforge_acceleration_benchmark.exe 100` in
 PowerShell. The optional argument sets the positive number of batches per
 timing. It defaults to 100. Use 1 for a short validation run.
 
+## Optional 30-year yield curve
+
+Pass `--curve` before the batch count to run only the longer model. It defaults
+to 10 batches per timing. The original three benchmarks stay unchanged.
+
+```sh
+./build-bench/adjointforge_acceleration_benchmark --curve 10
+```
+
+The model discounts 120 quarterly payments on principal of 100 at a 4.5%
+annual coupon and returns principal at maturity. It linearly interpolates 31
+continuously compounded zero rates at annual maturities from year 0 to year
+30. The short-end rate anchors interpolation before the first anniversary.
+Synthetic scenarios shift the curve by up to 300 basis points and tilt the
+short and long ends in opposite directions by up to 100 basis points.
+
+The runner checks each price and all 31 sensitivities against an independent
+double calculation. Each payment contributes `-time * discounted payment`
+to the derivative with respect to its interpolated rate, split between the
+two adjacent buckets using their interpolation weights. Sensitivities are
+per unit of decimal rate. Multiply a derivative by 0.0001 for the approximate
+price change from a one-basis-point bump to its bucket.
+
+Compare the original and [optimized](../docs/optimization.md) graphs on the
+same inputs. The runner reports graph optimization time separately from
+backend setup. Both snapshots reuse curve inputs across payments. Unlike
+the flat-rate bond, each quarter requires interpolation or a fresh rate
+lookup and a separate exponential.
+
 ## What is measured
 
 The benchmark compares scalar `evaluateBatch` with interpreted and JIT

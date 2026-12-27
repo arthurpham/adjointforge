@@ -1,6 +1,8 @@
 #include <adjointforge/acceleration.hpp>
+#include <adjointforge/optimize.hpp>
 #include "../examples/option_model.hpp"
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <chrono>
 #include <cmath>
@@ -27,6 +29,26 @@ T polynomial(T x, T y) {
         q = y * q + x;
     }
     return p * q;
+}
+
+// Annual continuously compounded zero rates, including a short-end anchor.
+constexpr std::size_t years = 30;
+constexpr std::size_t buckets = years + 1;
+
+af::Function recordCurve() {
+    af::Recorder recorder;
+    std::array<af::Scalar, buckets> rates;
+    for (auto& rate : rates) rate = recorder.input();
+    af::Scalar pv = 0.0;
+    for (std::size_t q = 1; q <= 4 * years; ++q) {
+        const auto left = q / 4;
+        const double weight = 0.25 * static_cast<double>(q % 4);
+        auto rate = rates[left];
+        if (weight != 0.0) rate += weight * (rates[left + 1] - rates[left]);
+        const double cash = q == 4 * years ? 101.125 : 1.125;
+        pv += cash * exp(-0.25 * static_cast<double>(q) * rate);
+    }
+    return recorder.finalize(pv);
 }
 
 template<class T>
@@ -115,22 +137,69 @@ void benchmark(const char* label, const af::Function& f, const Buffer& inputs, s
         }
     }
 }
+
+void curveBenchmark(std::size_t runs) {
+    Buffer inputs(rows * buckets), prices(rows), risk(inputs.size());
+    for (std::size_t i = 0; i < rows; ++i) {
+        const double level = 0.06 * static_cast<double>(i) / (rows - 1) - 0.03;
+        const double twist = 0.01 * std::sin(0.13 * static_cast<double>(i));
+        auto* rates = inputs.data() + i * buckets;
+        for (std::size_t k = 0; k < buckets; ++k) {
+            const auto t = static_cast<double>(k);
+            rates[k] = 0.038 - 0.016 * std::exp(-t / 8.0) + level + twist * (t / 15.0 - 1.0);
+        }
+        // Independent double reference. Split each cash flow's -time * PV
+        // sensitivity between the two adjacent zero-rate buckets.
+        for (std::size_t k = 0; k < years; ++k) {
+            for (double w : {0.25, 0.5, 0.75, 1.0}) {
+                const double t = static_cast<double>(k) + w;
+                const double rate = (1.0 - w) * rates[k] + w * rates[k + 1];
+                const double cash = t == years ? 101.125 : 1.125;
+                const double pv = cash * std::exp(-t * rate);
+                prices[i] += pv;
+                risk[i * buckets + k] -= (1.0 - w) * t * pv;
+                risk[i * buckets + k + 1] -= w * t * pv;
+            }
+        }
+    }
+    auto run = [&](const char* label, const af::Function& f) {
+        auto scratch = f.createWorkspace();
+        Buffer values(rows), gradient(inputs.size());
+        af::evaluateBatch(f, scratch, inputs, rows, values, &gradient);
+        check(values, prices, label);
+        check(gradient, risk, label);
+        benchmark(label, f, inputs, runs);
+    };
+    const auto original = recordCurve();
+    run("30-year curve", original);
+    const auto start = Clock::now();
+    const auto reduced = af::optimize(original);
+    const std::chrono::duration<double, std::micro> elapsed = Clock::now() - start;
+    std::cout << "\nGraph optimization took " << std::setprecision(2) << elapsed.count() << " us\n";
+    run("30-year curve after optimization", reduced);
+}
 } // namespace
 
 int main(int argc, char** argv) {
-    std::size_t runs = 100;
-    if (argc > 1) {
-        const std::string_view arg(argv[1]);
+    const bool curve = argc > 1 && std::string_view(argv[1]) == "--curve";
+    const int first = curve ? 2 : 1;
+    std::size_t runs = curve ? 10 : 100;
+    if (argc > first) {
+        const std::string_view arg(argv[first]);
         const auto end = arg.data() + arg.size();
         const auto parsed = std::from_chars(arg.data(), end, runs);
-        if (argc != 2 || parsed.ec != std::errc{} || parsed.ptr != end || !runs) {
-            std::cerr << "Usage: adjointforge_acceleration_benchmark [positive-batch-count]\n";
+        if (argc != first + 1 || parsed.ec != std::errc{} || parsed.ptr != end || !runs) {
+            std::cerr << "Usage: adjointforge_acceleration_benchmark [--curve] [positive-batch-count]\n";
             return 2;
         }
     }
     std::cout << rows << " scenarios per batch, " << runs << (runs == 1 ? " batch" : " batches")
               << " per timing, "
               << sizeof(void*) * 8 << "-bit\n";
+    if (curve) {
+        curveBenchmark(runs);
+        return 0;
+    }
     Buffer variables, bonds, markets;
     for (std::size_t i = 0; i < rows; ++i) {
         const double t = static_cast<double>(i) / rows;

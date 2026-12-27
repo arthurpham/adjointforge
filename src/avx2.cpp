@@ -43,6 +43,16 @@ struct Avx2Ops {
         const Vec bad = _mm256_cmp_pd(_mm256_and_pd(x, exponent), exponent, _CMP_EQ_OQ);
         return _mm256_movemask_pd(bad) == 0;
     }
+    static Vec magnitude(Vec x) { return _mm256_andnot_pd(splat(-0.0), x); }
+    static bool allZero(Vec x) {
+        return _mm256_movemask_pd(_mm256_cmp_pd(x, _mm256_setzero_pd(), _CMP_EQ_OQ)) == 15;
+    }
+    static bool normal(Vec x) {
+        const Vec exponent = splat(std::numeric_limits<double>::infinity());
+        const Vec bits = _mm256_and_pd(x, exponent);
+        return _mm256_movemask_pd(_mm256_or_pd(_mm256_cmp_pd(bits, _mm256_setzero_pd(), _CMP_EQ_OQ),
+                                         _mm256_cmp_pd(bits, exponent, _CMP_EQ_OQ))) == 0;
+    }
     static bool anyZero(Vec x) {
         return _mm256_movemask_pd(_mm256_cmp_pd(x, _mm256_setzero_pd(), _CMP_EQ_OQ)) != 0;
     }

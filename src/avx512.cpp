@@ -47,6 +47,19 @@ struct Avx512Ops {
         const auto bits = _mm512_and_si512(_mm512_castpd_si512(x), exponent);
         return _mm512_cmpeq_epi64_mask(bits, exponent) == 0;
     }
+    static Vec magnitude(Vec x) {
+        const auto sign = _mm512_castpd_si512(splat(-0.0));
+        return _mm512_castsi512_pd(_mm512_andnot_si512(sign, _mm512_castpd_si512(x)));
+    }
+    static bool allZero(Vec x) {
+        return _mm512_cmp_pd_mask(x, _mm512_setzero_pd(), _CMP_EQ_OQ) == 0xff;
+    }
+    static bool normal(Vec x) {
+        const auto exponent = _mm512_castpd_si512(splat(std::numeric_limits<double>::infinity()));
+        const auto bits = _mm512_and_si512(_mm512_castpd_si512(x), exponent);
+        return (_mm512_cmpeq_epi64_mask(bits, _mm512_setzero_si512()) |
+                _mm512_cmpeq_epi64_mask(bits, exponent)) == 0;
+    }
     static bool anyZero(Vec x) {
         return _mm512_cmp_pd_mask(x, _mm512_setzero_pd(), _CMP_EQ_OQ) != 0;
     }

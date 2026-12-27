@@ -43,6 +43,16 @@ struct Sse2Ops {
         const Vec exponent = splat(infinity);
         return _mm_movemask_pd(_mm_cmpeq_pd(_mm_and_pd(x, exponent), exponent)) == 0;
     }
+    static Vec magnitude(Vec x) { return _mm_andnot_pd(splat(-0.0), x); }
+    static bool allZero(Vec x) {
+        return _mm_movemask_pd(_mm_cmpeq_pd(x, _mm_setzero_pd())) == 3;
+    }
+    static bool normal(Vec x) {
+        const Vec exponent = splat(std::numeric_limits<double>::infinity());
+        const Vec bits = _mm_and_pd(x, exponent);
+        return _mm_movemask_pd(_mm_or_pd(_mm_cmpeq_pd(bits, _mm_setzero_pd()),
+                                         _mm_cmpeq_pd(bits, exponent))) == 0;
+    }
     static bool anyZero(Vec x) {
         return _mm_movemask_pd(_mm_cmpeq_pd(x, _mm_setzero_pd())) != 0;
     }

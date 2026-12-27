@@ -77,14 +77,55 @@ void scenarios(Backend request) {
     replay(fixed.finalize({2.0, -3.0}), request, {}, 17);
 }
 
-void division(Backend request) {
+void packedMath(Backend request, af::Compilation mode) {
+    af::Recorder r;
+    auto x = r.input(), y = r.input();
+    auto f = r.finalize({af::abs(x), (af::max)(x, y), (af::min)(x, y),
+                         log1p(x) + log(y) / 3.0, x / y, x + y / y, exp(x) * 2.0});
+    const af::Accelerator a(f, request, mode);
+    auto scratch = a.createWorkspace();
+    auto reference = f.createWorkspace();
+    Buffer inputs;
+    for (int i = 0; i < 3; ++i)
+        inputs.insert(inputs.end(), {-0.0, 0.125, 0.0, 0.25, -0.5, 0.75, 1.0, 1.0,
+                                      0.5, 1.25, 2.0, 1.0, -0.75, 0.5, 0.25, 0.25});
+    const auto rows = inputs.size() / 2;
+    Buffer values(rows * f.outputCount()), expected(values.size());
+    Buffer gradient(inputs.size()), derivatives(inputs.size());
+    for (std::size_t k = 0; k < f.outputCount(); ++k) {
+        af::evaluateBatch(f, reference, inputs, rows, expected, &derivatives, k);
+        a.evaluate(scratch, inputs, rows, values, &gradient, k);
+        compare(values, expected, "Packed math values");
+        compare(gradient, derivatives, "Packed math gradient");
+        check(!std::signbit(values[0]), "abs(-0) must return positive zero");
+    }
+
+    // One exceptional lane forces the scaled reverse formula. Even an
+    // underflowed exponential has a representable derivative at this scale.
+    af::Recorder exponent;
+    auto z = exponent.input();
+    const auto exponential = exponent.finalize(exp(z) * 1e300);
+    const af::Accelerator e(exponential, request, mode);
+    auto ew = e.createWorkspace();
+    auto ordinary = exponential.createWorkspace();
+    Buffer arguments(19, -10.0), prices(19), grads(19), referencePrices(19), referenceGrads(19);
+    arguments[2] = -700.0;
+    arguments[9] = -800.0;
+    af::evaluateBatch(exponential, ordinary, arguments, 19, referencePrices, &referenceGrads);
+    e.evaluate(ew, arguments, 19, prices, &grads);
+    check(prices[9] == 0.0 && grads[9] > 0.0, "Scaled exp derivative lost");
+    for (std::size_t i = 0; i < arguments.size(); ++i)
+        check(std::abs(grads[i] / referenceGrads[i] - 1.0) < 1e-12, "Scaled exp gradient");
+}
+
+void division(Backend request, af::Compilation mode) {
     af::Recorder r;
     auto x = r.input();
     auto y = r.input();
     auto offset = r.input();
     auto scale = r.input();
     const auto f = r.finalize({(x / y - offset) * scale, x / x});
-    const af::Accelerator a(f, request);
+    const af::Accelerator a(f, request, mode);
     auto w = a.createWorkspace();
     Buffer inputs;
     // Alternate overflowing intermediate products with underflowed quotients.
@@ -157,7 +198,10 @@ int main() {
                          Backend::avx2, Backend::avx512}) {
         std::cout << af::backendName(request) << " available=" << af::isAvailable(request) << '\n';
         scenarios(request);
-        division(request);
+        for (auto mode : {af::Compilation::interpret, af::Compilation::jit}) {
+            division(request, mode);
+            packedMath(request, mode);
+        }
         recovery(request);
         validation(request);
     }
