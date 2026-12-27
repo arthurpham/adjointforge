@@ -21,6 +21,7 @@ constexpr std::size_t sectorSize = 6;
 constexpr double target = 1.0 / n;
 constexpr double marketVariance = 0.0121, sectorVariance = 0.0064;
 constexpr double dt = 0.5;
+constexpr double annual = 252.0 / n;
 
 double specificVariance(std::size_t i) { return 0.01 + 0.001 * static_cast<double>(i); }
 double payment(std::size_t i) { return 1.75 + (i + 1 == n ? 100.0 : 0.0); }
@@ -47,6 +48,16 @@ af::Function couponBond() {
     for (std::size_t i = n; i-- > 0;)
         pv = (pv + payment(i)) * exp(-dt * rates[i]);
     return r.finalize(pv);
+}
+
+af::Function realizedVolatility() {
+    af::Recorder r;
+    af::Scalar sum = 0.0;
+    for (std::size_t i = 0; i < n; ++i) {
+        const auto change = log1p(r.input());
+        sum += change * change;
+    }
+    return r.finalize(sqrt(annual * sum));
 }
 
 struct Scenarios {
@@ -86,30 +97,56 @@ void bondReference(Scenarios& s, std::size_t row) {
     }
 }
 
+// The Hessian of the log-return norm is diagonal minus a rank-one term.
+void volatilityReference(Scenarios& s, std::size_t row) {
+    const auto base = row * n;
+    double norm = 0.0;
+    for (std::size_t j = base; j < base + n; ++j)
+        norm = std::hypot(norm, std::log1p(s.x[j]));
+    const double vol = std::sqrt(annual) * norm;
+    s.values[row] = vol;
+    double slope = 0.0;
+    for (std::size_t j = base; j < base + n; ++j) {
+        s.gradient[j] = annual * std::log1p(s.x[j]) / (vol * (1.0 + s.x[j]));
+        slope += s.gradient[j] * s.direction[j];
+    }
+    for (std::size_t j = base; j < base + n; ++j) {
+        const double ratio = 1.0 + s.x[j];
+        const double diagonal = annual * (1.0 - std::log1p(s.x[j])) / (ratio * ratio);
+        s.product[j] = (diagonal * s.direction[j] - s.gradient[j] * slope) / vol;
+    }
+}
+
 void check(const Buffer& actual, const Buffer& expected, const std::string& label) {
     for (std::size_t i = 0; i < expected.size(); ++i)
         if (!(std::abs(actual.at(i) - expected[i]) <= 1e-12 * (1.0 + std::abs(expected[i]))))
             throw std::runtime_error(label + " mismatch at element " + std::to_string(i));
 }
 
-void benchmark(bool bond, bool smoke) {
+enum class Case { variance, bond, volatility };
+
+void benchmark(Case test, bool smoke) {
     const std::size_t rows = smoke ? 67 : 2051;
     const std::size_t samples = smoke ? 1 : 7;
-    const auto f = bond ? couponBond() : trackingVariance();
+    const bool bond = test == Case::bond, vol = test == Case::volatility;
+    const auto f = vol ? realizedVolatility() : bond ? couponBond() : trackingVariance();
     Scenarios s(rows);
     std::mt19937 engine(821);
     auto noise = [&] { return static_cast<double>(engine() % 20001) * 0.0001 - 1.0; };
     for (std::size_t row = 0; row < rows; ++row) {
         for (std::size_t i = 0; i < n; ++i) {
             const double level = 0.02 + 0.001 * static_cast<double>(i);
-            s.x[row * n + i] = bond ? level + 0.01 * noise() : target + 0.02 * noise();
+            s.x[row * n + i] = vol ? 0.03 * noise() :
+                bond ? level + 0.01 * noise() : target + 0.02 * noise();
             s.direction[row * n + i] = (bond ? 0.001 : 0.005) * noise();
         }
-        if (bond) bondReference(s, row);
+        if (vol) volatilityReference(s, row);
+        else if (bond) bondReference(s, row);
         else varianceReference(s, row);
     }
 
-    std::cout << (bond ? "Coupon bond" : "Tracking variance") << ", rows " << rows
+    const auto model = vol ? "Realized volatility" : bond ? "Coupon bond" : "Tracking variance";
+    std::cout << model << ", rows " << rows
               << ", inputs " << n << ", nodes " << f.nodeCount() << ", samples " << samples
               << "\nRunner                     Lanes  Workers   Code bytes   Scratch bytes    ns/row   Checksum\n";
     Buffer values(rows), gradient(rows * n), product(rows * n), times(samples);
@@ -176,5 +213,5 @@ int main(int argc, char** argv) {
         std::cerr << "Usage: adjointforge_hvp_benchmark [--smoke]\n";
         return 2;
     }
-    for (bool bond : {false, true}) benchmark(bond, smoke);
+    for (auto test : {Case::variance, Case::bond, Case::volatility}) benchmark(test, smoke);
 }

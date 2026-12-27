@@ -64,19 +64,27 @@ Plan data, allocation overhead and caller buffers are separate.
 
 ## Execution and numerical behavior
 
-SSE2, AVX2 and AVX-512 evaluate independent rows in parallel. The compiler can generate native regions in all four sweeps. In the
-directional and differentiated reverse passes, the compiler supports
-addition, subtraction, multiplication, negation and division by a passive
-denominator. It uses the product rule and accumulates both terms for
-repeated operands. Other operations use packed or lane-wise rules,
-including scaled derivatives at extreme magnitudes.
+SSE2, AVX2 and AVX-512 evaluate independent rows in parallel. The compiler
+can generate native regions in all four sweeps. The directional and
+differentiated reverse passes both support addition, subtraction,
+multiplication, negation and division by a passive denominator. The product
+rule accumulates both terms for repeated operands.
+
+The compiler also generates tangents for `exp`, `log`, `log1p`, `sqrt` and
+`tan`. An active exponential with argument at or below -700 or an active
+square root of zero switches that block to checked reverse and tangent
+rules. For a dense Hessian, the same check applies to all column groups.
+The differentiated reverse sweep uses packed formulas for common cases
+of `exp`, `log`, `log1p` and `sqrt`. If an intermediate loses range, the
+affected operation can use scaled lane-wise derivatives.
 
 `compiled()` reports any native region. `compiledHvp()` specifically
 reports a native tangent or differentiated reverse region. For example,
-a single exponential can have a native first derivative and a packed
-second derivative. `codeBytes()` covers all emitted regions. The code
-budget, CPU and operating system checks still apply. If the combined
-program exceeds 16 MiB, the plan falls back to the interpreter. The scalar backend and final partial group
+a single exponential can have a native tangent, while a reciprocal with
+an active denominator can have just a native forward region.
+`codeBytes()` covers all emitted regions. The code budget, CPU and operating
+system checks still apply. If the combined program exceeds 16 MiB, the plan
+falls back to the interpreter. The scalar backend and final partial group
 use the [single-scenario implementation](second_order.md).
 
 Inputs and directions must be finite. All forward values must be valid.
@@ -87,8 +95,9 @@ valid and all three destinations are filled with quiet NaNs from that row
 to the end. Exceptions can allocate during error handling. Scratch is
 reusable after failure.
 
-The [tracking variance and coupon bond benchmark](../benchmarks/hvp.md)
-checks every component against direct pricing and risk formulas.
+The [batch benchmark](../benchmarks/hvp.md) checks every component
+against direct pricing and risk formulas for tracking variance, coupon
+bonds and realized volatility.
 
 ## Dense Hessian at a single point
 

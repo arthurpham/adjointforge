@@ -101,8 +101,10 @@ inline void packedPullback(const Block& block, Index i, bool native) {
     if (!Ops::allZero(d)) laneReverse(block, i, width);
 }
 
+// Return whether native tangent rules may reuse this block's primal
+// values. Keep the native workspace layout even if the guard fails.
 template<class Ops>
-inline void runPacked(const Block& block) {
+inline bool runPacked(const Block& block) {
     using Vec = typename Ops::Vec;
     constexpr Index width = Ops::width;
     const auto& p = block.program;
@@ -140,7 +142,7 @@ inline void runPacked(const Block& block) {
             continue;
         case Op::unary:
             // If any scaled exponential is needed, retain packed forward
-            // execution but use the checked interpreter for this block's reverse.
+            // execution but use checked reverse and tangent rules for this block.
             if (nativeReverse && n.unary == Unary::exp && n.active &&
                 Ops::anyZero(Ops::compare(Comparison::gt, read(a), Ops::splat(expScaleThreshold))))
                 nativeReverse = false;
@@ -169,7 +171,7 @@ inline void runPacked(const Block& block) {
     }
 
     auto* adj = block.adjoints;
-    if (!adj) return;
+    if (!adj) return false;
     const Vec zero = Ops::splat(0.0);
     for (Index k = 0; k < p.nodes.size(); ++k) Ops::store(adj + k * width, zero);
     if (block.seeds) {
@@ -209,16 +211,17 @@ inline void runPacked(const Block& block) {
         for (Index i = 0; i < p.nodes.size(); ++i)
             if (!Ops::finite(Ops::load(adj + i * width)))
                 throw std::overflow_error("Nonfinite compiled derivative");
+    return nativeReverse;
 }
 
 template<class Ops>
-inline const double* productSweep(const Block& block, Index column) {
+inline const double* productSweep(const Block& block, Index column, bool nativeTangents) {
     const auto& p = block.program;
     constexpr Index width = Ops::width;
     const Index offset = (p.nodes.size() + (block.native ? 1u : 0u)) * width;
     auto* d = block.values + offset;
     auto* db = block.adjoints + offset;
-    packedTangents<Ops>(block, d, column);
+    packedTangents<Ops>(block, d, column, nativeTangents);
     Block derivative = block;
     derivative.adjoints = db;
     for (Index i = 0; i < p.nodes.size(); ++i) Ops::store(db + i * width, Ops::splat(0.0));
@@ -249,9 +252,9 @@ inline void denseHessian(const Block& block) {
     for (Index i = 0; i < n; ++i)
         Ops::store(block.values + i * width, Ops::splat(block.rowInputs[i]));
     // Primal and first-order adjoint slots are read-only across all columns.
-    runPacked<Ops>(block);
+    const bool nativeTangents = runPacked<Ops>(block);
     for (Index col = 0; col < n; col += width) {
-        const auto* db = productSweep<Ops>(block, col);
+        const auto* db = productSweep<Ops>(block, col, nativeTangents);
         for (Index row = 0; row < n; ++row) {
             auto* dest = block.hvp->products + row * n + col;
             if (n - col >= width) Ops::store(dest, Ops::load(db + row * width));
@@ -269,11 +272,11 @@ inline void runBlock(const Block& block) {
     readRows<Ops>(block.rowInputs, p.inputs, [&](Index k, typename Ops::Vec input) {
         Ops::store(block.values + k * Ops::width, input);
     });
-    runPacked<Ops>(block);
+    const bool nativeTangents = runPacked<Ops>(block);
     // Delay publication until all requested sweeps have succeeded.
     if (block.hvp) {
         constexpr Index width = Ops::width;
-        const auto* db = productSweep<Ops>(block, 0);
+        const auto* db = productSweep<Ops>(block, 0, nativeTangents);
         Ops::store(block.rowOutputs, Ops::load(block.values + p.outputs[block.output] * width));
         unpackRows<Ops>(db, p.inputs, block.hvp->products, [](Index i) { return i; });
     } else {

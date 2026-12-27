@@ -164,10 +164,12 @@ class Encoder {
             if (second) return !p_.nodes[n.b].active;
             return !reverse || n.a == n.b || !p_.nodes[n.b].active;
         case Op::unary:
-            if (second) return n.unary == Unary::neg;
-            if (n.unary == Unary::neg || n.unary == Unary::sqrt) return true;
-            return reverse && (n.unary == Unary::log || n.unary == Unary::exp ||
-                               n.unary == Unary::log1p || n.unary == Unary::tan);
+            if (n.unary == Unary::neg) return true;
+            if (sweep == Sweep::curvature) return false;
+            if (n.unary == Unary::sqrt) return true;
+            return (reverse || sweep == Sweep::tangent) &&
+                   (n.unary == Unary::log || n.unary == Unary::exp ||
+                    n.unary == Unary::log1p || n.unary == Unary::tan);
         default: return false;
         }
     }
@@ -196,6 +198,33 @@ class Encoder {
         store(result, values, i);
     }
 
+    // A tangent and a pullback use the same local derivative. The forward
+    // sweep guards scaled exponentials and zero roots for both consumers.
+    Byte unaryDerivative(Index i, Byte base, Index slot) {
+        const auto& n = p_.nodes[i];
+        if (n.unary == Unary::exp) return apply(times, read(base, slot), values, i);
+        if (n.unary == Unary::log) return apply(divide, read(base, slot), values, n.a);
+
+        // Form the denominator or multiplier first. Pin this temporary
+        // when loading the seed, including on two-operand SSE2 targets.
+        const auto one = p_.nodes.size();
+        Byte factor;
+        if (n.unary == Unary::sqrt) {
+            factor = apply(plus, read(values, i), values, i);
+        } else if (n.unary == Unary::log1p) {
+            factor = apply(plus, read(values, n.a), adjoints, one);
+        } else if (n.unary == Unary::tan) {
+            const auto square = apply(times, read(values, i), values, i);
+            factor = apply(plus, square, adjoints, one);
+        } else {
+            throw std::logic_error("Invalid native unary derivative");
+        }
+        const auto seed = read(base, slot, factor);
+        registers(n.unary == Unary::tan ? times : divide, seed, factor, seed);
+        cache_[seed] = {};
+        return seed;
+    }
+
     void reverse(Index i, Index offset = 0) {
         const auto& n = p_.nodes[i];
         if (!n.active || ((n.op == Op::sub || n.op == Op::div) && n.a == n.b)) return;
@@ -203,38 +232,16 @@ class Encoder {
             const auto term = apply(opcode, read(adjoints, offset + i), values, factor);
             store(apply(plus, term, adjoints, offset + dest), adjoints, offset + dest);
         };
-        if (n.op == Op::unary && (n.unary == Unary::sqrt || n.unary == Unary::log1p ||
-                                  n.unary == Unary::tan)) {
-            // Form the denominator or multiplier first. Pin this temporary
-            // when loading the seed, including on two-operand SSE2 targets.
-            const auto one = p_.nodes.size();
-            Byte factor;
-            if (n.unary == Unary::sqrt) {
-                factor = apply(plus, read(values, i), values, i);
-            } else if (n.unary == Unary::log1p) {
-                factor = apply(plus, read(values, n.a), adjoints, one);
-            } else {
-                const auto square = apply(times, read(values, i), values, i);
-                factor = apply(plus, square, adjoints, one);
-            }
-            const auto seed = read(adjoints, offset + i, factor);
-            registers(n.unary == Unary::tan ? times : divide, seed, factor, seed);
-            cache_[seed] = {};
-            store(apply(plus, seed, adjoints, offset + n.a), adjoints, offset + n.a);
+        if (n.op == Op::unary && n.unary != Unary::neg) {
+            const auto term = unaryDerivative(i, adjoints, offset + i);
+            store(apply(plus, term, adjoints, offset + n.a), adjoints, offset + n.a);
             return;
         }
-        if (n.op == Op::unary && n.unary == Unary::exp) {
-            // The forward sweep guards the normal-range shortcut for this
-            // block. Reuse its exponential value for the pullback.
-            scaled(n.a, times, i);
+        if (n.op == Op::div) {
+            scaled(n.a, divide, n.b);
             return;
         }
-        if (n.op == Op::div || (n.op == Op::unary && n.unary == Unary::log)) {
-            // Division by a passive operand and log both need just one
-            // update. The checked forward sweep already validated the divisor.
-            scaled(n.a, divide, n.op == Op::div ? n.b : n.a);
-            return;
-        }
+
         auto update = [&](Index dest, Index factor, bool subtract) {
             if (!p_.nodes[dest].active) return;
             if (n.op == Op::mul) scaled(dest, times, factor);
@@ -269,6 +276,8 @@ class Encoder {
                     registers(plus, result, right, result);
                 }
             }
+        } else if (n.op == Op::unary && n.unary != Unary::neg) {
+            result = unaryDerivative(i, values, offset + a);
         } else {
             const auto left = read(values, offset + a);
             switch (n.op) {
