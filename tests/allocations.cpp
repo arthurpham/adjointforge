@@ -1,3 +1,4 @@
+#include <adjointforge/second_order.hpp>
 #include <adjointforge/batch.hpp>
 #ifdef AF_TEST_ACCELERATION
 #include <adjointforge/acceleration.hpp>
@@ -78,8 +79,16 @@ int main() {
     const std::vector<double> seeds{1.0, 2.0, 2.0, -1.0};
     const adjointforge::BatchView batch{2, {inputs.data(), inputs.size()}, {values.data(), values.size()}};
     const adjointforge::BufferView risk{gradients.data(), gradients.size()};
+    const adjointforge::SecondOrder model(f);
+    auto second = model.createWorkspace();
+    std::vector<double> point{1, 3}, product(2);
     const auto before = allocations;
     for (int i = 1; i <= 1000; ++i) {
+        point[0] = i;
+        model.evaluate(second, point, direction, derivative, product);
+        if (product[0] != -1 || product[1] != 2) return 1;
+        model.hessian(second, point, matrix);
+        if (matrix[0] != 0 || matrix[1] != 1 || matrix[2] != 1 || matrix[3] != 0) return 1;
         w.setInputs({double(i), 3.0});
         f.forward(w);
         if (w.value() != i * 3.0) return 1;

@@ -3,6 +3,8 @@
 #include <windows.h>
 #include <adjointforge/parallel.hpp>
 #include <adjointforge/serialization.hpp>
+#include <adjointforge/second_order.hpp>
+#include <adjointforge/cache.hpp>
 #include <adjointforge/optimize.hpp>
 #include <algorithm>
 

@@ -9,4 +9,5 @@ struct Quote {
 
 double price(double cash, double rate);
 Quote priceWithRisk(double cash, double rate);
+double rateCurvature(double cash, double rate);
 } // namespace pricing

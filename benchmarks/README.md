@@ -45,3 +45,9 @@ The [Asian option benchmark](monte_carlo.md) streams simulated paths through
 a single model using scalar, SIMD and JIT execution with one or four workers.
 It checks each price and all 15 derivatives against an independent calculation.
 Use `--paths 1000000` for a million paths with fixed working storage.
+
+## Second-order curve risk
+
+The [curve risk benchmark](second_order.md) compares one Hessian-vector
+product with a dense 30-by-30 Hessian for a bond portfolio. It needs only
+the header-only core.
