@@ -38,3 +38,10 @@ model and makes no prediction about other portfolios or parallel throughput.
 
 See also the [parallel worker benchmark](parallel.md) for batch scaling.
 The [portfolio benchmark](portfolio.md) compares separate gradients with a single weighted reverse sweep.
+
+## Monte Carlo pricing
+
+The [Asian option benchmark](monte_carlo.md) streams simulated paths through
+a single model using scalar, SIMD and JIT execution with one or four workers.
+It checks each price and all 15 derivatives against an independent calculation.
+Use `--paths 1000000` for a million paths with fixed working storage.
