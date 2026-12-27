@@ -44,7 +44,7 @@ Pass `"-DCMAKE_PREFIX_PATH=<prefix>"` to CMake when configuring the application.
 The version file accepts compatible patch releases within the requested minor
 version. To pin an exact version, use `find_package(AdjointForge 0.1.0 EXACT CONFIG REQUIRED)`.
 
-For a complete example, build the [two-file consumer](../tests/consumer)
+For a complete example, build the [pricing library and consumer](../tests/consumer)
 from the AdjointForge source directory. On Windows, pass the same generator
 and architecture options as in the table above.
 
@@ -73,3 +73,14 @@ compiler's include path and enable C++17. Include the same header in all cases.
 ```cpp
 #include <adjointforge/adjointforge.hpp>
 ```
+
+## Keep the public API independent
+
+The consumer builds a static pricing library. Its [public header](../tests/consumer/include/pricing.hpp)
+uses only ordinary doubles and a result struct. The pricing library links the
+installed package privately. The executable only links the pricing library.
+[One implementation](../tests/consumer/model.cpp) works with doubles and
+recorded scalars. [The risk calculation](../tests/consumer/risk.cpp) uses a
+read-only function and a thread-local workspace for repeated synchronous calls.
+Use separate workspaces for concurrent or reentrant calls, including nested
+requests on the same thread. A pool can bound memory when there are many threads.

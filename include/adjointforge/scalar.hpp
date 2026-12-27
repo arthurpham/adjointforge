@@ -14,55 +14,64 @@ class Scalar {
     friend class Tape;
     friend struct detail::Record;
     std::shared_ptr<detail::Graph> graph_;
-    detail::Index id_;
+    detail::Index id_ = 0;
+    double literal_ = 0.0;
 
     Scalar(std::shared_ptr<detail::Graph> graph, detail::Index id)
         : graph_(std::move(graph)), id_(id) {}
 
-    Scalar constant(double x) const {
-        return {graph_, graph_->append({detail::Op::constant, 0, 0, detail::inputValue(x)})};
+    detail::Index slot(detail::Graph& graph) const {
+        if (graph_) return id_;
+        return graph.append({detail::Op::constant, 0, 0, literal_});
     }
 
-    Scalar binary(detail::Op op, const Scalar& rhs) const {
-        if (graph_ != rhs.graph_) throw std::invalid_argument("Different recordings");
-        return {graph_, graph_->append({op, id_, rhs.id_})};
+    static Scalar apply(detail::Node n, const Scalar& x, const Scalar& y = 0.0,
+                        const Scalar& z = 0.0) {
+        const auto& owner = x.graph_ ? x.graph_ : (y.graph_ ? y.graph_ : z.graph_);
+        if (!owner) {
+            return detail::checked(detail::compute(n, x.literal_, y.literal_, z.literal_, false));
+        }
+        if ((y.graph_ && owner != y.graph_) || (z.graph_ && owner != z.graph_))
+            throw std::invalid_argument("Different recordings");
+        n.a = x.slot(*owner);
+        if (n.op != detail::Op::unary) n.b = y.slot(*owner);
+        if (n.ternary()) n.c = z.slot(*owner);
+        return {owner, owner->append(n)};
     }
 
     Scalar unary(detail::Unary op) const {
-        return {graph_, graph_->append({detail::Op::unary, id_, 0, 0.0, op})};
+        return apply({detail::Op::unary, 0, 0, 0.0, op}, *this);
     }
 
 public:
-    // Preserve the handle even if an expression explicitly uses std::move.
+    // Passive constants have no recording and can be reused with any model.
+    Scalar() = default;
+    Scalar(double value) : literal_(detail::inputValue(value)) {}
     Scalar(const Scalar&) = default;
     Scalar& operator=(const Scalar&) = default;
 
     Scalar operator+() const { return *this; }
     Scalar operator-() const { return unary(detail::Unary::neg); }
 
-    Scalar operator+(const Scalar& rhs) const { return binary(detail::Op::add, rhs); }
-    Scalar operator+(double rhs) const { return *this + constant(rhs); }
-    friend Scalar operator+(double lhs, const Scalar& rhs) { return rhs.constant(lhs) + rhs; }
+    friend Scalar operator+(const Scalar& a, const Scalar& b) {
+        return apply(detail::Op::add, a, b);
+    }
     Scalar& operator+=(const Scalar& rhs) { return *this = *this + rhs; }
-    Scalar& operator+=(double rhs) { return *this = *this + rhs; }
 
-    Scalar operator-(const Scalar& rhs) const { return binary(detail::Op::sub, rhs); }
-    Scalar operator-(double rhs) const { return *this - constant(rhs); }
-    friend Scalar operator-(double lhs, const Scalar& rhs) { return rhs.constant(lhs) - rhs; }
+    friend Scalar operator-(const Scalar& a, const Scalar& b) {
+        return apply(detail::Op::sub, a, b);
+    }
     Scalar& operator-=(const Scalar& rhs) { return *this = *this - rhs; }
-    Scalar& operator-=(double rhs) { return *this = *this - rhs; }
 
-    Scalar operator*(const Scalar& rhs) const { return binary(detail::Op::mul, rhs); }
-    Scalar operator*(double rhs) const { return *this * constant(rhs); }
-    friend Scalar operator*(double lhs, const Scalar& rhs) { return rhs.constant(lhs) * rhs; }
+    friend Scalar operator*(const Scalar& a, const Scalar& b) {
+        return apply(detail::Op::mul, a, b);
+    }
     Scalar& operator*=(const Scalar& rhs) { return *this = *this * rhs; }
-    Scalar& operator*=(double rhs) { return *this = *this * rhs; }
 
-    Scalar operator/(const Scalar& rhs) const { return binary(detail::Op::div, rhs); }
-    Scalar operator/(double rhs) const { return *this / constant(rhs); }
-    friend Scalar operator/(double lhs, const Scalar& rhs) { return rhs.constant(lhs) / rhs; }
+    friend Scalar operator/(const Scalar& a, const Scalar& b) {
+        return apply(detail::Op::div, a, b);
+    }
     Scalar& operator/=(const Scalar& rhs) { return *this = *this / rhs; }
-    Scalar& operator/=(double rhs) { return *this = *this / rhs; }
 
     Scalar exp() const { return unary(detail::Unary::exp); }
     Scalar log() const { return unary(detail::Unary::log); }

@@ -58,6 +58,7 @@ if(BUILD_TESTING)
     adjointforge_add_test(batch tests/batch.cpp)
     adjointforge_add_test(randomized tests/randomized.cpp)
     adjointforge_add_test(optimization tests/optimization.cpp)
+    adjointforge_add_test(passive tests/passive.cpp)
 endif()
 
 option(ADJOINTFORGE_BUILD_EXAMPLES "Build the option pricing example" OFF)

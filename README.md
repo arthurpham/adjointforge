@@ -124,3 +124,23 @@ cmake --build build --config Release --target adjointforge_options
 With Visual Studio, run `.\build\Release\adjointforge_options.exe`.
 The [discounted cash flow benchmark](benchmarks/README.md) measures recording,
 replay and finite differences for a curve with 32 independent rates.
+
+## Port a model incrementally
+
+A default-constructed `Scalar` holds zero. A finite double converts to a
+passive scalar that can be used in any recording. This lets generic models
+initialize containers and accumulators naturally.
+
+```cpp
+template<class T>
+T total(const std::vector<T>& cashflows) {
+    return std::accumulate(cashflows.begin(), cashflows.end(), T{});
+}
+```
+
+Include `<vector>` and `<numeric>` for this example. The accumulator type
+is important. Starting with `0.0` would force a double accumulator and lose
+derivatives, so conversion from a scalar back to double is intentionally
+unavailable. Arithmetic on passive values runs immediately. Operations involving
+a recorded input or a recorder-bound constant are recorded. Assigning a double
+to an active variable replaces the handle with a passive value.
