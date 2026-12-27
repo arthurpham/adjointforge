@@ -42,6 +42,30 @@ struct Node {
         : a(first), b(second), literal(value), unary(function), op(kind) {}
 };
 
+// Shared by the interpreter and optional constant folding. Input slots
+// already contain their values before either pass.
+inline double evaluateNode(const std::vector<Node>& nodes, Index i,
+                           const std::vector<double>& v) {
+    const auto& n = nodes[i];
+    const auto a = n.a, b = n.b;
+    switch (n.op) {
+    case Op::input: return v[i];
+    case Op::constant: return n.literal;
+    case Op::unary: return unaryValue(n.unary, v[a]);
+    case Op::compare: return compare(n.comparison, v[a], v[b]);
+    case Op::choose: return v[a] != 0.0 ? v[b] : v[n.c];
+    case Op::fused: return std::fma(v[a], v[b], v[n.c]);
+    case Op::binary: return binaryValue(n.binary, v[a], v[b], nodes[b].active);
+    case Op::add: return v[a] + v[b];
+    case Op::sub: return v[a] - v[b];
+    case Op::mul: return v[a] * v[b];
+    case Op::div:
+        if (v[b] == 0.0) throw std::domain_error("Division by zero");
+        return v[a] / v[b];
+    }
+    throw std::logic_error("Unknown operation");
+}
+
 struct Graph {
     std::vector<Node> nodes;
     Index inputs = 0;
