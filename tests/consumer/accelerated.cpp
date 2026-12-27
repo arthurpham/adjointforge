@@ -26,7 +26,7 @@ int main() try {
     auto hw = hvp.createWorkspace();
     std::vector<double> products(17);
     hvp.evaluate(hw, inputs, inputs, 17, values, gradients, products);
-    if (products.front() != 6 || products.back() != 6 || hvp.compiled() != a.compiled()) return 8;
+    if (products.front() != 6 || products.back() != 6 || hvp.compiledHvp() != a.compiled()) return 8;
     a.evaluate(scratch, inputs, 17, values, &gradients);
     if (values.front() != 9.0 || gradients.back() != 6.0) return 4;
     adjointforge::ParallelEvaluator pool(a, 2, adjointforge::WorkspaceMode::valuesAndGradients, 1);

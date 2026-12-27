@@ -15,7 +15,16 @@ inline void packedTangents(const Block& block, double* d) {
     const auto v = [&](Index slot) { return Ops::load(block.values + slot * width); };
     const auto t = [&](Index slot) { return Ops::load(d + slot * width); };
     const Vec zero = Ops::splat(0.0);
+    const Span* next = block.native ? block.native->tangent.data() : nullptr;
     for (Index i = p.inputs; i < p.nodes.size(); ++i) {
+        if (next && i == next->begin) {
+            next->run(block.values, block.adjoints);
+            for (Index k = i; k < next->end; ++k)
+                if (!Ops::finite(t(k))) throw std::overflow_error("Nonfinite compiled tangent");
+            i = next->end - 1;
+            ++next;
+            continue;
+        }
         const auto& n = p.nodes[i];
         const Index a = n.a, b = n.b;
         Vec value = zero;

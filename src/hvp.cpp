@@ -65,11 +65,15 @@ HvpWorkspace::HvpWorkspace(std::shared_ptr<const detail::Execution> plan)
 }
 
 HvpAccelerator::HvpAccelerator(const Function& f, Backend backend, Compilation mode)
-    : plan_(std::make_shared<const detail::Execution>(f, *f.program_, backend, mode)) {}
+    : plan_(std::make_shared<const detail::Execution>(f, *f.program_, backend, mode, true)) {}
 
 Backend HvpAccelerator::backend() const noexcept { return plan_->target.backend; }
 std::size_t HvpAccelerator::width() const noexcept { return plan_->target.width; }
 bool HvpAccelerator::compiled() const noexcept { return plan_->native != nullptr; }
+bool HvpAccelerator::compiledHvp() const noexcept {
+    // Each list includes a sentinel.
+    return compiled() && (plan_->native->tangent.size() > 1 || plan_->native->curvature.size() > 1);
+}
 std::size_t HvpAccelerator::codeBytes() const noexcept { return compiled() ? plan_->native->bytes : 0; }
 std::uint64_t HvpAccelerator::workspaceBytes() const noexcept {
     return 2 * plan_->function.workspaceBytes() + 2 * plan_->hvpSlots() * sizeof(double);

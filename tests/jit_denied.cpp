@@ -42,7 +42,7 @@ int main() {
     std::vector<double> input{2.0, -3.0, 0.0, 1.5, 4.0};
     std::vector<double> price(input.size()), gradient(input.size());
     const af::HvpAccelerator second(f, af::Backend::sse2, af::Compilation::jit);
-    if (second.compiled() || second.backend() != af::Backend::sse2 || releases != requests)
+    if (second.compiled() || second.compiledHvp() || second.backend() != af::Backend::sse2 || releases != requests)
         return 2;
     auto work = second.createWorkspace();
     std::vector<double> product(input.size());

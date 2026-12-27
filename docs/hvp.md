@@ -61,10 +61,19 @@ Plan data, allocation overhead and caller buffers are separate.
 
 ## Execution and numerical behavior
 
-SSE2, AVX2 and AVX-512 evaluate independent rows in parallel. The two
-first-order sweeps can use compiled code. The directional and differentiated
-reverse sweeps use packed arithmetic with lane-wise scalar rules for
-range-sensitive derivatives. The scalar backend and final partial group
+SSE2, AVX2 and AVX-512 evaluate independent rows in parallel. The compiler can generate native regions in all four sweeps. In the
+directional and differentiated reverse passes, the compiler supports
+addition, subtraction, multiplication, negation and division by a passive
+denominator. It uses the product rule and accumulates both terms for
+repeated operands. Other operations use packed or lane-wise rules,
+including scaled derivatives at extreme magnitudes.
+
+`compiled()` reports any native region. `compiledHvp()` specifically
+reports a native tangent or differentiated reverse region. For example,
+a single exponential can have a native first derivative and a packed
+second derivative. `codeBytes()` covers all emitted regions. The code
+budget, CPU and operating system checks still apply. If the combined
+program exceeds 16 MiB, the plan falls back to the interpreter. The scalar backend and final partial group
 use the [single-scenario implementation](second_order.md).
 
 Inputs and directions must be finite. All forward values must be valid.

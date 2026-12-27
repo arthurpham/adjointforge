@@ -91,17 +91,18 @@ class Encoder {
         return count;
     }
 
-    Byte victim(Byte pinned = count) const {
-        Byte oldest = pinned == 0 ? 1 : 0;
+    Byte victim(Byte pinned = count, Byte keep = count) const {
+        Byte oldest = count;
         for (Byte r = 0; r < count; ++r)
-            if (r != pinned && cache_[r].age < cache_[oldest].age) oldest = r;
+            if (r != pinned && r != keep && (oldest == count || cache_[r].age < cache_[oldest].age))
+                oldest = r;
         return oldest;
     }
 
-    Byte read(Byte base, Index slot, Byte pinned = count) {
+    Byte read(Byte base, Index slot, Byte pinned = count, Byte keep = count) {
         auto r = find(base, slot);
         if (r == count) {
-            r = victim(pinned);
+            r = victim(pinned, keep);
             memory(0x10, r, base, slot);
             cache_[r] = {slot, ++tick_, base};
         }
@@ -123,12 +124,12 @@ class Encoder {
         emit(static_cast<Byte>(0xc0 | (dest << 3) | rhs));
     }
 
-    Byte apply(Byte opcode, Byte left, Byte base, Index slot) {
+    Byte apply(Byte opcode, Byte left, Byte base, Index slot, Byte keep = count) {
         // Legacy SSE2 arithmetic requires aligned memory and overwrites
         // the left input. Load a missing right input with MOVUPD and never
         // evict the left register while doing so. AVX can use memory directly.
-        const auto right = lanes_ == 2 ? read(base, slot, left) : find(base, slot);
-        const auto dest = lanes_ == 2 || !cache_[left].base ? left : victim();
+        const auto right = lanes_ == 2 ? read(base, slot, left, keep) : find(base, slot);
+        const auto dest = lanes_ == 2 || !cache_[left].base ? left : victim(keep);
         if (right == count) memory(opcode, dest, base, slot, left);
         else registers(opcode, dest, right, left);
         cache_[dest] = {};
@@ -149,14 +150,21 @@ class Encoder {
 #endif
     }
 
-    bool supported(const Node& n, bool reverse) const noexcept {
+    enum class Sweep { forward, reverse, tangent, curvature };
+
+    bool supported(const Node& n, Sweep sweep) const noexcept {
+        const bool reverse = sweep == Sweep::reverse;
+        const bool second = sweep == Sweep::tangent || sweep == Sweep::curvature;
         switch (n.op) {
         case Op::constant: // Preloaded during workspace preparation.
         case Op::add:
         case Op::sub:
         case Op::mul: return true;
-        case Op::div: return !reverse || n.a == n.b || !p_.nodes[n.b].active;
+        case Op::div:
+            if (second) return !p_.nodes[n.b].active;
+            return !reverse || n.a == n.b || !p_.nodes[n.b].active;
         case Op::unary:
+            if (second) return n.unary == Unary::neg;
             if (n.unary == Unary::neg || n.unary == Unary::sqrt) return true;
             return reverse && (n.unary == Unary::log || n.unary == Unary::exp ||
                                n.unary == Unary::log1p || n.unary == Unary::tan);
@@ -188,12 +196,12 @@ class Encoder {
         store(result, values, i);
     }
 
-    void reverse(Index i) {
+    void reverse(Index i, Index offset = 0) {
         const auto& n = p_.nodes[i];
         if (!n.active || ((n.op == Op::sub || n.op == Op::div) && n.a == n.b)) return;
         auto scaled = [&](Index dest, Byte opcode, Index factor) {
-            const auto term = apply(opcode, read(adjoints, i), values, factor);
-            store(apply(plus, term, adjoints, dest), adjoints, dest);
+            const auto term = apply(opcode, read(adjoints, offset + i), values, factor);
+            store(apply(plus, term, adjoints, offset + dest), adjoints, offset + dest);
         };
         if (n.op == Op::unary && (n.unary == Unary::sqrt || n.unary == Unary::log1p ||
                                   n.unary == Unary::tan)) {
@@ -209,10 +217,10 @@ class Encoder {
                 const auto square = apply(times, read(values, i), values, i);
                 factor = apply(plus, square, adjoints, one);
             }
-            const auto seed = read(adjoints, i, factor);
+            const auto seed = read(adjoints, offset + i, factor);
             registers(n.unary == Unary::tan ? times : divide, seed, factor, seed);
             cache_[seed] = {};
-            store(apply(plus, seed, adjoints, n.a), adjoints, n.a);
+            store(apply(plus, seed, adjoints, offset + n.a), adjoints, offset + n.a);
             return;
         }
         if (n.op == Op::unary && n.unary == Unary::exp) {
@@ -231,19 +239,70 @@ class Encoder {
             if (!p_.nodes[dest].active) return;
             if (n.op == Op::mul) scaled(dest, times, factor);
             else {
-                const auto old = read(adjoints, dest);
-                store(apply(subtract ? minus : plus, old, adjoints, i), adjoints, dest);
+                const auto old = read(adjoints, offset + dest);
+                store(apply(subtract ? minus : plus, old, adjoints, offset + i), adjoints, offset + dest);
             }
         };
         update(n.a, n.b, n.op == Op::unary);
         if (n.op != Op::unary) update(n.b, n.a, n.op == Op::sub);
     }
 
-    void spans(std::vector<Span>& out, bool backwards) {
+    // The second half of each packed buffer follows the extra sign/unit
+    // slot. All four sweeps therefore use the same two-pointer calling convention.
+    void tangent(Index i) {
+        const auto& n = p_.nodes[i];
+        if (!n.active) return; // Passive tangent slots stay zero.
+        const Index offset = p_.nodes.size() + 1;
+        const Index a = n.a, b = n.b;
+        Byte result;
+        if (n.op == Op::mul) {
+            // d(a*b) = da*b + db*a. Keep the first temporary live while
+            // computing the second, even for an SSE2 load of the right operand.
+            auto term = [&](Index x, Index y, Byte keep) {
+                return apply(times, read(values, offset + x, keep), values, y, keep);
+            };
+            if (!p_.nodes[a].active) result = term(b, a, count);
+            else {
+                result = term(a, b, count);
+                if (p_.nodes[b].active) {
+                    const auto right = term(b, a, result);
+                    registers(plus, result, right, result);
+                }
+            }
+        } else {
+            const auto left = read(values, offset + a);
+            switch (n.op) {
+            case Op::add: result = apply(plus, left, values, offset + b); break;
+            case Op::sub: result = apply(minus, left, values, offset + b); break;
+            case Op::div: result = apply(divide, left, values, b); break;
+            case Op::unary: result = apply(bitXor, left, values, p_.nodes.size()); break;
+            default: throw std::logic_error("Invalid native tangent operation");
+            }
+        }
+        store(result, values, offset + i);
+    }
+
+    void curvature(Index i) {
+        const Index offset = p_.nodes.size() + 1;
+        // First differentiate the incoming adjoint. Then differentiate
+        // the local partial in the same accumulation order as scalar replay.
+        reverse(i, offset);
+        const auto& n = p_.nodes[i];
+        if (n.op != Op::mul || !p_.nodes[n.a].active || !p_.nodes[n.b].active) return;
+        auto update = [&](Index dest, Index factor) {
+            const auto term = apply(times, read(adjoints, i), values, offset + factor);
+            store(apply(plus, term, adjoints, offset + dest), adjoints, offset + dest);
+        };
+        update(n.a, n.b);
+        update(n.b, n.a);
+    }
+
+    void spans(std::vector<Span>& out, Sweep sweep) {
+        const bool backwards = sweep == Sweep::reverse || sweep == Sweep::curvature;
         for (Index i = p_.inputs; i < p_.nodes.size();) {
-            if (!supported(p_.nodes[i], backwards)) { ++i; continue; }
+            if (!supported(p_.nodes[i], sweep)) { ++i; continue; }
             const Index first = i;
-            while (i < p_.nodes.size() && supported(p_.nodes[i], backwards)) ++i;
+            while (i < p_.nodes.size() && supported(p_.nodes[i], sweep)) ++i;
             const Index start = code_.size();
             prologue();
             const Index offset = (start + 15u) & ~Index{15};
@@ -253,9 +312,15 @@ class Encoder {
             cache_ = {};
             tick_ = 0;
             if (backwards) {
-                for (Index k = i; k-- > first;) reverse(k);
+                for (Index k = i; k-- > first;) {
+                    if (sweep == Sweep::reverse) reverse(k);
+                    else curvature(k);
+                }
             } else {
-                for (Index k = first; k < i; ++k) forward(k);
+                for (Index k = first; k < i; ++k) {
+                    if (sweep == Sweep::forward) forward(k);
+                    else tangent(k);
+                }
             }
             if (body == code_.size()) {
                 code_.resize(start);
@@ -271,15 +336,20 @@ class Encoder {
 public:
     Encoder(const Program& program, Index lanes) : lanes_(lanes), p_(program) {}
 
-    std::shared_ptr<const NativePlan> build() {
+    std::shared_ptr<const NativePlan> build(bool hvp) {
         if (lanes_ != 2 && lanes_ != 4 && lanes_ != 8) return {};
-        // This bound includes the extra sign slot used by negation.
+        // The last addressable slot is N for ordinary plans, 2*N for HVP.
+        // Divide before multiplying so the bound is also safe on Win32.
         if (p_.nodes.size() > (std::numeric_limits<std::int32_t>::max)() /
-                              (lanes_ * sizeof(double))) return {};
+                              (lanes_ * sizeof(double)) / (hvp ? 2u : 1u)) return {};
         code_.resize(16, 0); // Keep the first entry away from the page boundary.
         auto plan = std::make_shared<NativePlan>();
-        spans(plan->forward, false);
-        spans(plan->reverse, true);
+        spans(plan->forward, Sweep::forward);
+        spans(plan->reverse, Sweep::reverse);
+        if (hvp) {
+            spans(plan->tangent, Sweep::tangent);
+            spans(plan->curvature, Sweep::curvature);
+        }
         if (plan->forward.empty() && plan->reverse.empty()) return {};
         for (Index i = p_.inputs; i < p_.nodes.size(); ++i) {
             const auto& n = p_.nodes[i];
@@ -290,7 +360,8 @@ public:
         const auto* base = plan->storage->data();
         if (!base) return {};
         plan->bytes = code_.size();
-        for (auto* ranges : {&plan->forward, &plan->reverse}) {
+        for (auto* ranges : {&plan->forward, &plan->reverse, &plan->tangent, &plan->curvature}) {
+            if (!hvp && (ranges == &plan->tangent || ranges == &plan->curvature)) continue;
             for (auto& range : *ranges)
                 range.run = reinterpret_cast<Region>(
                     reinterpret_cast<std::uintptr_t>(base + range.offset));
@@ -302,9 +373,9 @@ public:
 
 } // namespace
 
-std::shared_ptr<const NativePlan> compileNative(const Program& program, Index lanes) {
+std::shared_ptr<const NativePlan> compileNative(const Program& program, Index lanes, bool hvp) {
     try {
-        return Encoder(program, lanes).build();
+        return Encoder(program, lanes).build(hvp);
     } catch (const std::bad_alloc&) {
         return {}; // Optional temporary storage, especially on 32-bit hosts.
     } catch (const std::length_error&) {

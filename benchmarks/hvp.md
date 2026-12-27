@@ -25,3 +25,8 @@ prepared call returning all three results, plus SIMD width and reported code
 and workspace sizes in bytes. Setup, validation and checksum sampling are
 outside the timer. Unavailable backends and JIT runs without generated code
 are listed as skipped.
+
+The HVP JIT label indicates that native code covers at least part of the
+tangent or differentiated reverse sweep. A first JIT label means only the
+ordinary forward or reverse pass has a compiled region. Other operations
+still use packed or lane-wise rules.

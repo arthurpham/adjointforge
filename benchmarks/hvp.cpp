@@ -124,7 +124,8 @@ void benchmark(bool bond, std::size_t rows, std::size_t samples) {
                 std::cout << name << " JIT skipped (no native code generated)\n";
                 continue;
             }
-            const auto label = name + (a.compiled() ? " JIT" : " interpreted");
+            const auto label = name + (a.compiledHvp() ? " HVP JIT" :
+                                       a.compiled() ? " first JIT" : " interpreted");
             auto w = a.createWorkspace();
             auto evaluate = [&] { a.evaluate(w, s.x, s.direction, rows, values, gradient, product); };
             for (auto* buffer : {&values, &gradient, &product})

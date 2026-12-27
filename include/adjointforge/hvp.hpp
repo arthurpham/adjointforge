@@ -31,6 +31,8 @@ public:
     Backend backend() const noexcept;
     std::size_t width() const noexcept;
     bool compiled() const noexcept;
+    // At least one native region in the tangent or differentiated reverse sweep.
+    bool compiledHvp() const noexcept;
     std::size_t codeBytes() const noexcept;
     std::uint64_t workspaceBytes() const noexcept;
     HvpWorkspace createWorkspace() const;
