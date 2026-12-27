@@ -56,7 +56,25 @@ struct ValueSchedule {
         else if (slots <= 65536) mapping.emplace<1>(slot.begin(), slot.end());
         else mapping.emplace<2>(std::move(slot));
     }
+
+    std::uint64_t mappingBytes() const noexcept {
+        return std::visit([](const auto& indices) {
+            return static_cast<std::uint64_t>(indices.size()) * sizeof(indices[0]);
+        }, mapping);
+    }
 };
+
+// Both compact forward replay and checkpoint reconstruction use these rules.
+template<class Read>
+inline double scheduledValue(const Program& p, Index i, const Read& read) {
+    const auto& n = p.nodes[i];
+    if (n.op == Op::constant) return n.literal;
+    const auto a = read[n.a];
+    const auto b = n.op == Op::unary ? 0.0 : read[n.b];
+    const auto c = n.ternary() ? read[n.c] : 0.0;
+    const bool activeExponent = n.op == Op::binary && p.nodes[n.b].active;
+    return checked(compute(n, a, b, c, activeExponent));
+}
 
 } // namespace detail
 
@@ -82,18 +100,14 @@ class ValuePlan {
     static void replay(const detail::Program& p, double* v, const Slots& slot,
                        const double* inputs, double* outputs) {
         for (Index j = 0; j < p.inputs; ++j) v[j] = detail::inputValue(inputs[j]);
-        for (Index i = p.inputs; i < p.nodes.size(); ++i) {
-            const auto& n = p.nodes[i];
-            if (n.op == detail::Op::constant) {
-                v[slot[i]] = n.literal;
-                continue;
-            }
-            const auto a = v[slot[n.a]];
-            const auto b = n.op == detail::Op::unary ? 0.0 : v[slot[n.b]];
-            const auto c = n.ternary() ? v[slot[n.c]] : 0.0;
-            const bool activeExponent = n.op == detail::Op::binary && p.nodes[n.b].active;
-            v[slot[i]] = detail::checked(detail::compute(n, a, b, c, activeExponent));
-        }
+        struct Read {
+            const Slots& indices;
+            const double* data;
+            double operator[](Index i) const { return data[indices[i]]; }
+        };
+        const Read read{slot, v};
+        for (Index i = p.inputs; i < p.nodes.size(); ++i)
+            v[slot[i]] = detail::scheduledValue(p, i, read);
         for (Index k = 0; k < p.outputs.size(); ++k) outputs[k] = v[slot[p.outputs[k]]];
     }
 
@@ -107,11 +121,7 @@ public:
     std::uint64_t workspaceBytes() const noexcept {
         return static_cast<std::uint64_t>(schedule_->slots) * sizeof(double);
     }
-    std::uint64_t mappingBytes() const noexcept {
-        return std::visit([](const auto& slots) {
-            return static_cast<std::uint64_t>(slots.size()) * sizeof(slots[0]);
-        }, schedule_->mapping);
-    }
+    std::uint64_t mappingBytes() const noexcept { return schedule_->mappingBytes(); }
 
     void evaluate(ValueWorkspace& w, const std::vector<double>& inputs,
                   std::vector<double>& outputs) const {

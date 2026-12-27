@@ -80,6 +80,7 @@ class Function {
     friend class Accelerator;
     friend class HvpAccelerator;
     friend class ValuePlan;
+    friend class CheckpointPlan;
     friend class AcceleratorCache;
     friend class SecondOrder;
     friend Function optimize(const Function&);
