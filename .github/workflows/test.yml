@@ -23,4 +23,30 @@ jobs:
       - uses: actions/checkout@v4
       - run: cmake -S . -B build ${{ matrix.platform }} -DEXPECTED_BITS=${{ matrix.bits }} -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build --config Release
-      - run: ctest --test-dir build -C Release --output-on-failure
+      - run: ctest --test-dir build -C Release --output-on-failure --no-tests=error
+      - name: Install and relocate the package
+        run: |
+          cmake --install build --config Release --prefix "${{ github.workspace }}/stage"
+          cmake -E rename stage installed
+      - name: Configure an independent consumer
+        run: >-
+          cmake -S tests/consumer -B consumer-build ${{ matrix.platform }}
+          -DCMAKE_BUILD_TYPE=Release -DEXPECTED_BITS=${{ matrix.bits }}
+          "-DCMAKE_PREFIX_PATH=${{ github.workspace }}/installed"
+      - run: cmake --build consumer-build --config Release
+      - run: ctest --test-dir consumer-build -C Release --output-on-failure --no-tests=error
+
+  sanitizers:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [g++, clang++]
+    env:
+      CXX: ${{ matrix.compiler }}
+      CXXFLAGS: -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DEXPECTED_BITS=64
+      - run: cmake --build build
+      - run: ctest --test-dir build --output-on-failure --no-tests=error

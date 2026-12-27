@@ -25,8 +25,8 @@ This prints approximately `90.4837 -180.967`. The second number is the derivativ
 with respect to the annual rate expressed as a decimal. Inputs and gradients
 follow the order of calls to `input()`. Keep the tape alive while using its variables.
 
-Use `include/` on your compiler's include path or add this directory with
-CMake's `add_subdirectory` and link the `adjointforge` interface target.
+See [Installation](docs/installation.md) for a relocatable CMake package,
+the `AdjointForge::AdjointForge` target and direct header integration.
 
 ## Build and test
 

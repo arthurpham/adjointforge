@@ -1,19 +1,51 @@
 cmake_minimum_required(VERSION 3.16)
-project(AdjointForge LANGUAGES CXX)
+project(AdjointForge VERSION 0.1.0 LANGUAGES CXX)
 
 add_library(adjointforge INTERFACE)
-target_include_directories(adjointforge INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+add_library(AdjointForge::AdjointForge ALIAS adjointforge)
+set_target_properties(adjointforge PROPERTIES EXPORT_NAME AdjointForge)
 target_compile_features(adjointforge INTERFACE cxx_std_17)
+target_include_directories(adjointforge INTERFACE
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>")
 
-if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
-    include(CTest)
-    if(BUILD_TESTING)
-        add_executable(adjointforge_tests tests/test.cpp)
-        target_link_libraries(adjointforge_tests PRIVATE adjointforge)
-        set_target_properties(adjointforge_tests PROPERTIES CXX_EXTENSIONS OFF CXX_STANDARD 17)
+# Embedding the source adds only the library and its alias.
+if(NOT CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
+    return()
+endif()
+
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
+set(package_dir "${CMAKE_INSTALL_LIBDIR}/cmake/AdjointForge")
+
+install(TARGETS adjointforge EXPORT AdjointForgeTargets
+    INCLUDES DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
+install(DIRECTORY include/adjointforge DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
+install(FILES LICENSE DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/AdjointForge")
+install(EXPORT AdjointForgeTargets NAMESPACE AdjointForge:: DESTINATION "${package_dir}")
+
+configure_package_config_file(cmake/AdjointForgeConfig.cmake.in
+    "${CMAKE_CURRENT_BINARY_DIR}/AdjointForgeConfig.cmake"
+    INSTALL_DESTINATION "${package_dir}")
+write_basic_package_version_file(
+    "${CMAKE_CURRENT_BINARY_DIR}/AdjointForgeConfigVersion.cmake"
+    COMPATIBILITY SameMinorVersion ARCH_INDEPENDENT)
+install(FILES
+    "${CMAKE_CURRENT_BINARY_DIR}/AdjointForgeConfig.cmake"
+    "${CMAKE_CURRENT_BINARY_DIR}/AdjointForgeConfigVersion.cmake"
+    DESTINATION "${package_dir}")
+
+include(CTest)
+if(BUILD_TESTING)
+    find_package(Threads REQUIRED)
+    function(adjointforge_add_test target)
+        add_executable(${target} ${ARGN})
+        target_link_libraries(${target} PRIVATE AdjointForge::AdjointForge Threads::Threads)
+        set_target_properties(${target} PROPERTIES CXX_EXTENSIONS OFF CXX_STANDARD 17)
         if(DEFINED EXPECTED_BITS)
-            target_compile_definitions(adjointforge_tests PRIVATE EXPECTED_BITS=${EXPECTED_BITS})
+            target_compile_definitions(${target} PRIVATE EXPECTED_BITS=${EXPECTED_BITS})
         endif()
-        add_test(NAME gradients COMMAND adjointforge_tests)
-    endif()
+        add_test(NAME ${target} COMMAND ${target})
+    endfunction()
+
+    adjointforge_add_test(adjointforge_tests tests/test.cpp)
 endif()
