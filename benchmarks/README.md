@@ -20,6 +20,10 @@ With Visual Studio, add `-A Win32` or `-A x64` to the configure command.
 Use separate build directories for each target. To measure only interpreted
 backends, configure with `-DADJOINTFORGE_ENABLE_JIT=OFF`.
 
+The [regression tracker](tracking.md) records medians and speedups for
+log-return options and sparse issuer curves. Each measured CI run saves
+the raw benchmark log and a JSON report for each target platform.
+
 ## Discounted cash flow benchmark
 
 From the repository root, configure an optimized build with the optional

@@ -5,20 +5,29 @@ permissions:
 
 jobs:
   test:
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: windows-2022
             platform: "-A Win32"
+            target: Windows-Win32
             bits: 32
           - os: windows-2022
             platform: "-A x64"
+            target: Windows-x64
             bits: 64
           - os: ubuntu-24.04
             platform: ""
+            target: Linux-x64
             bits: 64
     runs-on: ${{ matrix.os }}
+    env:
+      BENCHMARK_ARTIFACT: benchmark-v1-${{ matrix.target }}
+      MEASURE: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - run: >-
@@ -34,8 +43,47 @@ jobs:
       - name: Log available SIMD and JIT results
         run: ctest --test-dir build -C Release --verbose -R "^(jit|acceleration_validation|curve_validation)$"
       - name: Measure and verify the acceleration benchmarks
-        if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
-        run: cmake --build build --config Release --target adjointforge_measure
+        if: env.MEASURE == 'true'
+        shell: bash
+        run: |
+          set -o pipefail
+          cmake --build build --config Release --target adjointforge_measure | tee benchmark.log
+      - name: Look up the previous successful main benchmark
+        if: env.MEASURE == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # A new platform, schema change or expired artifact starts a new baseline.
+          path="repos/$GITHUB_REPOSITORY/actions/workflows/test.yml/runs"
+          if ! run=$(gh api "$path?event=push&branch=main&status=success&per_page=20" \
+            --jq "[.workflow_runs[] | select(.run_number < $GITHUB_RUN_NUMBER)] | first | .id // empty"); then
+            echo "::warning::Could not query main benchmarks. Reporting current medians only."
+          elif [[ "$run" =~ ^[0-9]+$ ]] && gh run download "$run" --repo "$GITHUB_REPOSITORY" \
+            --name "$BENCHMARK_ARTIFACT" --dir prior && [[ -f prior/benchmark.json ]]; then
+            echo "Baseline from $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run"
+            echo "BENCHMARK_BASELINE=prior/benchmark.json" >> "$GITHUB_ENV"
+          else
+            echo "::notice::No prior $BENCHMARK_ARTIFACT available. Recording current medians."
+          fi
+      - name: Report median changes and speedups
+        if: env.MEASURE == 'true'
+        shell: bash
+        run: |
+          args=()
+          if [[ -n "${BENCHMARK_BASELINE:-}" ]]; then args+=(--baseline "$BENCHMARK_BASELINE"); fi
+          python tools/benchmark_report.py --log benchmark.log --platform "${{ matrix.target }}" \
+            --revision "$GITHUB_SHA" --output benchmark.json "${args[@]}"
+      - name: Save benchmark data
+        if: env.MEASURE == 'true'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: ${{ env.BENCHMARK_ARTIFACT }}
+          path: |
+            benchmark.log
+            benchmark.json
+          if-no-files-found: error
+          retention-days: 30
       - name: Create the compiled package
         working-directory: build
         run: cpack -C Release -G ZIP
@@ -224,6 +272,8 @@ jobs:
           persist-credentials: false
       - name: Exercise stable packaging and rejection cases
         run: python3 tests/test_release.py -v
+      - name: Exercise benchmark reporting and regression thresholds
+        run: python3 tests/test_benchmark_report.py -v
       - name: Rehearse publication with a simulated GitHub CLI
         env:
           PUBLISH_SCRIPT: *publish_script
