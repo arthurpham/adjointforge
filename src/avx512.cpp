@@ -8,6 +8,26 @@ struct Avx512Ops {
     using Vec = __m512d;
     static constexpr std::size_t width = 8;
 
+    static void transpose(Vec (&v)[width]) {
+        // Pair adjacent rows, then combine 128-bit groups from four
+        // and finally eight rows. Only AVX-512F instructions are needed.
+        Vec pairs[8], groups[8];
+        for (Index i = 0; i < 8; i += 2) {
+            pairs[i] = _mm512_maskz_unpacklo_pd(0xff, v[i], v[i + 1]);
+            pairs[i + 1] = _mm512_maskz_unpackhi_pd(0xff, v[i], v[i + 1]);
+        }
+        for (Index base : {0u, 4u}) {
+            for (Index k = base; k < base + 2; ++k) {
+                groups[k] = _mm512_maskz_shuffle_f64x2(0xff, pairs[k], pairs[k + 2], 0x88);
+                groups[k + 2] = _mm512_maskz_shuffle_f64x2(0xff, pairs[k], pairs[k + 2], 0xdd);
+            }
+        }
+        for (Index k = 0; k < 4; ++k) {
+            v[k] = _mm512_maskz_shuffle_f64x2(0xff, groups[k], groups[k + 4], 0x88);
+            v[k + 4] = _mm512_maskz_shuffle_f64x2(0xff, groups[k], groups[k + 4], 0xdd);
+        }
+    }
+
     static Vec load(const double* p) { return _mm512_loadu_pd(p); }
     static void store(double* p, Vec x) { _mm512_storeu_pd(p, x); }
     static Vec splat(double x) { return _mm512_set1_pd(x); }
@@ -55,7 +75,8 @@ struct Avx512Ops {
         return _mm512_cmp_pd_mask(x, _mm512_setzero_pd(), _CMP_EQ_OQ) == 0xff;
     }
     static bool normal(Vec x) {
-        const auto exponent = _mm512_castpd_si512(splat(std::numeric_limits<double>::infinity()));
+        constexpr double infinity = std::numeric_limits<double>::infinity();
+        const auto exponent = _mm512_castpd_si512(splat(infinity));
         const auto bits = _mm512_and_si512(_mm512_castpd_si512(x), exponent);
         return (_mm512_cmpeq_epi64_mask(bits, _mm512_setzero_si512()) |
                 _mm512_cmpeq_epi64_mask(bits, exponent)) == 0;
@@ -66,5 +87,5 @@ struct Avx512Ops {
 };
 } // namespace
 
-void runAvx512(const Block& block) { runPacked<Avx512Ops>(block); }
+void runAvx512(const Block& block) { runBlock<Avx512Ops>(block); }
 } // namespace adjointforge::detail

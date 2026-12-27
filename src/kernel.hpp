@@ -1,6 +1,7 @@
 #pragma once
 
 #include "dispatch.hpp"
+#include "rows.hpp"
 
 namespace adjointforge::detail {
 
@@ -78,13 +79,10 @@ inline void runPacked(const Block& block) {
     if (block.seeds) {
         // Several output indices may refer to a single graph node. Accumulate
         // in declaration order, checking intermediate sums just like reverse().
-        for (Index k = 0; k < p.outputs.size(); ++k) {
+        readRows<Ops>(block.seeds, p.outputs.size(), [&](Index k, Vec seed) {
             auto* slot = adj + p.outputs[k] * width;
-            for (Index j = 0; j < width; ++j) {
-                const auto seed = inputValue(block.seeds[j * p.outputs.size() + k]);
-                slot[j] = checked(slot[j] + seed);
-            }
-        }
+            store(slot, Ops::add(Ops::load(slot), seed));
+        });
     } else {
         Ops::store(adj + p.outputs[block.output] * width, Ops::splat(1.0));
     }
@@ -194,6 +192,20 @@ inline void runPacked(const Block& block) {
         for (Index i = 0; i < p.nodes.size(); ++i)
             if (!Ops::finite(Ops::load(adj + i * width)))
                 throw std::overflow_error("Nonfinite compiled derivative");
+}
+
+template<class Ops>
+inline void runBlock(const Block& block) {
+    const auto& p = block.program;
+    readRows<Ops>(block.rowInputs, p.inputs, [&](Index k, typename Ops::Vec input) {
+        Ops::store(block.values + k * Ops::width, input);
+    });
+    runPacked<Ops>(block);
+    // Publish only after all numerical checks for this block succeeded.
+    unpackRows<Ops>(block.values, p.outputs.size(), block.rowOutputs,
+                    [&](Index i) { return p.outputs[i]; });
+    if (block.rowGradients)
+        unpackRows<Ops>(block.adjoints, p.inputs, block.rowGradients, [](Index i) { return i; });
 }
 
 } // namespace adjointforge::detail

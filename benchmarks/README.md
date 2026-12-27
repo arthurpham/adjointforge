@@ -57,3 +57,9 @@ the header-only core.
 The [six-leg volatility swap benchmark](transforms.md) exercises the
 compiled reverse sweep for `log1p` and square roots. It reports separate
 price and price-with-gradient timings for each supported vector width.
+
+## Wide input and output buffers
+
+The [wide portfolio benchmark](tiles.md) reports throughput for a model
+with 128 inputs, 129 outputs and repeated report columns. It measures
+the cost of reading and writing caller buffers alongside the arithmetic.

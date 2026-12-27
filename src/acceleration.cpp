@@ -193,24 +193,17 @@ void Accelerator::evaluateRange(BatchWorkspace& w, const detail::BatchRequest& j
     const auto m = f.outputCount();
     if (plan_->target.kernel) {
         detail::Block block{p, w.values_.data(), job.gradients ? w.adjoints_.data() : nullptr,
-                            job.output, plan_->native.get(), nullptr};
+                            job.output, plan_->native.get(), nullptr, nullptr, nullptr, nullptr};
         // Publish only complete, successful blocks. If any lane failed,
         // replay the current block in row order for the precise exception
         // and the same valid prefix / NaN suffix as evaluateBatch.
         try {
             for (; end - row >= lanes; row += lanes) {
-                for (std::size_t i = 0; i < p.inputs; ++i)
-                    for (std::size_t j = 0; j < lanes; ++j)
-                        block.values[i * lanes + j] = detail::inputValue(inputs[(row + j) * p.inputs + i]);
+                block.rowInputs = p.inputs ? inputs + row * p.inputs : nullptr;
+                block.rowOutputs = values + row * m;
+                if (gradients) block.rowGradients = gradients + row * p.inputs;
                 if (job.seeds) block.seeds = job.seeds->data + row * m;
                 plan_->target.kernel(block);
-                for (std::size_t i = 0; i < m; ++i)
-                    for (std::size_t j = 0; j < lanes; ++j)
-                        values[(row + j) * m + i] = block.values[p.outputs[i] * lanes + j];
-                if (gradients)
-                    for (std::size_t i = 0; i < p.inputs; ++i)
-                        for (std::size_t j = 0; j < lanes; ++j)
-                            gradients[(row + j) * p.inputs + i] = block.adjoints[i * lanes + j];
             }
         } catch (const std::domain_error&) {
             // Recover from the first unpublished row below.

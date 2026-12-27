@@ -8,6 +8,12 @@ struct Sse2Ops {
     using Vec = __m128d;
     static constexpr std::size_t width = 2;
 
+    static void transpose(Vec (&v)[width]) {
+        const Vec a = _mm_unpacklo_pd(v[0], v[1]);
+        v[1] = _mm_unpackhi_pd(v[0], v[1]);
+        v[0] = a;
+    }
+
     static Vec load(const double* p) { return _mm_loadu_pd(p); }
     static void store(double* p, Vec x) { _mm_storeu_pd(p, x); }
     static Vec splat(double x) { return _mm_set1_pd(x); }
@@ -48,7 +54,8 @@ struct Sse2Ops {
         return _mm_movemask_pd(_mm_cmpeq_pd(x, _mm_setzero_pd())) == 3;
     }
     static bool normal(Vec x) {
-        const Vec exponent = splat(std::numeric_limits<double>::infinity());
+        constexpr double infinity = std::numeric_limits<double>::infinity();
+        const Vec exponent = splat(infinity);
         const Vec bits = _mm_and_pd(x, exponent);
         return _mm_movemask_pd(_mm_or_pd(_mm_cmpeq_pd(bits, _mm_setzero_pd()),
                                          _mm_cmpeq_pd(bits, exponent))) == 0;
@@ -59,5 +66,5 @@ struct Sse2Ops {
 };
 } // namespace
 
-void runSse2(const Block& block) { runPacked<Sse2Ops>(block); }
+void runSse2(const Block& block) { runBlock<Sse2Ops>(block); }
 } // namespace adjointforge::detail
