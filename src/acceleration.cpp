@@ -130,7 +130,7 @@ void Accelerator::evaluateRange(BatchWorkspace& w, const detail::BatchRequest& j
     if (plan_->target.kernel) {
         detail::Block block{p, w.values_.data(), job.gradients ? w.adjoints_.data() : nullptr,
                             job.output, plan_->native.get(), nullptr, nullptr, nullptr, nullptr,
-                            nullptr, plan_->math == MathMode::vectorExp};
+                            nullptr, plan_->math};
         // Publish only complete, successful blocks. If any lane failed,
         // replay the current block in row order for the precise exception
         // and the same valid prefix / NaN suffix as evaluateBatch.

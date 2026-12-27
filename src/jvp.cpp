@@ -81,7 +81,7 @@ void JvpAccelerator::evaluateRange(JvpWorkspace& w, const detail::JvpRequest& jo
                 const detail::DirectionalRows extra{d, t, detail::DirectionMode::jvp};
                 const detail::Block block{plan_->program, w.packed_.data(),
                                           w.packed_.data() + w.packed_.size()/2, 0,
-                                          plan_->native.get(), x, y, nullptr, nullptr, &extra, plan_->math == MathMode::vectorExp};
+                                          plan_->native.get(), x, y, nullptr, nullptr, &extra, plan_->math};
                 try {
                     plan_->target.kernel(block);
                     row += lanes;

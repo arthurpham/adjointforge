@@ -35,6 +35,18 @@ struct Avx2Ops {
     __attribute__((target("avx2,fma")))
 #endif
     static Vec fused(Vec x, Vec y, Vec z) { return _mm256_fmadd_pd(x, y, z); }
+    // Reduce a positive normal into [sqrt(1/2), sqrt(2)) and a base-2 exponent.
+    static Vec logParts(Vec x, Vec& exponent) {
+        const auto bits = _mm256_castpd_si256(x);
+        const auto one = _mm256_set1_epi64x(0x3ff0000000000000LL);
+        const auto shift = _mm256_set1_epi64x(0x3ff0000000000000LL - 0x3fe6a09e667f3bcdLL);
+        const auto field = _mm256_and_si256(_mm256_add_epi64(bits, shift), _mm256_set1_epi64x(0x7ff0000000000000LL));
+        const auto k = _mm256_srli_epi64(field, 52);
+        const auto encoded = _mm256_or_si256(k, _mm256_set1_epi64x(0x4330000000000000LL));
+        exponent = sub(_mm256_castsi256_pd(encoded), splat(0x1p52 + 1023.0));
+        return _mm256_castsi256_pd(_mm256_add_epi64(_mm256_sub_epi64(bits, field), one));
+    }
+
     static Vec expScale(Vec rounded) {
         const auto bits = _mm256_castpd_si256(rounded);
         const auto biased = _mm256_add_epi64(bits, _mm256_set1_epi64x(1023));

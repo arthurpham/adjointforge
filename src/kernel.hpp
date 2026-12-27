@@ -2,7 +2,7 @@
 
 #include "dispatch.hpp"
 #include "hvp_kernel.hpp"
-#include "vector_exp.hpp"
+#include "vector_math.hpp"
 
 namespace adjointforge::detail {
 
@@ -62,6 +62,13 @@ inline void packedPullback(const Block& block, Index i, bool native) {
             !Ops::anyZero(Ops::compare(Comparison::gt, read(a), Ops::splat(expScaleThreshold)))) {
             add(a, Ops::mul(d, read(i)));
             return;
+        }
+        if (block.math == MathMode::vectorMath && isNormalDistribution(n.unary)) {
+            Vec delta;
+            if (normalDerivative<Ops>(n.unary, read(a), read(i), d, delta)) {
+                add(a, delta);
+                return;
+            }
         }
         if (n.unary == Unary::tan) {
             const Vec y = read(i);
@@ -154,10 +161,17 @@ inline bool runPacked(const Block& block) {
             if (nativeReverse && n.unary == Unary::exp && n.active &&
                 Ops::anyZero(Ops::compare(Comparison::gt, read(a), Ops::splat(expScaleThreshold))))
                 nativeReverse = false;
-            if (n.unary == Unary::exp && block.vectorExp) {
+            if (n.unary == Unary::exp && block.math != MathMode::standard) {
                 const Vec x = read(a);
                 if (Ops::allZero(Ops::compare(Comparison::gt, Ops::magnitude(x), Ops::splat(700.0)))) {
                     store(dest, vectorExp<Ops>(x));
+                    continue;
+                }
+            }
+            if (block.math == MathMode::vectorMath) {
+                Vec result;
+                if (packedUnary<Ops>(n.unary, read(a), result)) {
+                    store(dest, result);
                     continue;
                 }
             }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "native.hpp"
+#include <adjointforge/acceleration.hpp>
 
 namespace adjointforge::detail {
 
@@ -24,7 +25,7 @@ struct Block {
     double* rowGradients;
     const double* seeds; // optional row-major output weights for this block
     const DirectionalRows* directional = nullptr;
-    bool vectorExp = false;
+    MathMode math = MathMode::standard;
 };
 
 void laneTangent(const Block&, Index i, Index width, double* tangent);

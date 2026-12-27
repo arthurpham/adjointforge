@@ -96,7 +96,7 @@ void HvpAccelerator::hessian(HvpWorkspace& w, const std::vector<double>& inputs,
     const detail::DirectionalRows dense{nullptr, matrix.data(), detail::DirectionMode::dense};
     const detail::Block block{plan_->program, w.values_.data(), w.adjoints_.data(),
                               output, plan_->native.get(), inputs.data(), nullptr,
-                              nullptr, nullptr, &dense, plan_->math == MathMode::vectorExp};
+                              nullptr, nullptr, &dense, plan_->math};
     try {
         plan_->target.kernel(block);
         return;
@@ -153,7 +153,7 @@ void HvpAccelerator::evaluateRange(HvpWorkspace& w, const detail::HvpRequest& jo
                 const detail::DirectionalRows extra{d, h};
                 const detail::Block block{plan_->program, w.values_.data(), w.adjoints_.data(),
                                           output, plan_->native.get(), x, batch.values.data + row,
-                                          g, nullptr, &extra, plan_->math == MathMode::vectorExp};
+                                          g, nullptr, &extra, plan_->math};
                 try {
                     plan_->target.kernel(block);
                     row += lanes;

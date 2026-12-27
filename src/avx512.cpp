@@ -42,6 +42,18 @@ struct Avx512Ops {
     }
     static constexpr bool hasFma() { return true; } // Part of AVX-512F.
     static Vec fused(Vec x, Vec y, Vec z) { return _mm512_fmadd_pd(x, y, z); }
+    // Reduce a positive normal into [sqrt(1/2), sqrt(2)) and a base-2 exponent.
+    static Vec logParts(Vec x, Vec& exponent) {
+        const auto bits = _mm512_castpd_si512(x);
+        const auto one = _mm512_set1_epi64(0x3ff0000000000000LL);
+        const auto shift = _mm512_set1_epi64(0x3ff0000000000000LL - 0x3fe6a09e667f3bcdLL);
+        const auto field = _mm512_and_si512(_mm512_add_epi64(bits, shift), _mm512_set1_epi64(0x7ff0000000000000LL));
+        const auto k = _mm512_maskz_srli_epi64(0xff, field, 52);
+        const auto encoded = _mm512_or_si512(k, _mm512_set1_epi64(0x4330000000000000LL));
+        exponent = sub(_mm512_castsi512_pd(encoded), splat(0x1p52 + 1023.0));
+        return _mm512_castsi512_pd(_mm512_add_epi64(_mm512_sub_epi64(bits, field), one));
+    }
+
     static Vec expScale(Vec rounded) {
         const auto bits = _mm512_castpd_si512(rounded);
         const auto biased = _mm512_add_epi64(bits, _mm512_set1_epi64(1023));
