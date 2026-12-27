@@ -1,4 +1,9 @@
 @PACKAGE_INIT@
 
 include("${CMAKE_CURRENT_LIST_DIR}/AdjointForgeTargets.cmake")
+
+# Components describe what was built. A model can still fall back at runtime
+# if the CPU, the operating system or the graph precludes native execution.
+set(AdjointForge_Acceleration_FOUND @ADJOINTFORGE_BUILD_ACCELERATION@)
+set(AdjointForge_JIT_FOUND @adjointforge_has_jit@)
 check_required_components(AdjointForge)

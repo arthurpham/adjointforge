@@ -32,6 +32,12 @@ install(DIRECTORY include/adjointforge DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
 install(FILES LICENSE DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/AdjointForge")
 install(EXPORT AdjointForgeTargets NAMESPACE AdjointForge:: DESTINATION "${package_dir}")
 
+set(adjointforge_has_jit OFF)
+if(ADJOINTFORGE_BUILD_ACCELERATION AND ADJOINTFORGE_ENABLE_JIT AND
+   ADJOINTFORGE_ENABLE_SIMD AND ADJOINTFORGE_CAN_BUILD_SSE2 AND
+   (WIN32 OR (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SIZEOF_VOID_P EQUAL 8)))
+    set(adjointforge_has_jit ON)
+endif()
 configure_package_config_file(cmake/AdjointForgeConfig.cmake.in
     "${CMAKE_CURRENT_BINARY_DIR}/AdjointForgeConfig.cmake"
     INSTALL_DESTINATION "${package_dir}")
@@ -129,7 +135,7 @@ set(CPACK_PACKAGE_FILE_NAME "AdjointForge-${PROJECT_VERSION}-dev")
 if(ADJOINTFORGE_BUILD_ACCELERATION)
     math(EXPR target_bits "8 * ${CMAKE_SIZEOF_VOID_P}")
     string(APPEND CPACK_PACKAGE_FILE_NAME "-${CMAKE_SYSTEM_NAME}-${target_bits}bit-${CMAKE_CXX_COMPILER_ID}")
-    if(ADJOINTFORGE_ENABLE_JIT)
+    if(adjointforge_has_jit)
         string(APPEND CPACK_PACKAGE_FILE_NAME "-jit")
     endif()
 endif()

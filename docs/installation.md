@@ -106,3 +106,35 @@ to distinguish development snapshots with the same version.
 
 On each supported target CI builds the ZIP, extracts and moves the package,
 then builds and runs a separate consumer against the relocated installation.
+
+## Use a tested acceleration package
+
+The [C++17 workflow](https://github.com/arthurpham/adjointforge/actions/workflows/test.yml)
+on `main` saves three Release builds after each target passes its package
+consumer tests. Select a successful run and download the artifact for your
+target. GitHub keeps these development snapshots for 14 days. The file name
+contains the commit, OS image and pointer width.
+
+| Runner and width | Consumer toolchain |
+| --- | --- |
+| `windows-2022-32bit` | Visual Studio 2022 Win32, Release, dynamic runtime (`/MD`) |
+| `windows-2022-64bit` | Visual Studio 2022 x64, Release, dynamic runtime (`/MD`) |
+| `ubuntu-24.04-64bit` | Linux x86-64, GCC and compatible libstdc++ |
+
+Extract the artifact to its own prefix and set `CMAKE_PREFIX_PATH` to the
+directory containing `include`, `lib` and `share`. For a different compiler,
+C++ standard library ABI, debug configuration, or runtime, build the
+[extension from source](acceleration.md). Static libraries contain C++ types
+and require a compatible toolchain.
+
+```cmake
+find_package(AdjointForge 0.1 CONFIG REQUIRED COMPONENTS Acceleration JIT)
+target_link_libraries(pricer PRIVATE AdjointForge::Acceleration)
+```
+
+Omit `JIT` to allow a SIMD-only package. The `JIT` component checks build
+support at configure time. At runtime, request `Compilation::jit` and query
+`compiled()` on the accelerator. A host that disallows executable memory or
+a model without supported operations can still run through the interpreter.
+To make acceleration optional, use `OPTIONAL_COMPONENTS Acceleration JIT`
+and check `AdjointForge_Acceleration_FOUND` and `AdjointForge_JIT_FOUND`.
