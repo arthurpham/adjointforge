@@ -1,0 +1,26 @@
+name: AdjointForge C++17 tests
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            platform: "-A Win32"
+            bits: 32
+          - os: windows-2022
+            platform: "-A x64"
+            bits: 64
+          - os: ubuntu-24.04
+            platform: ""
+            bits: 64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S . -B build ${{ matrix.platform }} -DEXPECTED_BITS=${{ matrix.bits }} -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build --config Release
+      - run: ctest --test-dir build -C Release --output-on-failure
