@@ -108,14 +108,22 @@ void packedMath(Backend request, af::Compilation mode) {
     const af::Accelerator e(exponential, request, mode);
     auto ew = e.createWorkspace();
     auto ordinary = exponential.createWorkspace();
-    Buffer arguments(19, -10.0), prices(19), grads(19), referencePrices(19), referenceGrads(19);
+    constexpr std::size_t count = 35;
+    Buffer arguments(count, -10.0), prices(count), grads(count);
+    Buffer referencePrices(count), referenceGrads(count);
     arguments[2] = -700.0;
     arguments[9] = -800.0;
-    af::evaluateBatch(exponential, ordinary, arguments, 19, referencePrices, &referenceGrads);
-    e.evaluate(ew, arguments, 19, prices, &grads);
-    check(prices[9] == 0.0 && grads[9] > 0.0, "Scaled exp derivative lost");
-    for (std::size_t i = 0; i < arguments.size(); ++i)
-        check(std::abs(grads[i] / referenceGrads[i] - 1.0) < 1e-12, "Scaled exp gradient");
+    arguments[24] = std::nextafter(-700.0, 0.0);
+    for (int pass = 0; pass < 3; ++pass) {
+        af::evaluateBatch(exponential, ordinary, arguments, count, referencePrices, &referenceGrads);
+        e.evaluate(ew, arguments, count, prices, &grads);
+        if (pass == 0) check(prices[9] == 0.0 && grads[9] > 0.0, "Scaled exp derivative lost");
+        for (std::size_t i = 0; i < count; ++i)
+            check(std::abs(grads[i] / referenceGrads[i] - 1.0) < 1e-12, "Scaled exp gradient");
+        // Move the exceptional lane and then replay only ordinary values.
+        std::fill(arguments.begin(), arguments.end(), -5.0);
+        if (pass == 0) arguments[17] = -800.0;
+    }
 }
 
 void division(Backend request, af::Compilation mode) {

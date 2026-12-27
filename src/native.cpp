@@ -107,7 +107,8 @@ class Encoder {
         case Op::div: return !reverse || n.a == n.b || !p_.nodes[n.b].active;
         case Op::unary:
             return n.unary == Unary::neg ||
-                   (reverse ? n.unary == Unary::log : n.unary == Unary::sqrt);
+                   (reverse ? n.unary == Unary::log || n.unary == Unary::exp
+                            : n.unary == Unary::sqrt);
         default: return false;
         }
     }
@@ -143,6 +144,15 @@ class Encoder {
     void reverse(Index i) {
         const auto& n = p_.nodes[i];
         if (!n.active || ((n.op == Op::sub || n.op == Op::div) && n.a == n.b)) return;
+        if (n.op == Op::unary && n.unary == Unary::exp) {
+            // The forward sweep guards the normal-range shortcut for this
+            // block. Reuse its exponential value for the pullback.
+            load(0, adjoints, i);
+            apply(times, values, i);
+            apply(plus, adjoints, n.a);
+            store(adjoints, n.a);
+            return;
+        }
         if (n.op == Op::div || (n.op == Op::unary && n.unary == Unary::log)) {
             // Division by a passive operand and log both need just one
             // update. The checked forward sweep already validated the divisor.
