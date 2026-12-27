@@ -8,6 +8,7 @@
 #include <adjointforge/second_order.hpp>
 #include <adjointforge/compact.hpp>
 #include <adjointforge/checkpoint.hpp>
+#include <adjointforge/sparse.hpp>
 #include <adjointforge/cache.hpp>
 #include <adjointforge/tuning.hpp>
 #include <adjointforge/optimize.hpp>
