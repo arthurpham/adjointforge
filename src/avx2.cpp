@@ -8,6 +8,17 @@ struct Avx2Ops {
     using Vec = __m256d;
     static constexpr std::size_t width = 4;
 
+    static void transpose(Vec (&v)[width]) {
+        const Vec a = _mm256_unpacklo_pd(v[0], v[1]);
+        const Vec b = _mm256_unpackhi_pd(v[0], v[1]);
+        const Vec c = _mm256_unpacklo_pd(v[2], v[3]);
+        const Vec d = _mm256_unpackhi_pd(v[2], v[3]);
+        v[0] = _mm256_permute2f128_pd(a, c, 0x20);
+        v[1] = _mm256_permute2f128_pd(b, d, 0x20);
+        v[2] = _mm256_permute2f128_pd(a, c, 0x31);
+        v[3] = _mm256_permute2f128_pd(b, d, 0x31);
+    }
+
     static Vec load(const double* p) { return _mm256_loadu_pd(p); }
     static void store(double* p, Vec x) { _mm256_storeu_pd(p, x); }
     static Vec splat(double x) { return _mm256_set1_pd(x); }
@@ -48,7 +59,8 @@ struct Avx2Ops {
         return _mm256_movemask_pd(_mm256_cmp_pd(x, _mm256_setzero_pd(), _CMP_EQ_OQ)) == 15;
     }
     static bool normal(Vec x) {
-        const Vec exponent = splat(std::numeric_limits<double>::infinity());
+        constexpr double infinity = std::numeric_limits<double>::infinity();
+        const Vec exponent = splat(infinity);
         const Vec bits = _mm256_and_pd(x, exponent);
         return _mm256_movemask_pd(_mm256_or_pd(_mm256_cmp_pd(bits, _mm256_setzero_pd(), _CMP_EQ_OQ),
                                          _mm256_cmp_pd(bits, exponent, _CMP_EQ_OQ))) == 0;
@@ -59,5 +71,5 @@ struct Avx2Ops {
 };
 } // namespace
 
-void runAvx2(const Block& block) { runPacked<Avx2Ops>(block); }
+void runAvx2(const Block& block) { runBlock<Avx2Ops>(block); }
 } // namespace adjointforge::detail

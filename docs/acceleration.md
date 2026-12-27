@@ -84,7 +84,16 @@ or inspect the resolved backend. Configure with `-DADJOINTFORGE_ENABLE_SIMD=OFF`
 for a scalar-only build of the extension. Avoid global architecture flags such
 as `-march=native` on a build intended for older processors.
 
-Each lane holds one scenario. Arithmetic, comparisons, selection, absolute
+Each lane holds one scenario. Input rows, output weights, results and
+gradients use the same row-major order as scalar replay. Full blocks
+transpose square groups of doubles in registers (2×2, 4×4 or 8×8).
+Remaining columns use individual loads and stores. Caller buffers need
+no additional alignment or padding. All inputs are checked, including
+unused columns. Repeated outputs retain declaration order when accumulating
+weights. See the [wide portfolio benchmark](../benchmarks/tiles.md) for a
+model with 128 inputs and 129 outputs.
+
+Arithmetic, comparisons, selection, absolute
 value and square root have packed implementations. The reverse sweep also
 vectorizes min/max, logarithms, tangent and common cases of `exp` and division.
 Transcendentals, fused operations and range-sensitive derivatives can use

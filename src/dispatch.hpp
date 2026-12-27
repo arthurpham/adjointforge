@@ -12,6 +12,9 @@ struct Block {
     double* adjoints;
     Index output;
     const NativePlan* native;
+    const double* rowInputs;
+    double* rowOutputs;
+    double* rowGradients;
     const double* seeds; // optional row-major output weights for this block
 };
 
