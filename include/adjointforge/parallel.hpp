@@ -1,6 +1,6 @@
 #pragma once
 
-#include "acceleration.hpp"
+#include "hvp.hpp"
 
 namespace adjointforge {
 
@@ -31,6 +31,31 @@ public:
     void evaluateVjp(const std::vector<double>& inputs, std::size_t rows,
                      std::vector<double>& values, const std::vector<double>& seeds,
                      std::vector<double>& gradients);
+};
+
+namespace detail { struct ParallelHvpState; }
+
+// A reusable pool for independent second-order scenarios. Each worker
+// owns an HVP workspace. All workers share the prepared accelerator.
+class ParallelHvpEvaluator {
+    std::unique_ptr<detail::ParallelHvpState> state_;
+    void run(const detail::HvpRequest& job);
+public:
+    ParallelHvpEvaluator(const HvpAccelerator& accelerator, std::size_t workers,
+                         std::size_t minimumRowsPerWorker = 256);
+    ~ParallelHvpEvaluator();
+    ParallelHvpEvaluator(const ParallelHvpEvaluator&) = delete;
+    ParallelHvpEvaluator& operator=(const ParallelHvpEvaluator&) = delete;
+    ParallelHvpEvaluator(ParallelHvpEvaluator&&) noexcept;
+    ParallelHvpEvaluator& operator=(ParallelHvpEvaluator&&) noexcept;
+
+    std::size_t workers() const noexcept;
+    void evaluate(BatchView batch, ConstBufferView directions, BufferView gradients,
+                  BufferView products, std::size_t output = 0);
+    void evaluate(const std::vector<double>& inputs, const std::vector<double>& directions,
+                  std::size_t rows, std::vector<double>& values,
+                  std::vector<double>& gradients, std::vector<double>& products,
+                  std::size_t output = 0);
 };
 
 } // namespace adjointforge

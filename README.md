@@ -5,9 +5,10 @@ Record a numerical model once, then evaluate values and first and second derivat
 at new inputs. The double-precision core is header-only. An optional
 [compiled extension](docs/acceleration.md) dispatches batches to SSE2,
 AVX2 or AVX-512 at runtime with scalar fallback. It also offers opt-in
-just-in-time compilation of arithmetic in the forward and reverse sweeps.
-A [reusable worker pool](docs/parallel.md) can split large batches across
-CPU cores while sharing a single compiled model. A [bounded cache](docs/cache.md)
+just-in-time compilation of arithmetic in first- and second-order sweeps.
+[Reusable worker pools](docs/parallel.md) can split batches of values,
+gradients and Hessian-vector products across CPU cores while sharing a
+single compiled model. A [bounded cache](docs/cache.md)
 can retain plans across requests for different models.
 
 [Installation and CMake](docs/installation.md) · [Integration guide](docs/integration.md) · [MIT license](LICENSE)

@@ -30,6 +30,11 @@ int main() try {
     if (matrix.front() != 2) return 9;
     hvp.evaluate(hw, inputs, inputs, 17, values, gradients, products);
     if (products.front() != 6 || products.back() != 6 || hvp.compiledHvp() != a.compiled()) return 8;
+    adjointforge::ParallelHvpEvaluator curvature(hvp, 2, 1);
+    const std::vector<double> directions(17, -2.0);
+    curvature.evaluate(inputs, directions, inputs.size(), values, gradients, products);
+    for (std::size_t i = 0; i < inputs.size(); ++i)
+        if (values[i] != 9.0 || gradients[i] != 6.0 || products[i] != -4.0) return 10;
     a.evaluate(scratch, inputs, 17, values, &gradients);
     if (values.front() != 9.0 || gradients.back() != 6.0) return 4;
     adjointforge::ParallelEvaluator pool(a, 2, adjointforge::WorkspaceMode::valuesAndGradients, 1);

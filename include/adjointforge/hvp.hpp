@@ -4,6 +4,7 @@
 #include "second_order.hpp"
 
 namespace adjointforge {
+namespace detail { struct HvpRequest; }
 
 // Prepared storage for one batch stream. Each caller needs its own workspace.
 class HvpWorkspace {
@@ -21,7 +22,11 @@ public:
 // Inputs, directions, gradients and products have inputCount() columns.
 // The destination for values has just one column, even for multiple outputs.
 class HvpAccelerator {
+    friend struct detail::WorkerPool<HvpAccelerator, HvpWorkspace, detail::HvpRequest>;
     std::shared_ptr<const detail::Execution> plan_;
+    void validate(const HvpWorkspace& scratch, const detail::HvpRequest& job) const;
+    void evaluateRange(HvpWorkspace& scratch, const detail::HvpRequest& job,
+                       std::size_t row, std::size_t end) const;
 public:
     explicit HvpAccelerator(const Function& function, Backend requested = Backend::automatic,
                             Compilation mode = Compilation::interpret);
