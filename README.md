@@ -11,7 +11,7 @@ gradients and Hessian-vector products across CPU cores while sharing a
 single compiled model. A [bounded cache](docs/cache.md)
 can retain first- and second-order plans across requests.
 
-[Installation and CMake](docs/installation.md) · [Package compatibility](docs/package-compatibility.md) · [Integration guide](docs/integration.md) · [MIT license](LICENSE)
+[Installation and CMake](docs/installation.md) · [Downloads and releases](docs/releases.md) · [Package compatibility](docs/package-compatibility.md) · [Integration guide](docs/integration.md) · [MIT license](LICENSE)
 
 The 0.1.0 development snapshot targets Windows x86, Windows x64 and Linux x64.
 The API is still evolving. Pin the source revision when integrating a model.

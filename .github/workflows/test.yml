@@ -20,19 +20,20 @@ jobs:
             bits: 64
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - run: >-
           cmake -S . -B build ${{ matrix.platform }} -DADJOINTFORGE_BUILD_EXAMPLES=ON
           -DADJOINTFORGE_BUILD_BENCHMARKS=ON -DADJOINTFORGE_BUILD_ACCELERATION=ON
           -DADJOINTFORGE_ENABLE_JIT=ON -DADJOINTFORGE_REQUIRE_JIT_TEST=ON
-          -DEXPECTED_BITS=${{ matrix.bits }} -DCMAKE_BUILD_TYPE=Release
+          -DEXPECTED_BITS=${{ matrix.bits }} ${{ runner.os == 'Linux' && '-DCMAKE_BUILD_TYPE=Release' || '' }}
           -DADJOINTFORGE_SOURCE_REVISION=${{ github.sha }}
-      - run: cmake --build build --config Release
+          -DADJOINTFORGE_RELEASE_PACKAGE=${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+      - run: cmake --build build --config Release --parallel 2
       - run: ctest --test-dir build -C Release --output-on-failure --no-tests=error
       - name: Log available SIMD and JIT results
         run: ctest --test-dir build -C Release --verbose -R "^(jit|acceleration_validation|curve_validation)$"
       - name: Measure and verify the acceleration benchmarks
-        if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+        if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
         run: cmake --build build --config Release --target adjointforge_measure
       - name: Create the compiled package
         working-directory: build
@@ -45,7 +46,7 @@ jobs:
       - name: Configure an independent consumer
         run: >-
           cmake -S tests/consumer -B consumer-build ${{ matrix.platform }}
-          -DCMAKE_BUILD_TYPE=Release -DEXPECTED_BITS=${{ matrix.bits }}
+          -DEXPECTED_BITS=${{ matrix.bits }} ${{ runner.os == 'Linux' && '-DCMAKE_BUILD_TYPE=Release' || '' }}
           -DEXPECT_ACCELERATION=ON -DEXPECT_JIT=ON -DEXPECTED_REVISION=${{ github.sha }}
           "-DCMAKE_PREFIX_PATH=${{ github.workspace }}/build/installed"
       - run: cmake --build consumer-build --config Release
@@ -53,12 +54,21 @@ jobs:
 
       - name: Save the tested Release package
         if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: AdjointForge-${{ matrix.os }}-${{ matrix.bits }}bit-jit-${{ github.sha }}
           path: build/installed/
           if-no-files-found: error
           retention-days: 14
+
+      - name: Save the original tested ZIP
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: candidate-${{ matrix.os }}-${{ matrix.bits }}
+          path: build/AdjointForge-*.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
 
   portable:
     runs-on: ubuntu-24.04
@@ -72,16 +82,26 @@ jobs:
           - acceleration: "ON"
             simd: "ON"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - run: >-
           cmake -S . -B build -DADJOINTFORGE_BUILD_ACCELERATION=${{ matrix.acceleration }}
           -DADJOINTFORGE_ENABLE_SIMD=${{ matrix.simd }} -DCMAKE_BUILD_TYPE=Release
+          -DADJOINTFORGE_SOURCE_REVISION=${{ github.sha }}
+          -DADJOINTFORGE_RELEASE_PACKAGE=${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
       - run: cmake --build build --parallel 2
       - run: ctest --test-dir build --output-on-failure --no-tests=error
-      - run: cmake --install build --prefix "${{ github.workspace }}/installed"
+      - name: Package and relocate the header-only installation
+        if: matrix.acceleration == 'OFF'
+        working-directory: build
+        run: |
+          cpack -C Release -G ZIP
+          cmake -P ../tests/check_package.cmake
+          cmake -E rename installed ../installed
+      - if: matrix.acceleration == 'ON'
+        run: cmake --install build --prefix "${{ github.workspace }}/installed"
       - run: >-
           cmake -S tests/consumer -B consumer-build "-DCMAKE_PREFIX_PATH=${{ github.workspace }}/installed"
-          -DEXPECT_ACCELERATION=${{ matrix.acceleration }} -DEXPECT_JIT=OFF
+          -DEXPECT_ACCELERATION=${{ matrix.acceleration }} -DEXPECT_JIT=OFF -DEXPECTED_REVISION=${{ github.sha }}
       - name: Confirm required JIT component is rejected
         run: |
           if cmake -S tests/consumer -B require-jit -DEXPECT_JIT=ON \
@@ -93,6 +113,15 @@ jobs:
           grep AdjointForge_FOUND configure.log
       - run: cmake --build consumer-build
       - run: ctest --test-dir consumer-build --output-on-failure --no-tests=error
+      - name: Save the tested header-only ZIP
+        if: matrix.acceleration == 'OFF'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: candidate-headers
+          path: build/AdjointForge-*.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
 
   sanitizers:
     runs-on: ubuntu-24.04
@@ -104,10 +133,108 @@ jobs:
       CXX: ${{ matrix.compiler }}
       CXXFLAGS: -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - run: >-
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DEXPECTED_BITS=64
           -DADJOINTFORGE_BUILD_ACCELERATION=ON -DADJOINTFORGE_ENABLE_JIT=ON
           -DADJOINTFORGE_REQUIRE_JIT_TEST=ON
-      - run: cmake --build build
+      - run: cmake --build build --parallel 2
       - run: ctest --test-dir build --output-on-failure --no-tests=error
+
+  publish:
+    needs: assemble
+    if: >-
+      github.repository == 'arthurpham/adjointforge' &&
+      github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') &&
+      github.event.created && !github.event.deleted && !github.event.forced
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+    concurrency: release-${{ github.ref }}
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: AdjointForge-bundle-${{ github.sha }}
+          path: dist
+      - name: Verify tag and publish the checked archives
+        working-directory: dist
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: &publish_script |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          prefix="AdjointForge-${tag#v}"
+          files=("$prefix-headers.zip" "$prefix-Linux-64bit-GNU-jit.zip"
+                 "$prefix-Windows-32bit-MSVC-jit.zip" "$prefix-Windows-64bit-MSVC-jit.zip")
+          diff -u <(printf '%s\n' "${files[@]}" | sort) <(cut -c67- SHA256SUMS | sort)
+          sha256sum --strict --check SHA256SUMS
+          files+=(SHA256SUMS)
+
+          repo="repos/$GITHUB_REPOSITORY"
+          check_tag() {
+            local object
+            object=$(gh api "$repo/git/ref/tags/$tag" --jq .object)
+            if [[ $(jq -r .type <<< "$object") == tag ]]; then
+              object=$(gh api "$repo/git/tags/$(jq -r .sha <<< "$object")" --jq .object)
+            fi
+            [[ $(jq -r .type <<< "$object") == commit ]]
+            [[ $(jq -r .sha <<< "$object") == "$GITHUB_SHA" ]]
+          }
+          check_tag
+          existing=$(gh api --paginate "$repo/releases" --jq '.[].tag_name')
+          if grep -Fqx "$tag" <<< "$existing"; then
+            echo "A release or draft already exists for $tag" >&2
+            exit 1
+          fi
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --target "$GITHUB_SHA" \
+            --title "AdjointForge ${tag#v}" --generate-notes "${files[@]}"
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir verified
+          [[ $(find verified -type f | wc -l) -eq ${#files[@]} ]]
+          for file in "${files[@]}"; do
+            cmp "$file" "verified/$file"
+          done
+          check_tag
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft=false
+
+  release_checks:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Exercise stable packaging and rejection cases
+        run: python3 tests/test_release.py -v
+      - name: Rehearse publication with a simulated GitHub CLI
+        env:
+          PUBLISH_SCRIPT: *publish_script
+        run: bash tests/test_publish.sh
+
+  assemble:
+    needs: [test, portable, sanitizers, release_checks]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: candidate-*
+          path: candidates
+          merge-multiple: false
+      - name: Verify the exact packages tested by consumers
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
+        run: |
+          python3 tools/assemble_release.py
+          cd dist
+          sha256sum --strict --check SHA256SUMS
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: AdjointForge-bundle-${{ github.sha }}
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
