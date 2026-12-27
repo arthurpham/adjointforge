@@ -176,7 +176,8 @@ public:
         plan->bytes = code_.size();
         for (auto* ranges : {&plan->forward, &plan->reverse}) {
             for (auto& range : *ranges)
-                range.run = reinterpret_cast<Region>(base + range.offset);
+                range.run = reinterpret_cast<Region>(
+                    reinterpret_cast<std::uintptr_t>(base + range.offset));
             ranges->push_back({p_.nodes.size(), 0, 0, nullptr}); // sentinel
         }
         return plan;
