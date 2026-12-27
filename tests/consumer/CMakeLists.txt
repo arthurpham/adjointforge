@@ -62,7 +62,30 @@ endif()
 enable_testing()
 add_test(NAME consumer COMMAND consumer)
 
+# Compile each public header as the first and only include in a translation
+# unit. Keep this explicit list so a missing installation fails the build.
+set(header_checks)
+foreach(header IN ITEMS acceleration adjointforge batch buffer cache checkpoint compact
+        function hvp jvp operations optimize parallel scalar second_order serialization sparse tuning)
+    set(source "${CMAKE_CURRENT_BINARY_DIR}/check_${header}.cpp")
+    file(GENERATE OUTPUT "${source}" CONTENT "#include <adjointforge/${header}.hpp>\n")
+    list(APPEND header_checks "${source}")
+endforeach()
+add_library(public_headers OBJECT ${header_checks})
+target_link_libraries(public_headers PRIVATE AdjointForge::AdjointForge)
+
+add_executable(api_contract api_contract.cpp)
+target_link_libraries(api_contract PRIVATE AdjointForge::AdjointForge)
+set_target_properties(public_headers api_contract PROPERTIES CXX_STANDARD 17
+    CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF UNITY_BUILD OFF)
+add_test(NAME api_contract COMMAND api_contract)
+add_test(NAME package_version COMMAND "${CMAKE_COMMAND}"
+    "-DVERSION_FILE=${AdjointForge_DIR}/AdjointForgeConfigVersion.cmake"
+    "-DINSTALLED_VERSION=${AdjointForge_VERSION}" -P "${CMAKE_CURRENT_SOURCE_DIR}/version.cmake")
+
 if(TARGET AdjointForge::Acceleration)
+    target_compile_definitions(api_contract PRIVATE EXPECT_ACCELERATION=1)
+    target_link_libraries(api_contract PRIVATE AdjointForge::Acceleration)
     add_executable(accelerated_consumer accelerated.cpp)
     target_link_libraries(accelerated_consumer PRIVATE AdjointForge::Acceleration)
     if(DEFINED EXPECT_JIT)

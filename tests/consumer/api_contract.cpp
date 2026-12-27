@@ -1,0 +1,125 @@
+#include <adjointforge/adjointforge.hpp>
+#include <adjointforge/batch.hpp>
+#include <adjointforge/second_order.hpp>
+#include <adjointforge/serialization.hpp>
+#if defined(EXPECT_ACCELERATION) && EXPECT_ACCELERATION
+#include <adjointforge/acceleration.hpp>
+#include <adjointforge/cache.hpp>
+#include <adjointforge/hvp.hpp>
+#endif
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <iostream>
+#include <limits>
+#include <stdexcept>
+#include <type_traits>
+#include <vector>
+
+namespace {
+namespace af = adjointforge;
+using Data = std::vector<double>;
+
+static_assert(std::is_convertible_v<double, af::Scalar>);
+static_assert(!std::is_convertible_v<af::Scalar, double>);
+
+void check(bool valid, const char* message) {
+    if (!valid) throw std::runtime_error(message);
+}
+
+template<class Error, class Call>
+void rejects(Call call) {
+    try { call(); }
+    catch (const Error&) { return; }
+    throw std::runtime_error("Expected an exception");
+}
+
+af::Function record() {
+    af::Recorder recorder;
+    const af::Scalar x = recorder.input();
+    const af::Scalar y = recorder.input();
+    return recorder.finalize({x * y, x - y});
+}
+
+void replay(const af::Function& f) {
+    static_assert(std::is_same_v<decltype(f.workspaceBytes()), std::uint64_t>);
+    af::Workspace w = f.createWorkspace();
+    w.setInputs({3, 2});
+    f.forward(w);
+    check(w.value() == 6 && w.value(1) == 1, "Output order");
+    f.reverse(w, 1);
+    check(w.gradient(0) == 1 && w.gradient(1) == -1, "Output index");
+    rejects<std::invalid_argument>([&] { f.reverse(w, {1.0}); });
+    rejects<std::logic_error>([&] { (void)w.gradient(0); });
+    check(w.value() == 6, "Forward result after invalid seeds");
+    f.reverse(w, {2.0, -1.0});
+    check(w.gradient(0) == 3 && w.gradient(1) == 7, "Weighted reverse");
+    Data changes(2);
+    f.jvp(w, {1, 2}, changes);
+    check(changes == Data{8, -1}, "Directional derivative");
+
+    const af::SecondOrder model(f);
+    af::SecondOrderWorkspace scratch = model.createWorkspace();
+    Data gradient(2), product(2);
+    const double value = model.evaluate(scratch, {3, 2}, {1, 2}, gradient, product);
+    check(value == 6 && gradient == Data{2, 3} && product == Data{2, 1}, "Second order");
+}
+
+// Exercise the same caller-owned buffers and failure contract on both targets.
+template<class Evaluate>
+void batches(Evaluate evaluate) {
+    constexpr std::size_t rows = 9;
+    Data inputs(2 * rows), values(2 * rows), gradients(2 * rows);
+    for (std::size_t i = 0; i < inputs.size(); ++i) inputs[i] = static_cast<double>(i + 1);
+    const af::BatchView batch{rows, {inputs.data(), inputs.size()}, {values.data(), values.size()}};
+    const af::BufferView risk{gradients.data(), gradients.size()};
+    auto invalid = batch;
+    --invalid.values.size;
+    rejects<std::invalid_argument>([&] { evaluate(invalid, risk); });
+    check(values == Data(2 * rows) && gradients == Data(2 * rows), "Batch preflight");
+
+    inputs[2] = std::numeric_limits<double>::infinity();
+    rejects<std::domain_error>([&] { evaluate(batch, risk); });
+    check(values[0] == 2 && values[1] == -1 && gradients[0] == 2 && gradients[1] == 1, "Valid prefix");
+    for (std::size_t i = 2; i < values.size(); ++i)
+        check(std::isnan(values[i]) && std::isnan(gradients[i]), "Invalid suffix");
+
+    inputs[2] = 3;
+    evaluate(batch, risk);
+    for (std::size_t i = 0; i < inputs.size(); i += 2) {
+        const double x = inputs[i], y = inputs[i + 1];
+        check(values[i] == x * y && values[i + 1] == x - y &&
+              gradients[i] == y && gradients[i + 1] == x, "Batch layout and recovery");
+    }
+}
+} // namespace
+
+int main() try {
+    af::Tape tape;
+    const af::Tape::Var x = tape.input();
+    const af::Tape::Result legacy = tape.evaluate(x.exp(), {0.0});
+    check(legacy.value == 1 && legacy.gradient == Data{1}, "Tape compatibility");
+
+    const std::vector<std::uint8_t> bytes = af::serialize(record());
+    const af::Function f = af::deserialize(bytes);
+    replay(f);
+    auto w = f.createWorkspace();
+    batches([&](af::BatchView batch, af::BufferView risk) { af::evaluateBatch(f, w, batch, risk); });
+
+#if defined(EXPECT_ACCELERATION) && EXPECT_ACCELERATION
+    af::AcceleratorCache cache(2);
+    const af::Accelerator plan = cache.get(f);
+    af::BatchWorkspace scratch = plan.createWorkspace();
+    check(!plan.compiled() && plan.mathMode() == af::MathMode::standard, "Default execution mode");
+    batches([&](af::BatchView batch, af::BufferView risk) { plan.evaluate(scratch, batch, risk); });
+
+    const af::HvpAccelerator hvp = cache.getHvp(f, af::Backend::automatic, af::Compilation::jit);
+    af::HvpWorkspace hw = hvp.createWorkspace();
+    Data matrix(4);
+    hvp.hessian(hw, {3, 2}, matrix);
+    check(matrix == Data{0, 1, 1, 0}, "Dense Hessian");
+#endif
+} catch (const std::exception& e) {
+    std::cerr << "Consumer API contract failed: " << e.what() << '\n';
+    return 1;
+}

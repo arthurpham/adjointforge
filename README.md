@@ -14,7 +14,8 @@ can retain first- and second-order plans across requests.
 [Installation and CMake](docs/installation.md) · [Downloads and releases](docs/releases.md) · [Package compatibility](docs/package-compatibility.md) · [Integration guide](docs/integration.md) · [MIT license](LICENSE)
 
 The 0.1.0 development snapshot targets Windows x86, Windows x64 and Linux x64.
-The API is still evolving. Pin the source revision when integrating a model.
+The [API stability policy](docs/api-stability.md) covers source compatibility,
+binary rebuilds and saved graphs. Pin the source revision when integrating a model.
 
 - [Unary math](docs/math.md), [binary math](docs/binary.md) and [conditional payoffs](docs/selection.md)
 - [Directional derivatives](docs/jvp.md), [Jacobians](docs/jacobian.md) and [batch evaluation](docs/batch.md)
