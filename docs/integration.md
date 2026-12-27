@@ -35,8 +35,8 @@ Treat maturity as an input if it changes from one scenario to the next.
 
 ## Choose a derivative operation
 
-After setting inputs and calling `f.forward(w)`, use the cheapest operation
-that returns the required quantities.
+Use a prepared function for one point or a prepared batch plan for many
+scenarios. For operations on `w`, set inputs and call `f.forward(w)` first.
 
 | Requested result | Operation |
 | --- | --- |
@@ -51,6 +51,27 @@ Derivatives follow the units of the recorded inputs. If annual rates are
 decimals, multiply a rate derivative by 0.0001 for the linear impact of
 one basis point. Compare this estimate with full repricing before using it
 for larger shocks.
+
+## Reuse plans for bulk risk
+
+For the optional compiled component, keep one
+[bounded cache](cache.md) per service or model group. Prepare plans when a
+model is loaded, then store the handles with the model. The same
+`HvpAccelerator` can serve both batch products and single-point Hessians.
+
+| Requested result | Prepared plan and operation |
+| --- | --- |
+| Values and gradients across scenarios | `cache.get(f, backend, mode)` and `evaluate` |
+| Value, gradient and curvature along one shock per scenario | `cache.getHvp(f, backend, mode)` and [`evaluate`](hvp.md) |
+| Full Hessian at one input point | The same second-order plan and [`hessian`](hvp.md#dense-hessian-at-a-single-point) |
+| Many independent second-order scenarios on spare cores | A [`ParallelHvpEvaluator`](parallel.md#second-order-scenarios) with the second-order plan |
+| Price-only replay constrained by scratch memory | A separate [`ValuePlan`](compact.md) using the header-only core |
+
+For an input move `d`, the product is the vector `H d`. The quadratic
+price adjustment is half the dot product of `d` with that vector. Use the
+same units for the move and the model inputs. The
+[portfolio example](../examples/portfolio) keeps these operations behind
+a pricing interface that accepts ordinary doubles.
 
 ## Acceptance checks for the host
 

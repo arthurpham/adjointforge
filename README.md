@@ -9,7 +9,7 @@ just-in-time compilation of arithmetic in first- and second-order sweeps.
 [Reusable worker pools](docs/parallel.md) can split batches of values,
 gradients and Hessian-vector products across CPU cores while sharing a
 single compiled model. A [bounded cache](docs/cache.md)
-can retain plans across requests for different models.
+can retain first- and second-order plans across requests.
 
 [Installation and CMake](docs/installation.md) · [Integration guide](docs/integration.md) · [MIT license](LICENSE)
 

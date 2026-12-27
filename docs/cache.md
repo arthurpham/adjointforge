@@ -1,8 +1,10 @@
 # Reusing compiled models
 
-Keeping an `Accelerator` alive and copying it shares its prepared plan. For
-services that receive requests for several recorded models, an application
-can own an `AcceleratorCache` from the [acceleration library](acceleration.md).
+Copies of an `Accelerator` or `HvpAccelerator` share a prepared plan.
+Services that handle several models can retain both kinds in an
+`AcceleratorCache` from the [acceleration library](acceleration.md).
+Use `get` for first-order batches and `getHvp` for
+[Hessian-vector products and dense Hessians](hvp.md).
 
 ```cpp
 #include <adjointforge/cache.hpp>
@@ -18,28 +20,36 @@ int main() {
     auto again = cache.get(f, af::Backend::automatic, af::Compilation::jit);
     std::vector<double> inputs(513, 3.0), prices(513);
     again.evaluate(scratch, inputs, inputs.size(), prices);
-    return cache.stats().hits == 1 && prices.back() == 9.0 ? 0 : 1;
+    const auto second = cache.getHvp(f, af::Backend::automatic, af::Compilation::jit);
+    auto h = second.createWorkspace();
+    std::vector<double> matrix(1);
+    second.hessian(h, {3.0}, matrix);
+    return cache.stats().hits == 1 && cache.stats().entries == 2 &&
+           prices.back() == 9.0 && matrix[0] == 2.0 ? 0 : 1;
 }
 ```
 
-The key is the recorded program's identity, the requested backend and the
-compilation mode. Copies of the same `Function` hit. Independently recorded
-or optimized functions get separate entries even when the arithmetic is
-identical. An automatic request and a pinned backend also get separate
-entries. The cache keeps each resident program alive. Fallback to the
+The key includes the recorded program's identity, the plan type, the
+requested backend and the compilation mode. Copies of the same `Function` hit.
+Independently recorded or optimized functions get separate entries even
+when the arithmetic is identical. An automatic request and a pinned backend
+also get separate entries. The cache keeps each resident program alive. Fallback to the
 interpreter is cached too. Call `clear()` to retry after an environment change.
 
-Entries are evicted in least-recently-used order. The first constructor
-argument bounds the number of entries. The optional second argument limits
-the sum of resident `codeBytes()` and defaults to 16 MiB. Zero entries
-disables retention. Zero bytes still allows interpreted plans. An oversized
+Both types share one least-recently-used list. Requesting both plans for
+one function uses two entries. A hit on either type moves that plan to the
+front. The first constructor argument bounds the total number of entries.
+The optional second argument limits the sum of resident `codeBytes()`
+and defaults to 16 MiB. A zero entry limit disables retention. A zero
+code budget still allows interpreted plans. An oversized
 plan is returned uncached without evicting other entries. This budget
 excludes graph data, workspace buffers, page rounding, temporary generation
 storage and handles held by callers. Copies and workspaces keep their plans
 alive after eviction or cache destruction.
 
-`get()`, `stats()` and `clear()` are thread-safe. Lookup scans the resident
-list. Construction on a miss also holds the lock to avoid duplicate builds.
+`get()`, `getHvp()`, `stats()` and `clear()` are thread-safe.
+Lookup scans the resident list. Construction on a miss also holds the lock
+to avoid duplicate builds.
 Reuse the returned handle across batches to avoid lookup on every call.
 Evaluation takes no cache lock. Use a separate workspace per in-flight
 request. `stats()` reports entry count, native code bytes, hits, misses and
@@ -47,10 +57,7 @@ evictions. Clearing also resets all counters.
 
 ## Measure startup cost
 
-Build `adjointforge_cache_benchmark` with the [acceleration benchmark
-options](../benchmarks/acceleration.md). Run it without arguments for seven
-samples of 100 fresh plans and 50,000 cache hits each. The reported medians
-include releasing each returned handle. The cache holds one resident model
-and the benchmark runs on a single thread. Construction includes native code
-generation when available. Timings exclude the separately checked replay,
-workspace creation and recording. Use `--smoke` for CI validation.
+The [cache benchmark](../benchmarks/cache.md) compares preparing a plan
+with retrieving a resident one for both derivative orders. The
+[example pricing library](../examples/portfolio) prepares two sessions from
+the same serialized model and gives each its own workspaces.
