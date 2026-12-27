@@ -99,6 +99,9 @@ vectorizes min/max, logarithms, tangent and common cases of `exp` and division.
 Transcendentals and range-sensitive derivatives can use scalar math in
 each lane. Incomplete vectors use scalar replay.
 
+For packed logarithms and normal distribution functions, see
+[the vector math policy](vector-math.md).
+
 ### Optional SIMD exponential
 
 For discounting or other smooth models, pass the fourth constructor argument

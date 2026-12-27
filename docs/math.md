@@ -32,3 +32,6 @@ can round to zero while the derivative with a large seed remains representable.
 
 `tests/unary.cpp` checks values against C++ math functions, compares gradients
 with central differences, and exercises domain boundaries and tail behavior.
+
+For batch replay the acceleration library offers [optional SIMD math](vector-math.md)
+for logarithms, exponentials and the standard normal density and distribution.

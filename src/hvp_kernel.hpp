@@ -1,6 +1,7 @@
 #pragma once
 
 #include "rows.hpp"
+#include "vector_math.hpp"
 
 namespace adjointforge::detail {
 
@@ -59,6 +60,8 @@ inline void packedTangents(const Block& block, double* d, Index column, bool nat
                     value = Ops::div(t(a), Ops::add(Ops::splat(1.0), v(a)));
                     break;
                 }
+                if (block.math == MathMode::vectorMath && isNormalDistribution(n.unary) &&
+                    normalDerivative<Ops>(n.unary, v(a), v(i), t(a), value)) break;
                 if (n.unary == Unary::sqrt && !Ops::anyZero(v(i))) {
                     value = Ops::div(t(a), Ops::add(v(i), v(i)));
                     break;
@@ -118,6 +121,17 @@ inline void packedCurvature(const Block& block, Index i, const double* d, double
         add(n.a, Ops::mul(seed, Ops::load(d + n.b * width)));
         add(n.b, Ops::mul(seed, Ops::load(d + n.a * width)));
         return;
+    }
+    if (n.op == Op::unary && block.math == MathMode::vectorMath &&
+        isNormalDistribution(n.unary)) {
+        const Vec x = Ops::load(block.values + n.a * width);
+        const Vec dx = Ops::load(d + n.a * width);
+        if (Ops::allZero(dx)) return;
+        Vec term;
+        if (normalCurvature<Ops>(n.unary, x, seed, dx, term)) {
+            add(n.a, term);
+            return;
+        }
     }
     if (n.op == Op::unary && n.unary == Unary::exp) {
         const Vec factor = Ops::load(block.values + i * width);

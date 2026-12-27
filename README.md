@@ -21,6 +21,7 @@ The API is still evolving. Pin the source revision when integrating a model.
 - [Sparse Jacobians](docs/sparse.md) and [weekly curve benchmark](benchmarks/sparse.md)
 - [Batched directional derivatives](docs/jvp.md#batch-evaluation-with-simd-and-jit) and [bond strip benchmark](benchmarks/jvp.md)
 - [Measured backend selection](docs/tuning.md) and [bond benchmark](benchmarks/tuning.md)
+- [SIMD logarithms and normal distributions](docs/vector-math.md) and [option pricing benchmark](benchmarks/vector_math.md)
 - [Optional SIMD exponential](docs/acceleration.md#optional-simd-exponential) and [discounting benchmark](benchmarks/vector_exp.md)
 - [Fused multiply-add](docs/acceleration.md#fused-multiply-add) and [polynomial benchmark](benchmarks/fused.md)
 - [Run the acceleration benchmark suite](benchmarks/README.md#run-the-acceleration-suite)

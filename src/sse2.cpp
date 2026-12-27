@@ -22,6 +22,18 @@ struct Sse2Ops {
     static Vec mul(Vec x, Vec y) { return _mm_mul_pd(x, y); }
     static Vec div(Vec x, Vec y) { return _mm_div_pd(x, y); }
     static Vec neg(Vec x) { return _mm_xor_pd(x, splat(-0.0)); }
+    // Reduce a positive normal into [sqrt(1/2), sqrt(2)) and a base-2 exponent.
+    static Vec logParts(Vec x, Vec& exponent) {
+        const auto bits = _mm_castpd_si128(x);
+        const auto one = _mm_set1_epi64x(0x3ff0000000000000LL);
+        const auto shift = _mm_set1_epi64x(0x3ff0000000000000LL - 0x3fe6a09e667f3bcdLL);
+        const auto field = _mm_and_si128(_mm_add_epi64(bits, shift), _mm_set1_epi64x(0x7ff0000000000000LL));
+        const auto k = _mm_srli_epi64(field, 52);
+        const auto encoded = _mm_or_si128(k, _mm_set1_epi64x(0x4330000000000000LL));
+        exponent = sub(_mm_castsi128_pd(encoded), splat(0x1p52 + 1023.0));
+        return _mm_castsi128_pd(_mm_add_epi64(_mm_sub_epi64(bits, field), one));
+    }
+
     static Vec expScale(Vec rounded) {
         const auto bits = _mm_castpd_si128(rounded);
         const auto biased = _mm_add_epi64(bits, _mm_set1_epi64x(1023));

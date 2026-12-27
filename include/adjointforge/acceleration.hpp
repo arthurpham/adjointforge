@@ -10,9 +10,9 @@ enum class Backend { automatic, scalar, sse2, avx2, avx512 };
 
 enum class Compilation { interpret, jit };
 
-// Explicitly opt in to an approximation for packed exponentials. Other
-// operations and scalar replay retain the standard math library rules.
-enum class MathMode { standard, vectorExp };
+// The approximations are opt-in. Scalar replay always uses standard math.
+// vectorMath includes vectorExp plus log, log1p and normal PDF/CDF.
+enum class MathMode { standard, vectorExp, vectorMath };
 
 bool isAvailable(Backend target) noexcept;
 const char* backendName(Backend target) noexcept;
