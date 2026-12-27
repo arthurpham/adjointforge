@@ -125,6 +125,13 @@ padding and excludes workspace and page rounding. Keep the accelerator alive
 across batches to amortize setup. Copies share the plan and its code pages.
 The workspace includes one extra packed slot for signs in each buffer.
 
+The compiler tracks up to six recently used packed values or adjoints in
+volatile vector registers within each region. It writes each result to the
+workspace immediately so that evictions, interpreter transitions and
+numerical checks see the same data. The cache is rebuilt at every region
+boundary. This can reduce memory reads and instruction bytes at the cost of
+additional analysis during construction.
+
 Native code is supported on Windows x86 and x64 and Linux x64. Code pages
 are written first and switched to read/execute before use. The generator
 uses fixed instructions and checked offsets into workspace arrays. Values
