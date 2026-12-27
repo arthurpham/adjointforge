@@ -46,6 +46,7 @@ The last scenario returns 82 and derivative 18. The layout, output selection
 and error behavior follow [evaluateBatch](batch.md). Omit the gradient buffer
 for a value-only call. Share the immutable accelerator between workers. Each
 worker needs its own scratch object from that accelerator or a copy of it.
+The [parallel evaluator](parallel.md) manages these workspaces for you.
 Successful calls reuse prepared storage. The scalar workspace and two packed
 buffers use about `16 * (1 + width) * nodeCount()` bytes for SIMD. Budget for
 all workers, particularly in 32-bit processes.

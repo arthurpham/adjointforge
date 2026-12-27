@@ -13,7 +13,7 @@ enum class Compilation { interpret, jit };
 bool isAvailable(Backend target) noexcept;
 const char* backendName(Backend target) noexcept;
 
-namespace detail { struct Execution; }
+namespace detail { struct Execution; struct ParallelState; }
 
 class BatchWorkspace {
     friend class Accelerator;
@@ -28,7 +28,14 @@ public:
 };
 
 class Accelerator {
+    friend struct detail::ParallelState;
     std::shared_ptr<const detail::Execution> plan_;
+    void validate(const BatchWorkspace& scratch, const std::vector<double>& inputs,
+                  std::size_t rows, const std::vector<double>& values,
+                  const std::vector<double>* gradients, std::size_t output) const;
+    void evaluateRange(BatchWorkspace& scratch, const std::vector<double>& inputs,
+                       std::size_t begin, std::size_t end, std::vector<double>& values,
+                       std::vector<double>* gradients, std::size_t output) const;
 public:
     explicit Accelerator(const Function& function, Backend requested = Backend::automatic,
                          Compilation mode = Compilation::interpret);

@@ -1,5 +1,9 @@
 @PACKAGE_INIT@
 
+if(@ADJOINTFORGE_BUILD_ACCELERATION@)
+    include(CMakeFindDependencyMacro)
+    find_dependency(Threads)
+endif()
 include("${CMAKE_CURRENT_LIST_DIR}/AdjointForgeTargets.cmake")
 
 # Components describe what was built. A model can still fall back at runtime

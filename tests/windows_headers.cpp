@@ -1,7 +1,7 @@
 // Some host libraries include the Windows SDK before numerical headers.
 // Exercise this ordering without requiring project-wide NOMINMAX.
 #include <windows.h>
-#include <adjointforge/batch.hpp>
+#include <adjointforge/parallel.hpp>
 #include <adjointforge/optimize.hpp>
 #include <algorithm>
 

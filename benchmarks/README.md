@@ -35,3 +35,5 @@ the commit, CPU, OS, target architecture, compiler version and optimization
 flags. Timing includes loop and checksum overhead and depends on math libraries,
 CPU frequency and system load. This single-threaded workload measures one
 model and makes no prediction about other portfolios or parallel throughput.
+
+See also the [parallel worker benchmark](parallel.md) for batch scaling.
