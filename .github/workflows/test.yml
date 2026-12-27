@@ -21,7 +21,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - run: cmake -S . -B build ${{ matrix.platform }} -DADJOINTFORGE_BUILD_EXAMPLES=ON -DADJOINTFORGE_BUILD_BENCHMARKS=ON -DEXPECTED_BITS=${{ matrix.bits }} -DCMAKE_BUILD_TYPE=Release
+      - run: >-
+          cmake -S . -B build ${{ matrix.platform }} -DADJOINTFORGE_BUILD_EXAMPLES=ON
+          -DADJOINTFORGE_BUILD_BENCHMARKS=ON -DADJOINTFORGE_BUILD_ACCELERATION=ON
+          -DEXPECTED_BITS=${{ matrix.bits }} -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build --config Release
       - run: ctest --test-dir build -C Release --output-on-failure --no-tests=error
       - name: Create the header package
@@ -38,6 +41,23 @@ jobs:
       - run: cmake --build consumer-build --config Release
       - run: ctest --test-dir consumer-build -C Release --output-on-failure --no-tests=error
 
+  portable:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        acceleration: ["ON", "OFF"]
+    steps:
+      - uses: actions/checkout@v4
+      - run: >-
+          cmake -S . -B build -DADJOINTFORGE_BUILD_ACCELERATION=${{ matrix.acceleration }}
+          -DADJOINTFORGE_ENABLE_SIMD=OFF -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build --parallel 2
+      - run: ctest --test-dir build --output-on-failure --no-tests=error
+      - run: cmake --install build --prefix "${{ github.workspace }}/installed"
+      - run: cmake -S tests/consumer -B consumer-build "-DCMAKE_PREFIX_PATH=${{ github.workspace }}/installed"
+      - run: cmake --build consumer-build
+      - run: ctest --test-dir consumer-build --output-on-failure --no-tests=error
+
   sanitizers:
     runs-on: ubuntu-24.04
     strategy:
@@ -49,6 +69,6 @@ jobs:
       CXXFLAGS: -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all
     steps:
       - uses: actions/checkout@v4
-      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DEXPECTED_BITS=64
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DEXPECTED_BITS=64 -DADJOINTFORGE_BUILD_ACCELERATION=ON
       - run: cmake --build build
       - run: ctest --test-dir build --output-on-failure --no-tests=error

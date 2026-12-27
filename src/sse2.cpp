@@ -1,0 +1,53 @@
+#include "kernel.hpp"
+#include <emmintrin.h>
+#include <limits>
+
+namespace adjointforge::detail {
+namespace {
+struct Sse2Ops {
+    using Vec = __m128d;
+    static constexpr std::size_t width = 2;
+
+    static Vec load(const double* p) { return _mm_loadu_pd(p); }
+    static void store(double* p, Vec x) { _mm_storeu_pd(p, x); }
+    static Vec splat(double x) { return _mm_set1_pd(x); }
+    static Vec add(Vec x, Vec y) { return _mm_add_pd(x, y); }
+    static Vec sub(Vec x, Vec y) { return _mm_sub_pd(x, y); }
+    static Vec mul(Vec x, Vec y) { return _mm_mul_pd(x, y); }
+    static Vec div(Vec x, Vec y) { return _mm_div_pd(x, y); }
+    static Vec neg(Vec x) { return _mm_xor_pd(x, splat(-0.0)); }
+    static Vec root(Vec x) { return _mm_sqrt_pd(x); }
+
+    static Vec mask(Comparison op, Vec x, Vec y) {
+        switch (op) {
+        case Comparison::lt: return _mm_cmplt_pd(x, y);
+        case Comparison::le: return _mm_cmple_pd(x, y);
+        case Comparison::eq: return _mm_cmpeq_pd(x, y);
+        case Comparison::ne: return _mm_cmpneq_pd(x, y);
+        case Comparison::gt: return _mm_cmpgt_pd(x, y);
+        case Comparison::ge: return _mm_cmpge_pd(x, y);
+        }
+        throw std::logic_error("Unknown comparison");
+    }
+
+    static Vec compare(Comparison op, Vec x, Vec y) {
+        return _mm_and_pd(mask(op, x, y), splat(1.0));
+    }
+    static Vec select(Vec condition, Vec yes, Vec no) {
+        const Vec take = _mm_cmpneq_pd(condition, _mm_setzero_pd());
+        return _mm_or_pd(_mm_and_pd(take, yes), _mm_andnot_pd(take, no));
+    }
+    static bool finite(Vec x) {
+        // Both infinity and NaN have an all-ones exponent.
+        constexpr double infinity = std::numeric_limits<double>::infinity();
+        const Vec exponent = splat(infinity);
+        return _mm_movemask_pd(_mm_cmpeq_pd(_mm_and_pd(x, exponent), exponent)) == 0;
+    }
+    static bool anyZero(Vec x) {
+        return _mm_movemask_pd(_mm_cmpeq_pd(x, _mm_setzero_pd())) != 0;
+    }
+};
+} // namespace
+
+void runSse2(const Block& block) { runPacked<Sse2Ops>(block); }
+} // namespace adjointforge::detail

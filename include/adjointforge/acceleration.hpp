@@ -1,0 +1,43 @@
+#pragma once
+
+#include "batch.hpp"
+
+namespace adjointforge {
+
+// Optional compiled extension. Linking the header-only core alone still
+// provides the ordinary Function and evaluateBatch APIs.
+enum class Backend { automatic, scalar, sse2, avx2, avx512 };
+
+bool isAvailable(Backend target) noexcept;
+const char* backendName(Backend target) noexcept;
+
+namespace detail { struct Execution; }
+
+class BatchWorkspace {
+    friend class Accelerator;
+    std::shared_ptr<const detail::Execution> plan_;
+    Workspace scalar_;
+    std::vector<double> values_, adjoints_;
+    explicit BatchWorkspace(std::shared_ptr<const detail::Execution> plan);
+public:
+    BatchWorkspace(BatchWorkspace&&) noexcept = default;
+    BatchWorkspace& operator=(BatchWorkspace&&) = delete;
+};
+
+class Accelerator {
+    std::shared_ptr<const detail::Execution> plan_;
+public:
+    explicit Accelerator(const Function& function, Backend requested = Backend::automatic);
+    Accelerator(const Accelerator&) = default;
+    Accelerator& operator=(const Accelerator&) = default;
+
+    Backend backend() const noexcept;
+    std::size_t width() const noexcept;
+    BatchWorkspace createWorkspace() const;
+
+    void evaluate(BatchWorkspace& scratch, const std::vector<double>& inputs,
+                  std::size_t rows, std::vector<double>& values,
+                  std::vector<double>* gradients = nullptr, std::size_t output = 0) const;
+};
+
+} // namespace adjointforge

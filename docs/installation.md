@@ -1,6 +1,7 @@
 # Installing AdjointForge
 
-AdjointForge is a header-only C++17 library. The development version is 0.1.0.
+The C++17 core is header-only. See [batch acceleration](acceleration.md)
+for the optional platform-specific static library. The development version is 0.1.0.
 Its API may change before release. CMake 3.16 or later can configure the project.
 The `ctest --test-dir` command below requires CMake 3.20 or newer.
 
@@ -98,7 +99,7 @@ cmake --build build-package --config Release --target package
 
 Extract `build-package/AdjointForge-0.1.0-dev.zip` and set
 `CMAKE_PREFIX_PATH` to the extracted `AdjointForge-0.1.0-dev` directory.
-The ZIP contains headers, CMake files and the license. There is no compiled
+The default ZIP contains headers, CMake files and the license. There is no compiled
 runtime to deploy. Rebuild consumers when you change the headers. CMake
 reports the development version as 0.1.0. Pin a commit or archive checksum
 to distinguish development snapshots with the same version.

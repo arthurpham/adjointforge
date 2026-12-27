@@ -1,0 +1,54 @@
+option(ADJOINTFORGE_ENABLE_SIMD "Build supported x86 SIMD kernels" ON)
+
+add_library(adjointforge_acceleration STATIC src/cpu.cpp src/acceleration.cpp)
+add_library(AdjointForge::Acceleration ALIAS adjointforge_acceleration)
+target_link_libraries(adjointforge_acceleration PUBLIC adjointforge)
+# Do not merge the baseline and specialized translation units.
+set_target_properties(adjointforge_acceleration PROPERTIES
+    EXPORT_NAME Acceleration POSITION_INDEPENDENT_CODE ON
+    UNITY_BUILD OFF INTERPROCEDURAL_OPTIMIZATION OFF)
+
+if(MSVC)
+    target_compile_options(adjointforge_acceleration PRIVATE /fp:strict)
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$")
+    target_compile_options(adjointforge_acceleration PRIVATE -fno-fast-math -ffp-contract=off)
+endif()
+
+if(ADJOINTFORGE_ENABLE_SIMD)
+    include(CheckCXXSourceCompiles)
+
+    # Probe the target compiler, never the build host CPU. Checking the
+    # predefined macro also catches compilers that silently ignore a flag.
+    function(adjointforge_add_kernel name flag enabled)
+        string(TOUPPER "${name}" upper)
+        set(CMAKE_REQUIRED_FLAGS "${flag}")
+        check_cxx_source_compiles("
+            #include <immintrin.h>
+            #if defined(_M_ARM64EC) || !(${enabled})
+            #error Unsupported SIMD target
+            #endif
+            int main() { return 0; }
+        " ADJOINTFORGE_CAN_BUILD_${upper})
+        if(ADJOINTFORGE_CAN_BUILD_${upper})
+            target_sources(adjointforge_acceleration PRIVATE src/${name}.cpp)
+            if(flag)
+                set_property(SOURCE src/${name}.cpp APPEND PROPERTY COMPILE_OPTIONS "${flag}")
+            endif()
+            target_compile_definitions(adjointforge_acceleration PRIVATE AF_HAVE_${upper}=1)
+        endif()
+    endfunction()
+
+    if(MSVC)
+        if(CMAKE_SIZEOF_VOID_P EQUAL 4)
+            adjointforge_add_kernel(sse2 /arch:SSE2 "defined(_M_IX86_FP) && _M_IX86_FP >= 2")
+        else()
+            adjointforge_add_kernel(sse2 "" "defined(_M_X64)")
+        endif()
+        adjointforge_add_kernel(avx2 /arch:AVX2 "defined(__AVX2__)")
+        adjointforge_add_kernel(avx512 /arch:AVX512 "defined(__AVX512F__)")
+    elseif(CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$")
+        adjointforge_add_kernel(sse2 -msse2 "defined(__SSE2__)")
+        adjointforge_add_kernel(avx2 -mavx2 "defined(__AVX2__)")
+        adjointforge_add_kernel(avx512 -mavx512f "defined(__AVX512F__)")
+    endif()
+endif()
