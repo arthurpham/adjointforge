@@ -5,7 +5,7 @@
 namespace adjointforge::detail {
 
 template<class Ops>
-inline void packedTangents(const Block& block, double* d, Index column) {
+inline void packedTangents(const Block& block, double* d, Index column, bool nativeTangents) {
     using Vec = typename Ops::Vec;
     constexpr Index width = Ops::width;
     const auto& p = block.program;
@@ -23,7 +23,7 @@ inline void packedTangents(const Block& block, double* d, Index column) {
     const auto v = [&](Index slot) { return Ops::load(block.values + slot * width); };
     const auto t = [&](Index slot) { return Ops::load(d + slot * width); };
     const Vec zero = Ops::splat(0.0);
-    const Span* next = block.native ? block.native->tangent.data() : nullptr;
+    const Span* next = nativeTangents ? block.native->tangent.data() : nullptr;
     for (Index i = p.inputs; i < p.nodes.size(); ++i) {
         if (next && i == next->begin) {
             next->run(block.values, block.adjoints);
@@ -113,6 +113,40 @@ inline void packedCurvature(const Block& block, Index i, const double* d, double
             add(n.a, Ops::mul(product, factor));
             return;
         }
+    }
+    if (n.op == Op::unary &&
+        (n.unary == Unary::log || n.unary == Unary::log1p || n.unary == Unary::sqrt)) {
+        const Vec dx = Ops::load(d + n.a * width);
+        if (Ops::allZero(dx)) return;
+        const Index slot = n.a;
+        const Vec product = Ops::mul(seed, dx);
+        // Keep the scaled scalar order of products and repeated divisions.
+        // Fall back before writing if a step loses range. Even a rounded
+        // zero can correspond to a recoverable nonzero curvature.
+        Vec term;
+        if (n.unary == Unary::sqrt) {
+            // The root rule divides by y three times. Keep all three
+            // divisions explicit, including in the Win32 AVX-512 kernel.
+            const Vec y = Ops::load(block.values + i * width);
+            term = Ops::mul(Ops::splat(-0.25), product);
+            if (!Ops::normal(term) || Ops::anyZero(y)) return laneCurvature(block, i, width, d, db);
+            term = Ops::div(term, y);
+            if (!Ops::normal(term)) return laneCurvature(block, i, width, d, db);
+            term = Ops::div(term, y);
+            if (!Ops::normal(term)) return laneCurvature(block, i, width, d, db);
+            term = Ops::div(term, y);
+        } else {
+            Vec x = Ops::load(block.values + slot * width);
+            if (n.unary == Unary::log1p) x = Ops::add(Ops::splat(1.0), x);
+            term = Ops::neg(product);
+            if (!Ops::normal(term) || Ops::anyZero(x)) return laneCurvature(block, i, width, d, db);
+            term = Ops::div(term, x);
+            if (!Ops::normal(term)) return laneCurvature(block, i, width, d, db);
+            term = Ops::div(term, x);
+        }
+        if (!Ops::normal(term)) return laneCurvature(block, i, width, d, db);
+        add(slot, term);
+        return;
     }
     laneCurvature(block, i, width, d, db);
 }

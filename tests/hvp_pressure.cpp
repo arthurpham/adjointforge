@@ -156,9 +156,9 @@ int main() {
         const af::HvpAccelerator probe(square, target, af::Compilation::jit);
         if (!probe.compiled() || !probe.compiledHvp())
             throw std::runtime_error("Missing native square HVP");
-        const af::HvpAccelerator exponential(r.finalize(exp(x)), target, af::Compilation::jit);
-        if (!exponential.compiled() || exponential.compiledHvp())
-            throw std::runtime_error("Expected a native first derivative only");
+        const af::HvpAccelerator reciprocal(r.finalize(1.0/x), target, af::Compilation::jit);
+        if (!reciprocal.compiled() || reciprocal.compiledHvp())
+            throw std::runtime_error("Expected a native forward sweep only");
         ran = true;
         overflow(target);
         for (unsigned seed = 1; seed <= 12; ++seed) {

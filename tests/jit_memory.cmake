@@ -6,6 +6,9 @@ if(ADJOINTFORGE_ENABLE_JIT)
     adjointforge_add_test(hvp_pressure tests/hvp_pressure.cpp)
     target_link_libraries(hvp_pressure PRIVATE AdjointForge::Acceleration)
 
+    adjointforge_add_test(hvp_unary tests/hvp_unary.cpp)
+    target_link_libraries(hvp_unary PRIVATE AdjointForge::Acceleration)
+
     adjointforge_add_test(pullback_jit tests/pullback_jit.cpp)
     target_link_libraries(pullback_jit PRIVATE AdjointForge::Acceleration)
 
@@ -21,7 +24,7 @@ if(ADJOINTFORGE_ENABLE_JIT)
     target_link_libraries(jit_permissions PRIVATE AdjointForge::Acceleration)
     add_test(NAME jit_permissions COMMAND jit_permissions)
     if(NOT ADJOINTFORGE_REQUIRE_JIT_TEST)
-        set_tests_properties(jit_permissions jit_layout register_pressure pullback_jit hvp_layout hvp_pressure PROPERTIES SKIP_RETURN_CODE 77)
+        set_tests_properties(jit_permissions jit_layout register_pressure pullback_jit hvp_layout hvp_pressure hvp_unary PROPERTIES SKIP_RETURN_CODE 77)
     endif()
 
     if(ADJOINTFORGE_ENABLE_SIMD AND ADJOINTFORGE_CAN_BUILD_SSE2)

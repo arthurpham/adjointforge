@@ -114,6 +114,38 @@ void primitives() {
     exercise("optimized", af::optimize(f), rows, inputs, directions);
 }
 
+void rootDenominator() {
+    // All lanes have a nonzero direction, so the vector path is exercised
+    // even when one exceptional lane would normally trigger scalar replay.
+    af::Recorder r;
+    const auto x = r.input();
+    const auto f = r.finalize({af::sqrt(x), af::log(x), af::log1p(x)});
+    constexpr Index rows = 24;
+    Buffer inputs(rows), directions(rows);
+    for (Index i = 0; i < rows; ++i) {
+        const double y = static_cast<double>(i%7 + 1) * 0.5;
+        inputs[i] = y*y;
+        directions[i] = i%2 ? 0.25 : -0.5;
+    }
+    inputs[8] = 0.521484375;
+    directions[8] = 0.2001953125;
+    exercise("nonzero root curvature", f, rows, inputs, directions);
+    for (auto target : {af::Backend::sse2, af::Backend::avx2, af::Backend::avx512}) {
+        if (!af::isAvailable(target)) continue;
+        for (auto mode : {af::Compilation::interpret, af::Compilation::jit}) {
+            const af::HvpAccelerator a(f, target, mode);
+            auto w = a.createWorkspace();
+            Results out(rows, 1);
+            a.evaluate(w, inputs, directions, rows, out.values, out.gradients, out.products);
+            for (Index i = 0; i < rows; ++i) {
+                const double expected = -0.25 * directions[i] / (inputs[i] * std::sqrt(inputs[i]));
+                if (!(std::abs(out.products[i] - expected) <= 2e-12 * std::abs(expected)))
+                    throw std::runtime_error("Root derivative requires the cubic denominator");
+            }
+        }
+    }
+}
+
 void selectors() {
     af::Recorder r;
     const auto x = r.input(), y = r.input(), a = x*x, b = y*y;
@@ -200,6 +232,7 @@ void options() {
 
 int main() {
     primitives();
+    rootDenominator();
     selectors();
     wide();
     extremes();

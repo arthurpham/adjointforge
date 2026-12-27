@@ -18,6 +18,20 @@ Each row has 24 inputs and its own direction, generated with a fixed seed.
   preceding rate's derivative and `0.25 p` times the cumulative direction
   through its date to the corresponding product entries. Positive rates
   keep discount factors bounded by one.
+* **Realized volatility** annualizes the Euclidean norm of 24 daily log
+  returns. Each input is a simple return `x[i]`, with `u[i] = log1p(x[i])`.
+  The benchmark computes `v = sqrt(A * sum(u[i]^2))` for `A = 252/24`.
+  The reference uses repeated `hypot` and an independent formula for the
+  diagonal and rank-one parts of the Hessian. For direction `d` it checks
+  every component against
+
+  ```text
+  g[i] = A u[i] / (v (1 + x[i]))
+  (H d)[i] = (A (1 - u[i]) d[i] / (1 + x[i])^2 - g[i] dot(g, d)) / v
+  ```
+
+  This model exercises native log1p and square-root tangents and packed
+  curvature rules. The coupon bond exercises exponential tangents.
 
 Each runner checks every value, gradient and product against the analytic
 reference after the warm-up and every timed call. The table shows median
