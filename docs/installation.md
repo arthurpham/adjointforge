@@ -113,7 +113,10 @@ The [C++17 workflow](https://github.com/arthurpham/adjointforge/actions/workflow
 on `main` saves three Release builds after each target passes its package
 consumer tests. Select a successful run and download the artifact for your
 target. GitHub keeps these development snapshots for 14 days. The file name
-contains the commit, OS image and pointer width.
+contains the commit, OS image and pointer width. The package includes a
+[build record](package-compatibility.md#identify-a-build) and CMake checks
+the target system, pointer size and known architecture when importing a
+compiled installation.
 
 | Runner and width | Consumer toolchain |
 | --- | --- |

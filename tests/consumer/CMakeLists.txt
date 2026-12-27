@@ -21,6 +21,30 @@ if(DEFINED EXPECT_JIT AND NOT EXPECT_JIT AND AdjointForge_JIT_FOUND)
     message(FATAL_ERROR "Unexpected native compiler component")
 endif()
 
+if(DEFINED EXPECTED_REVISION AND NOT AdjointForge_SOURCE_REVISION STREQUAL EXPECTED_REVISION)
+    message(FATAL_ERROR "Installed revision differs from the checked-out source")
+endif()
+if(EXPECT_ACCELERATION)
+    math(EXPR target_bits "8 * ${CMAKE_SIZEOF_VOID_P}")
+    if(NOT AdjointForge_TARGET_BITS EQUAL target_bits OR
+       NOT AdjointForge_TARGET_SYSTEM STREQUAL CMAKE_SYSTEM_NAME)
+        message(FATAL_ERROR "Incorrect installed binary metadata")
+    endif()
+    if(EXPECT_JIT AND NOT "SSE2" IN_LIST AdjointForge_SIMD_BACKENDS)
+        message(FATAL_ERROR "Missing baseline SIMD kernel in native package metadata")
+    endif()
+    if(DEFINED EXPECTED_BITS AND EXPECT_JIT)
+        if((EXPECTED_BITS EQUAL 32 AND NOT AdjointForge_TARGET_ARCHITECTURE STREQUAL "x86") OR
+           (EXPECTED_BITS EQUAL 64 AND NOT AdjointForge_TARGET_ARCHITECTURE STREQUAL "x64"))
+            message(FATAL_ERROR "Incorrect x86 target in installed package")
+        endif()
+    endif()
+elseif(DEFINED EXPECT_ACCELERATION AND
+       (AdjointForge_TARGET_BITS OR AdjointForge_TARGET_ARCHITECTURE OR
+        AdjointForge_TARGET_SYSTEM OR AdjointForge_SIMD_BACKENDS))
+    message(FATAL_ERROR "Header-only package should be independent of the target")
+endif()
+
 add_library(pricing STATIC model.cpp risk.cpp)
 target_include_directories(pricing PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(pricing PRIVATE AdjointForge::AdjointForge)
