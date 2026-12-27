@@ -25,6 +25,9 @@ int main() try {
                                       adjointforge::Compilation::jit);
     auto hw = hvp.createWorkspace();
     std::vector<double> products(17);
+    std::vector<double> matrix(1);
+    hvp.hessian(hw, {4}, matrix);
+    if (matrix.front() != 2) return 9;
     hvp.evaluate(hw, inputs, inputs, 17, values, gradients, products);
     if (products.front() != 6 || products.back() != 6 || hvp.compiledHvp() != a.compiled()) return 8;
     a.evaluate(scratch, inputs, 17, values, &gradients);

@@ -40,6 +40,16 @@ class SecondOrder {
         for (double x : inputs) detail::inputValue(x);
     }
 
+    void checkHessian(const Scratch& w, const Vector& inputs,
+                      const Vector& matrix, Index output) const {
+        check(w, inputs, output);
+        const auto n = f_.inputCount();
+        if (n && n > matrix.max_size() / n)
+            throw std::length_error("Hessian exceeds vector capacity");
+        if (&inputs == &matrix || matrix.size() != n * n)
+            throw std::invalid_argument("Invalid Hessian destination");
+    }
+
     void prepare(Scratch& w, const double* inputs, Index output) const {
         w.first_.setInputs(inputs, f_.inputCount());
         f_.forward(w.first_);
@@ -118,12 +128,8 @@ public:
 
     // Row-major dense Hessian. Reuse values and adjoints across columns.
     void hessian(Scratch& w, const Vector& inputs, Vector& matrix, Index output = 0) const {
-        check(w, inputs, output);
+        checkHessian(w, inputs, matrix, output);
         const auto n = f_.inputCount();
-        if (n && n > matrix.max_size() / n)
-            throw std::length_error("Hessian exceeds vector capacity");
-        if (&inputs == &matrix || matrix.size() != n * n)
-            throw std::invalid_argument("Invalid Hessian destination");
         try {
             prepare(w, inputs.data(), output);
             for (Index col = 0; col < n; ++col) {
