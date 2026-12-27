@@ -18,7 +18,7 @@ If embedding with `add_subdirectory`, enable the build option before adding
 the project. The installed package supports the same target.
 
 ```cmake
-find_package(AdjointForge CONFIG REQUIRED)
+find_package(AdjointForge CONFIG REQUIRED COMPONENTS Acceleration)
 target_link_libraries(pricing PRIVATE AdjointForge::Acceleration)
 ```
 
@@ -63,10 +63,10 @@ as `-march=native` on a build intended for older processors.
 
 Each lane holds one scenario. Arithmetic, comparisons, selection, absolute
 value and square root have packed implementations. The reverse sweep also
-vectorizes min/max, logarithms, and common cases of exponentiation by base e
-and division. It retains scaled scalar formulas for extreme inputs. Transcendentals, fused operations and
-range-sensitive derivatives can use scalar math in each lane. Incomplete
-vectors use scalar replay. On a numerical error, the first unpublished block
+vectorizes min/max, logarithms and common cases of `exp` and division.
+Transcendentals, fused operations and range-sensitive derivatives can use
+scalar math in each lane. Incomplete vectors use scalar replay.
+On a numerical error, the first unpublished block
 is retried in scalar order to identify the failing row. Both branches of a
 selection must have valid forward values.
 
@@ -90,8 +90,9 @@ std::cout << af::backendName(model.backend()) << " "
 Construction generates native code for contiguous sequences of packed
 addition, subtraction, multiplication and negation in both sweeps, plus
 division and square root in the forward sweep. The reverse compiler also
-handles natural logarithms and division by a passive denominator. The same workspace connects
-these regions to the interpreter, including its checked math functions.
+handles natural logarithms and division by a passive denominator. The same
+workspace connects these regions to the interpreter, including its checked
+math functions.
 `compiled()` means at least one region was emitted. `codeBytes()` includes
 padding and excludes workspace and page rounding. Keep the accelerator alive
 across batches to amortize setup. Copies share the plan and its code pages.

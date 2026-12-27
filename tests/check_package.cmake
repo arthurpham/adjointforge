@@ -11,6 +11,7 @@ file(ARCHIVE_EXTRACT INPUT "${packages}" DESTINATION "${unpacked}")
 file(RENAME "${unpacked}/${folder}" "${CMAKE_CURRENT_BINARY_DIR}/installed")
 foreach(path IN ITEMS
         include/adjointforge/adjointforge.hpp
+        include/adjointforge/acceleration.hpp
         include/adjointforge/batch.hpp
         include/adjointforge/optimize.hpp
         share/licenses/AdjointForge/LICENSE)
