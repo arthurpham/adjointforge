@@ -90,9 +90,13 @@ std::cout << af::backendName(model.backend()) << " "
 Construction generates native code for contiguous sequences of packed
 addition, subtraction, multiplication and negation in both sweeps, plus
 division and square root in the forward sweep. The reverse compiler also
-handles natural logarithms and division by a passive denominator. The same
-workspace connects these regions to the interpreter, including its checked
-math functions.
+handles natural logarithms, exponentials and division by a passive denominator.
+For `exp`, the forward pass calls the math library. The reverse pass reuses
+the result. If any active exponent in the block is at or below -700, the
+reverse sweep for that block runs in the SIMD interpreter, where a scaled
+formula can recover a derivative even if the exponential underflowed to zero.
+Subsequent blocks can use compiled code again.
+
 `compiled()` means at least one region was emitted. `codeBytes()` includes
 padding and excludes workspace and page rounding. Keep the accelerator alive
 across batches to amortize setup. Copies share the plan and its code pages.

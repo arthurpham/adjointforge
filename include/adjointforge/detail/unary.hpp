@@ -48,8 +48,10 @@ inline double unaryValue(Unary op, double x) {
 
 // For very small exponentials a large seed can recover a representable
 // derivative. Split the exponential before the unscaled value underflows.
+inline constexpr double expScaleThreshold = -700.0;
+
 inline double scaledExp(double seed, double exponent) {
-    if (exponent > -700.0) return seed * std::exp(exponent);
+    if (exponent > expScaleThreshold) return seed * std::exp(exponent);
     const double factor = std::exp(0.25 * exponent);
     return seed * factor * factor * factor * factor;
 }
@@ -57,7 +59,7 @@ inline double scaledExp(double seed, double exponent) {
 inline double unaryPullback(Unary op, double x, double value, double seed) {
     switch (op) {
     case Unary::neg: return -seed;
-    case Unary::exp: return x > -700.0 ? seed * value : scaledExp(seed, x);
+    case Unary::exp: return x > expScaleThreshold ? seed * value : scaledExp(seed, x);
     case Unary::log: return seed / x;
     case Unary::sqrt:
         if (value == 0.0) {

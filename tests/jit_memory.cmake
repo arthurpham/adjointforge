@@ -1,11 +1,15 @@
 # Include from the top-level BUILD_TESTING and acceleration block.
 if(ADJOINTFORGE_ENABLE_JIT)
+    adjointforge_add_test(jit_layout tests/jit_layout.cpp)
+    target_include_directories(jit_layout PRIVATE src)
+    target_link_libraries(jit_layout PRIVATE AdjointForge::Acceleration)
+
     add_executable(jit_permissions tests/jit_permissions.cpp)
     target_include_directories(jit_permissions PRIVATE src)
     target_link_libraries(jit_permissions PRIVATE AdjointForge::Acceleration)
     add_test(NAME jit_permissions COMMAND jit_permissions)
     if(NOT ADJOINTFORGE_REQUIRE_JIT_TEST)
-        set_tests_properties(jit_permissions PROPERTIES SKIP_RETURN_CODE 77)
+        set_tests_properties(jit_permissions jit_layout PROPERTIES SKIP_RETURN_CODE 77)
     endif()
 
     if(ADJOINTFORGE_ENABLE_SIMD AND ADJOINTFORGE_CAN_BUILD_SSE2)

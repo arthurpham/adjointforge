@@ -16,6 +16,7 @@ inline void runPacked(const Block& block) {
         if (!Ops::finite(x)) throw std::overflow_error("Nonfinite SIMD result");
         Ops::store(dest, x);
     };
+    bool nativeReverse = block.native && block.adjoints;
     const Span* next = block.native ? block.native->forward.data() : nullptr;
     for (Index i = p.inputs; i < p.nodes.size(); ++i) {
         if (next && i == next->begin) {
@@ -41,6 +42,11 @@ inline void runPacked(const Block& block) {
             store(dest, Ops::div(read(a), read(b)));
             continue;
         case Op::unary:
+            // If any scaled exponential is needed, retain packed forward
+            // execution but use the checked interpreter for this block's reverse.
+            if (nativeReverse && n.unary == Unary::exp && n.active &&
+                Ops::anyZero(Ops::compare(Comparison::gt, read(a), Ops::splat(expScaleThreshold))))
+                nativeReverse = false;
             if (n.unary == Unary::neg) { Ops::store(dest, Ops::neg(read(a))); continue; }
             if (n.unary == Unary::abs) { Ops::store(dest, Ops::magnitude(read(a))); continue; }
             if (n.unary == Unary::sqrt) { store(dest, Ops::root(read(a))); continue; }
@@ -76,7 +82,7 @@ inline void runPacked(const Block& block) {
             store(ptr, Ops::add(Ops::load(ptr), delta));
         }
     };
-    next = block.native ? block.native->reverse.data() : nullptr;
+    next = nativeReverse ? block.native->reverse.data() : nullptr;
     for (Index i = p.nodes.size(); i-- > p.inputs;) {
         if (next && i + 1 == next->end) {
             next->run(v, adj);
@@ -117,7 +123,7 @@ inline void runPacked(const Block& block) {
                 continue;
             }
             if (n.unary == Unary::exp &&
-                !Ops::anyZero(Ops::compare(Comparison::gt, read(a), Ops::splat(-700.0)))) {
+                !Ops::anyZero(Ops::compare(Comparison::gt, read(a), Ops::splat(expScaleThreshold)))) {
                 add(a, Ops::mul(d, read(i)));
                 continue;
             }
@@ -157,7 +163,7 @@ inline void runPacked(const Block& block) {
     // Compiled updates accumulate into input and intermediate slots. An
     // infinite intermediate need not reach any input (e.g. x - x). Once
     // nonfinite, a slot cannot become finite through further additions.
-    if (block.native)
+    if (nativeReverse)
         for (Index i = 0; i < p.nodes.size(); ++i)
             if (!Ops::finite(Ops::load(adj + i * width)))
                 throw std::overflow_error("Nonfinite compiled derivative");
