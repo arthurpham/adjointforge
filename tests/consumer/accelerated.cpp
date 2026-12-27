@@ -61,6 +61,13 @@ int main() try {
     auto trial = tuned.plan.createWorkspace();
     tuned.plan.evaluate(trial, inputs, inputs, inputs.size(), values, gradients, products);
     if (tuned.timings.empty() || products.back() != 8.0) return 12;
+    const auto directional = cache.getJvp(f, adjointforge::Backend::automatic,
+                                          adjointforge::Compilation::jit);
+    auto dw = cache.getJvp(f, adjointforge::Backend::automatic,
+                           adjointforge::Compilation::jit).createWorkspace();
+    if (cache.stats().hits != 1 || directional.compiledJvp() != a.compiled()) return 13;
+    directional.evaluate(dw, inputs, inputs, inputs.size(), values, products);
+    if (values.front() != 16 || products.back() != 32) return 14;
     return 0;
 } catch (const std::exception& e) {
     std::cerr << "Installed acceleration consumer failed with " << e.what() << '\n';

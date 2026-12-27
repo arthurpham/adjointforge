@@ -345,21 +345,20 @@ class Encoder {
 public:
     Encoder(const Program& program, Index lanes) : lanes_(lanes), p_(program) {}
 
-    std::shared_ptr<const NativePlan> build(bool hvp) {
+    std::shared_ptr<const NativePlan> build(Sweeps sweeps) {
+        const bool tangents = sweeps != Sweeps::firstOrder;
         if (lanes_ != 2 && lanes_ != 4 && lanes_ != 8) return {};
-        // The last addressable slot is N for ordinary plans, 2*N for HVP.
+        // The last addressable slot is N for ordinary plans, 2*N for tangent code.
         // Divide before multiplying so the bound is also safe on Win32.
         if (p_.nodes.size() > (std::numeric_limits<std::int32_t>::max)() /
-                              (lanes_ * sizeof(double)) / (hvp ? 2u : 1u)) return {};
+                              (lanes_ * sizeof(double)) / (tangents ? 2u : 1u)) return {};
         code_.resize(16, 0); // Keep the first entry away from the page boundary.
         auto plan = std::make_shared<NativePlan>();
         spans(plan->forward, Sweep::forward);
-        spans(plan->reverse, Sweep::reverse);
-        if (hvp) {
-            spans(plan->tangent, Sweep::tangent);
-            spans(plan->curvature, Sweep::curvature);
-        }
-        if (plan->forward.empty() && plan->reverse.empty()) return {};
+        if (sweeps != Sweeps::jvp) spans(plan->reverse, Sweep::reverse);
+        if (tangents) spans(plan->tangent, Sweep::tangent);
+        if (sweeps == Sweeps::hvp) spans(plan->curvature, Sweep::curvature);
+        if (plan->forward.empty() && plan->reverse.empty() && plan->tangent.empty()) return {};
         for (Index i = p_.inputs; i < p_.nodes.size(); ++i) {
             const auto& n = p_.nodes[i];
             if (n.active && n.op == Op::unary && n.unary == Unary::sqrt)
@@ -370,7 +369,9 @@ public:
         if (!base) return {};
         plan->bytes = code_.size();
         for (auto* ranges : {&plan->forward, &plan->reverse, &plan->tangent, &plan->curvature}) {
-            if (!hvp && (ranges == &plan->tangent || ranges == &plan->curvature)) continue;
+            if (!tangents && ranges == &plan->tangent) continue;
+            if (sweeps != Sweeps::hvp && ranges == &plan->curvature) continue;
+            if (sweeps == Sweeps::jvp && ranges == &plan->reverse) continue;
             for (auto& range : *ranges)
                 range.run = reinterpret_cast<Region>(
                     reinterpret_cast<std::uintptr_t>(base + range.offset));
@@ -382,9 +383,9 @@ public:
 
 } // namespace
 
-std::shared_ptr<const NativePlan> compileNative(const Program& program, Index lanes, bool hvp) {
+std::shared_ptr<const NativePlan> compileNative(const Program& program, Index lanes, Sweeps sweeps) {
     try {
-        return Encoder(program, lanes).build(hvp);
+        return Encoder(program, lanes).build(sweeps);
     } catch (const std::bad_alloc&) {
         return {}; // Optional temporary storage, especially on 32-bit hosts.
     } catch (const std::length_error&) {

@@ -73,6 +73,9 @@ int main(int argc, char** argv) {
     const auto vjp = report("Weighted gradient", rows, [&] {
         return af::tuneVjp(f, x, rows, weights, options);
     });
+    const auto jvp = report("Jacobian-vector product", rows, [&] {
+        return af::tuneJvp(f, x, shifts, rows, options);
+    });
     const auto hvp = report("Hessian-vector product", rows, [&] {
         return af::tuneHvp(f, x, shifts, rows, 0, options);
     });
@@ -88,6 +91,9 @@ int main(int argc, char** argv) {
     auto w2 = vjp.createWorkspace();
     auto w3 = hvp.createWorkspace();
     auto w4 = dense.createWorkspace();
+    auto directional = jvp.createWorkspace();
+    Vector prices(rows), moves(rows);
+    jvp.evaluate(directional, x, shifts, rows, prices, moves);
     Vector p0(rows), p1(rows), p2(rows), p3(rows), g1(n*rows), g2(n*rows),
            g3(n*rows), h(n*rows), matrix(n*n);
     values.evaluate(w0, x, rows, p0);
@@ -97,11 +103,12 @@ int main(int argc, char** argv) {
     for (Index i = 0; i < n; ++i) point[i] = x[i];
     dense.hessian(w4, point, matrix);
     for (Index row = 0; row < rows; ++row) {
-        double price = 0;
+        double price = 0, move = 0;
         for (Index i = 0; i < n; ++i) {
             const Index k = row*n + i;
             const double t = years(i), pv = payment(i) * std::exp(-t * x[k]);
             price += pv;
+            move -= t * pv * shifts[k];
             check(g1[k], -t * pv);
             check(g2[k], -t * pv * weights[row]);
             check(g3[k], -t * pv);
@@ -109,10 +116,12 @@ int main(int argc, char** argv) {
             if (row == 0)
                 for (Index j = 0; j < n; ++j) check(matrix[i*n+j], i == j ? t*t * pv : 0.0);
         }
+        check(prices[row], price);
+        check(moves[row], move);
         check(p0[row], price);
         check(p1[row], price);
         check(p2[row], price);
         check(p3[row], price);
     }
-    std::cout << "All five selected plans passed the shifted curve check\n";
+    std::cout << "All six selected plans passed the shifted curve check\n";
 }

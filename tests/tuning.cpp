@@ -64,6 +64,12 @@ void scenarios() {
     constexpr Index rows = 35;
     Vector points(2*rows, 3.0), seeds(3*rows, 1.0), values(3*rows), g(2*rows), h(2*rows);
     const auto automatic = af::Accelerator(f).backend();
+    const auto directional = af::tuneJvp(f, points, points, rows, jit);
+    verify(directional, f, rows, jit);
+    auto work = directional.plan.createWorkspace();
+    Vector tangents(3*rows);
+    directional.plan.evaluate(work, points, points, rows, values, tangents);
+    check(tangents[0] == 6 && tangents[1] == 36 && tangents.back() == 6);
     const auto value = af::tuneValues(f, points, rows);
     verify(value, f, rows, {}, Mode::valuesOnly);
     auto prices = value.plan.createWorkspace(Mode::valuesOnly);
@@ -131,6 +137,7 @@ void invalid() {
     rejects<std::invalid_argument>([&] { af::tuneGradient(f, {1}, 2); });
     rejects<std::invalid_argument>([&] { af::tuneVjp(f, {1}, 1, {1}); });
     rejects<std::invalid_argument>([&] { af::tuneHvp(f, {1}, {}, 1); });
+    rejects<std::invalid_argument>([&] { af::tuneJvp(f, {1}, {}, 1); });
     rejects<std::invalid_argument>([&] { af::tuneHessian(f, {}); });
     rejects<std::invalid_argument>([&] { af::tuneValues(f, {1}, 1, {static_cast<Compilation>(8)}); });
     rejects<std::out_of_range>([&] { af::tuneGradient(f, {1}, 1, 2); });

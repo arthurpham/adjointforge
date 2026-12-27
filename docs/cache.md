@@ -1,9 +1,10 @@
 # Reusing compiled models
 
-Copies of an `Accelerator` or `HvpAccelerator` share a prepared plan.
-Services that handle several models can retain both kinds in an
+Copies of an `Accelerator`, `JvpAccelerator` or `HvpAccelerator` share a prepared plan.
+Services that handle several models can retain all three kinds in an
 `AcceleratorCache` from the [acceleration library](acceleration.md).
-Use `get` for first-order batches and `getHvp` for
+Use `get` for values and reverse gradients, `getJvp` for
+[directional derivatives](jvp.md) and `getHvp` for
 [Hessian-vector products and dense Hessians](hvp.md).
 
 ```cpp
@@ -36,8 +37,8 @@ when the arithmetic is identical. An automatic request and a pinned backend
 also get separate entries. The cache keeps each resident program alive. Fallback to the
 interpreter is cached too. Call `clear()` to retry after an environment change.
 
-Both types share one least-recently-used list. Requesting both plans for
-one function uses two entries. A hit on either type moves that plan to the
+All types share one least-recently-used list. Each kind of plan uses its
+own entry for the same function. A hit moves the requested plan to the
 front. The first constructor argument bounds the total number of entries.
 The optional second argument limits the sum of resident `codeBytes()`
 and defaults to 16 MiB. A zero entry limit disables retention. A zero
@@ -47,7 +48,7 @@ excludes graph data, workspace buffers, page rounding, temporary generation
 storage and handles held by callers. Copies and workspaces keep their plans
 alive after eviction or cache destruction.
 
-`get()`, `getHvp()`, `stats()` and `clear()` are thread-safe.
+`get()`, `getJvp()`, `getHvp()`, `stats()` and `clear()` are thread-safe.
 Lookup scans the resident list. Construction on a miss also holds the lock
 to avoid duplicate builds.
 Reuse the returned handle across batches to avoid lookup on every call.

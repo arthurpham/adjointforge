@@ -161,6 +161,17 @@ TuningResult<Accelerator> tuneVjp(const Function& f, const Vector& inputs, Index
         });
 }
 
+TuningResult<JvpAccelerator> tuneJvp(const Function& f, const Vector& inputs,
+                                    const Vector& directions, Index rows, TuningOptions options) {
+    validate(f, inputs, rows, 0);
+    if (directions.size() != inputs.size()) throw std::invalid_argument("Wrong tuning direction size");
+    const auto count = elements(rows, f.outputCount());
+    return tune<JvpAccelerator>(f, {count, 0, count}, rows, WorkspaceMode::valuesAndGradients,
+        options, [&](const auto& plan, auto& scratch, Results& out) {
+            plan.evaluate(scratch, inputs, directions, rows, out.values, out.products);
+        });
+}
+
 TuningResult<HvpAccelerator> tuneHvp(const Function& f, const Vector& inputs,
                                     const Vector& directions, Index rows,
                                     Index output, TuningOptions options) {

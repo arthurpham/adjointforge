@@ -1,5 +1,6 @@
 #include <adjointforge/parallel.hpp>
 #include "hvp_request.hpp"
+#include "jvp_request.hpp"
 #include <algorithm>
 #include <condition_variable>
 #include <exception>
@@ -137,6 +138,8 @@ struct WorkerPool {
             invalidate(job.batch.values);
             if constexpr (std::is_same_v<Job, BatchRequest>) {
                 if (job.gradients) invalidate(*job.gradients);
+            } else if constexpr (std::is_same_v<Job, JvpRequest>) {
+                invalidate(job.tangents);
             } else {
                 invalidate(job.gradients);
                 invalidate(job.products);
@@ -153,6 +156,11 @@ struct ParallelState : WorkerPool<Accelerator, BatchWorkspace, BatchRequest> {
 
 struct ParallelHvpState : WorkerPool<HvpAccelerator, HvpWorkspace, HvpRequest> {
     ParallelHvpState(const HvpAccelerator& a, Index count, Index minimumRows)
+        : WorkerPool(a, count, minimumRows, [&] { return a.createWorkspace(); }) {}
+};
+
+struct ParallelJvpState : WorkerPool<JvpAccelerator, JvpWorkspace, JvpRequest> {
+    ParallelJvpState(const JvpAccelerator& a, Index count, Index minimumRows)
         : WorkerPool(a, count, minimumRows, [&] { return a.createWorkspace(); }) {}
 };
 
@@ -223,6 +231,32 @@ void ParallelHvpEvaluator::evaluate(BatchView batch, ConstBufferView directions,
 
 void ParallelHvpEvaluator::run(const detail::HvpRequest& job) {
     if (!state_) throw std::logic_error("Moved parallel HVP evaluator");
+    state_->evaluate(job);
+}
+
+ParallelJvpEvaluator::ParallelJvpEvaluator(const JvpAccelerator& model, std::size_t workers,
+                                           std::size_t minimumRowsPerWorker)
+    : state_(std::make_unique<detail::ParallelJvpState>(model, workers, minimumRowsPerWorker)) {}
+ParallelJvpEvaluator::~ParallelJvpEvaluator() = default;
+ParallelJvpEvaluator::ParallelJvpEvaluator(ParallelJvpEvaluator&&) noexcept = default;
+ParallelJvpEvaluator& ParallelJvpEvaluator::operator=(ParallelJvpEvaluator&&) noexcept = default;
+
+std::size_t ParallelJvpEvaluator::workers() const noexcept {
+    return state_ ? state_->workers.size() : 0;
+}
+
+void ParallelJvpEvaluator::evaluate(const std::vector<double>& inputs,
+                                    const std::vector<double>& directions, std::size_t rows,
+                                    std::vector<double>& values, std::vector<double>& tangents) {
+    run(detail::vectorJvp(inputs, directions, rows, values, tangents));
+}
+
+void ParallelJvpEvaluator::evaluate(BatchView batch, ConstBufferView directions, BufferView tangents) {
+    run({batch, directions, tangents});
+}
+
+void ParallelJvpEvaluator::run(const detail::JvpRequest& job) {
+    if (!state_) throw std::logic_error("Moved parallel JVP evaluator");
     state_->evaluate(job);
 }
 

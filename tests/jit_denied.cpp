@@ -1,5 +1,6 @@
 #include "jit_memory.hpp"
 #include <adjointforge/hvp.hpp>
+#include <adjointforge/jvp.hpp>
 #include <iostream>
 
 namespace {
@@ -46,6 +47,13 @@ int main() {
         return 2;
     auto work = second.createWorkspace();
     std::vector<double> product(input.size());
+    const af::JvpAccelerator first(f, af::Backend::sse2, af::Compilation::jit);
+    if (first.compiled() || first.backend() != af::Backend::sse2 || releases != requests)
+        return 4;
+    auto directional = first.createWorkspace();
+    first.evaluate(directional, input, input, input.size(), price, product);
+    for (std::size_t i = 0; i < input.size(); ++i)
+        if (product[i] != 2 * input[i] * input[i]) return 5;
     second.evaluate(work, input, input, input.size(), price, gradient, product);
     for (std::size_t i = 0; i < input.size(); ++i)
         if (product[i] != 2 * input[i]) return 3;

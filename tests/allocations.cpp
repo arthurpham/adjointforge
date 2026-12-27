@@ -72,12 +72,15 @@ int main() {
 #ifdef AF_TEST_ACCELERATION
     const adjointforge::Accelerator accelerated(f);
     auto scratch = accelerated.createWorkspace();
-    adjointforge::AcceleratorCache plans(2);
+    adjointforge::AcceleratorCache plans(3);
     constexpr auto target = adjointforge::Backend::automatic;
     constexpr auto mode = adjointforge::Compilation::jit;
     const auto native = plans.get(f, target, mode);
     const auto hvp = plans.getHvp(f, target, mode);
     auto hwork = hvp.createWorkspace();
+    const auto jvp = plans.getJvp(f, target, mode);
+    auto jwork = jvp.createWorkspace();
+    std::vector<double> tangents(34);
     std::vector<double> selected(17), products(34);
     auto prepared = native.createWorkspace();
     auto forward = native.createWorkspace(adjointforge::WorkspaceMode::valuesOnly);
@@ -132,6 +135,8 @@ int main() {
     plans.get(f, target, mode).evaluate(prepared, scenarios, 17, prices);
     plans.getHvp(f, target, mode).hessian(hwork, point, matrix);
     if (plans.stats().hits != 2 || prices[0] != 9) return 1;
+    plans.getJvp(f, target, mode).evaluate(jwork, scenarios, scenarios, 17, prices, tangents);
+    if (plans.stats().hits != 3 || tangents[0] != 18 || tangents[33] != 6) return 1;
     if (matrix[0] != 0 || matrix[1] != 1 || matrix[2] != 1 || matrix[3] != 0) return 1;
     hvp.evaluate(hwork, scenarios, scenarios, 17, selected, deltas, products);
     if (selected[0] != 9 || products[0] != 3 || products[33] != 3) return 1;

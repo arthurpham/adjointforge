@@ -101,6 +101,8 @@ if(BUILD_TESTING)
         target_link_libraries(allocations PRIVATE AdjointForge::Acceleration)
         adjointforge_add_test(tuning tests/tuning.cpp)
         target_link_libraries(tuning PRIVATE AdjointForge::Acceleration)
+        adjointforge_add_test(jvp_batch tests/jvp_batch.cpp)
+        target_link_libraries(jvp_batch PRIVATE AdjointForge::Acceleration)
         adjointforge_add_test(dense tests/dense.cpp)
         target_link_libraries(dense PRIVATE AdjointForge::Acceleration)
         adjointforge_add_test(hvp_math tests/hvp_math.cpp)
@@ -132,7 +134,7 @@ if(BUILD_TESTING)
         target_link_libraries(parallel_batch PRIVATE AdjointForge::Acceleration)
         adjointforge_add_test(parallel_hvp tests/parallel_hvp.cpp)
         target_link_libraries(parallel_hvp PRIVATE AdjointForge::Acceleration)
-        set_tests_properties(parallel_batch parallel_hvp PROPERTIES TIMEOUT 90)
+        set_tests_properties(parallel_batch parallel_hvp jvp_batch PROPERTIES TIMEOUT 90)
         adjointforge_add_test(accelerated_batch tests/acceleration.cpp)
         target_link_libraries(accelerated_batch PRIVATE AdjointForge::Acceleration)
     endif()
@@ -155,6 +157,8 @@ if(ADJOINTFORGE_BUILD_BENCHMARKS)
     if(ADJOINTFORGE_BUILD_ACCELERATION)
         add_executable(adjointforge_tuning_benchmark benchmarks/tuning.cpp)
         target_link_libraries(adjointforge_tuning_benchmark PRIVATE AdjointForge::Acceleration)
+        add_executable(adjointforge_jvp_benchmark benchmarks/jvp.cpp)
+        target_link_libraries(adjointforge_jvp_benchmark PRIVATE AdjointForge::Acceleration)
         add_executable(adjointforge_dense_benchmark benchmarks/dense.cpp)
         target_link_libraries(adjointforge_dense_benchmark PRIVATE AdjointForge::Acceleration)
         add_executable(adjointforge_hvp_benchmark benchmarks/hvp.cpp)
@@ -175,6 +179,7 @@ if(ADJOINTFORGE_BUILD_BENCHMARKS)
         target_link_libraries(adjointforge_acceleration_benchmark PRIVATE AdjointForge::Acceleration)
         if(BUILD_TESTING)
             add_test(NAME tuning_validation COMMAND adjointforge_tuning_benchmark --smoke)
+            add_test(NAME jvp_validation COMMAND adjointforge_jvp_benchmark --smoke)
             add_test(NAME dense_validation COMMAND adjointforge_dense_benchmark --smoke)
             add_test(NAME hvp_validation COMMAND adjointforge_hvp_benchmark --smoke)
             add_test(NAME wide_validation COMMAND adjointforge_wide_benchmark --smoke)
@@ -194,6 +199,20 @@ if(ADJOINTFORGE_BUILD_BENCHMARKS)
     target_link_libraries(adjointforge_second_order_benchmark PRIVATE AdjointForge::AdjointForge)
     add_executable(adjointforge_benchmark benchmarks/replay.cpp)
     target_link_libraries(adjointforge_benchmark PRIVATE AdjointForge::AdjointForge)
+    if(ADJOINTFORGE_BUILD_ACCELERATION)
+        # Run serially to keep the benchmarks from competing for CPU time.
+        add_custom_target(adjointforge_measure
+            COMMAND adjointforge_tuning_benchmark
+            COMMAND adjointforge_jvp_benchmark
+            COMMAND adjointforge_hvp_benchmark
+            COMMAND adjointforge_dense_benchmark
+            COMMAND adjointforge_compact_benchmark
+            COMMAND adjointforge_cache_benchmark
+            DEPENDS adjointforge_tuning_benchmark adjointforge_jvp_benchmark
+                    adjointforge_hvp_benchmark adjointforge_dense_benchmark
+                    adjointforge_compact_benchmark adjointforge_cache_benchmark
+            USES_TERMINAL VERBATIM)
+    endif()
     if(BUILD_TESTING)
         add_test(NAME compact_validation COMMAND adjointforge_compact_benchmark --smoke)
         add_test(NAME second_order_validation COMMAND adjointforge_second_order_benchmark --smoke)

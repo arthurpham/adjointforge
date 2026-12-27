@@ -1,4 +1,24 @@
-# Discounted cash flow benchmark
+# Performance benchmarks
+
+## Run the acceleration suite
+
+The `adjointforge_measure` target builds and runs the tuning, bond strip,
+Hessian-vector product, dense Hessian, compact replay and plan cache
+benchmarks in sequence. Each executable verifies results against its own
+reference before reporting success. Timings are informational. Use a
+quiet deployment host to compare backends and repeat runs to estimate
+variation.
+
+```sh
+cmake -S . -B build-perf -DCMAKE_BUILD_TYPE=Release -DADJOINTFORGE_BUILD_BENCHMARKS=ON -DADJOINTFORGE_BUILD_ACCELERATION=ON -DADJOINTFORGE_ENABLE_JIT=ON
+cmake --build build-perf --config Release --target adjointforge_measure
+```
+
+With Visual Studio, add `-A Win32` or `-A x64` to the configure command.
+Use separate build directories for each target. To measure only interpreted
+backends, configure with `-DADJOINTFORGE_ENABLE_JIT=OFF`.
+
+## Discounted cash flow benchmark
 
 From the repository root, configure an optimized build with the optional
 benchmark enabled. It requires only a C++17 compiler and the standard library.
@@ -67,7 +87,7 @@ the cost of reading and writing caller buffers alongside the arithmetic.
 ## Batched second derivatives
 
 The [HVP benchmark](hvp.md) validates and times values, gradients and
-Hessian-vector products for tracking variance and a 12-year coupon bond.
+Hessian-vector products for tracking variance, a 12-year coupon bond and realized volatility.
 
 ## Dense second derivatives
 
@@ -76,12 +96,15 @@ derivatives and compares scalar, SIMD and native execution.
 
 ## Large forward models
 
-The [projection benchmark](compact.md) compares ordinary value-only replay
-and a compact plan for a 30-year daily insurance model. It reports per-worker
+The [projection benchmark](compact.md) compares ordinary replay with
+compact values and checkpointed gradients for a 30-year daily insurance model. It reports per-worker
 scratch, shared mapping storage, setup cost and replay time.
 
 See the [plan cache benchmark](cache.md) to compare preparation cost
 and cache hits for both first- and second-order plans.
 
-The [tuning benchmark](tuning.md) measures five operations on one bond
+The [tuning benchmark](tuning.md) measures six operations on one bond
 and verifies the selected plans on a second set of curves.
+
+The [bond strip benchmark](jvp.md) measures batched directional derivatives
+for 63 output prices and rates across the available SIMD and JIT modes.

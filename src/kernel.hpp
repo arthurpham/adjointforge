@@ -172,6 +172,20 @@ inline bool runPacked(const Block& block) {
 
     auto* adj = block.adjoints;
     if (!adj) return false;
+    // A zero root needs a lane-wise seed check: zero adjoints are legal,
+    // other seeds must report the singularity at the first affected row.
+    if (nativeReverse) {
+        for (Index root : block.native->roots) {
+            if (Ops::anyZero(read(root))) {
+                nativeReverse = false;
+                break;
+            }
+        }
+    }
+    // For a JVP, the second buffer contains the directional values and
+    // the unit constant for generated code. Skip reverse initialization.
+    if (block.directional && block.directional->mode == DirectionMode::jvp)
+        return nativeReverse;
     const Vec zero = Ops::splat(0.0);
     for (Index k = 0; k < p.nodes.size(); ++k) Ops::store(adj + k * width, zero);
     if (block.seeds) {
@@ -183,16 +197,6 @@ inline bool runPacked(const Block& block) {
         });
     } else {
         Ops::store(adj + p.outputs[block.output] * width, Ops::splat(1.0));
-    }
-    // A zero root needs a lane-wise seed check: zero adjoints are legal,
-    // other seeds must report the singularity at the first affected row.
-    if (nativeReverse) {
-        for (Index root : block.native->roots) {
-            if (Ops::anyZero(read(root))) {
-                nativeReverse = false;
-                break;
-            }
-        }
     }
     next = nativeReverse ? block.native->reverse.data() : nullptr;
     for (Index i = p.nodes.size(); i-- > p.inputs;) {
@@ -256,7 +260,7 @@ inline void denseHessian(const Block& block) {
     for (Index col = 0; col < n; col += width) {
         const auto* db = productSweep<Ops>(block, col, nativeTangents);
         for (Index row = 0; row < n; ++row) {
-            auto* dest = block.hvp->products + row * n + col;
+            auto* dest = block.directional->products + row * n + col;
             if (n - col >= width) Ops::store(dest, Ops::load(db + row * width));
             else {
                 for (Index j = 0; j < n - col; ++j) dest[j] = db[row * width + j];
@@ -267,18 +271,25 @@ inline void denseHessian(const Block& block) {
 
 template<class Ops>
 inline void runBlock(const Block& block) {
-    if (block.hvp && block.hvp->dense) return denseHessian<Ops>(block);
+    if (block.directional && block.directional->mode == DirectionMode::dense) return denseHessian<Ops>(block);
     const auto& p = block.program;
     readRows<Ops>(block.rowInputs, p.inputs, [&](Index k, typename Ops::Vec input) {
         Ops::store(block.values + k * Ops::width, input);
     });
     const bool nativeTangents = runPacked<Ops>(block);
     // Delay publication until all requested sweeps have succeeded.
-    if (block.hvp) {
+    if (block.directional && block.directional->mode == DirectionMode::jvp) {
+        packedTangents<Ops>(block, block.adjoints, 0, nativeTangents);
+        const auto output = [&](Index i) { return p.outputs[i]; };
+        unpackRows<Ops>(block.values, p.outputs.size(), block.rowOutputs, output);
+        unpackRows<Ops>(block.adjoints, p.outputs.size(), block.directional->products, output);
+        return;
+    }
+    if (block.directional) {
         constexpr Index width = Ops::width;
         const auto* db = productSweep<Ops>(block, 0, nativeTangents);
         Ops::store(block.rowOutputs, Ops::load(block.values + p.outputs[block.output] * width));
-        unpackRows<Ops>(db, p.inputs, block.hvp->products, [](Index i) { return i; });
+        unpackRows<Ops>(db, p.inputs, block.directional->products, [](Index i) { return i; });
     } else {
         unpackRows<Ops>(block.values, p.outputs.size(), block.rowOutputs,
                         [&](Index i) { return p.outputs[i]; });

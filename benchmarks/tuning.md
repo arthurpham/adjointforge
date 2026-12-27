@@ -14,7 +14,7 @@ With Visual Studio, use `-A Win32` or `-A x64` when configuring and run
 
 A 17-year bond pays 3 annually and repays 100 at maturity. Each payment
 has an independent continuously compounded zero rate. The benchmark
-[tunes](../docs/tuning.md) five operations on this graph. It lists each
+[tunes](../docs/tuning.md) six operations on this graph. It lists each
 eligible backend and execution mode, its logical workspace and native
 code sizes, median nanoseconds per row and the selected plan. In the
 dense case one row means a complete 17-by-17 Hessian.
@@ -30,4 +30,5 @@ and checks every returned result on this separate data. Payment value
 `P` at year `t` contributes `-t P` to its own rate gradient and `t² P` to
 its diagonal Hessian entry. All cross terms vanish. Per-row output
 weights scale the gradient. Alternating one-basis-point rate shocks
-scale the corresponding diagonal terms in the Hessian-vector product.
+give the price move through the gradient dot product and scale the
+corresponding diagonal terms in the Hessian-vector product.

@@ -44,6 +44,21 @@ count and the minimum on your production CPU. When the application already
 parallelizes models, prefer a serial accelerator workspace per outer worker
 to avoid oversubscribing the host.
 
+## Forward-mode scenarios
+
+A `ParallelJvpEvaluator` splits a batch of points and directions among
+workers. Pass a [JvpAccelerator](jvp.md#batch-evaluation-with-simd-and-jit),
+a positive worker count and an optional minimum number of rows per worker
+(default 256). Use the same vectors or views as `JvpAccelerator::evaluate`,
+omitting the workspace. Each worker owns a workspace and shares the
+prepared plan. The output value and tangent arrays both have one column
+per recorded output.
+
+```cpp
+af::ParallelJvpEvaluator pool(model, 4);
+pool.evaluate(points, directions, rows, prices, tangents);
+```
+
 ## Second-order scenarios
 
 Use a `ParallelHvpEvaluator` to return a value, a gradient and a
@@ -80,7 +95,7 @@ workers on the same plan.
 
 ## Ownership and failures
 
-Both pools evaluate synchronously. Keep buffers alive and free of external writes
+All pools evaluate synchronously. Keep buffers alive and free of external writes
 for the whole call. Calls on the same pool are serialized. Independent
 pools can run concurrently and share the same accelerator. The pool is
 movable. Finish all requests before moving or destroying it. Destruction

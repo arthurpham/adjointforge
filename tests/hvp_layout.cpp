@@ -29,7 +29,7 @@ bool verify(Index lanes, Index inputs, bool chain) {
         result = g.append({Op::mul, z, z});
     }
     const Program p(g, {result});
-    const auto plan = compileNative(p, lanes, true);
+    const auto plan = compileNative(p, lanes, Sweeps::hvp);
     if (!plan) return false;
 
     const Index n = p.nodes.size(), base = n + 1, end = (2 * n + 1) * lanes;

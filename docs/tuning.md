@@ -38,6 +38,7 @@ to zero. Batch data follow the [row-major layout](batch.md).
 | `tuneValues(f, inputs, rows)` | All prices with `WorkspaceMode::valuesOnly` | `Accelerator` |
 | `tuneGradient(f, inputs, rows, output)` | All prices and one output's gradient | `Accelerator` |
 | `tuneVjp(f, inputs, rows, seeds)` | All prices and weighted gradients | `Accelerator` |
+| `tuneJvp(f, inputs, directions, rows)` | All prices and directional derivatives | `JvpAccelerator` |
 | `tuneHvp(f, inputs, directions, rows, output)` | One price, gradient and Hessian-vector product per row | `HvpAccelerator` |
 | `tuneHessian(f, point, output)` | Dense Hessian at one input point | `HvpAccelerator` |
 

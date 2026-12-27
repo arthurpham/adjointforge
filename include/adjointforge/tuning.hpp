@@ -1,6 +1,7 @@
 #pragma once
 
 #include "hvp.hpp"
+#include "jvp.hpp"
 #include <cstdint>
 #include <limits>
 #include <vector>
@@ -39,6 +40,9 @@ TuningResult<Accelerator> tuneGradient(const Function& function, const std::vect
 TuningResult<Accelerator> tuneVjp(const Function& function, const std::vector<double>& inputs,
                                  std::size_t rows, const std::vector<double>& seeds,
                                  TuningOptions options = {});
+TuningResult<JvpAccelerator> tuneJvp(const Function& function, const std::vector<double>& inputs,
+                                    const std::vector<double>& directions, std::size_t rows,
+                                    TuningOptions options = {});
 TuningResult<HvpAccelerator> tuneHvp(const Function& function, const std::vector<double>& inputs,
                                     const std::vector<double>& directions, std::size_t rows,
                                     std::size_t output = 0, TuningOptions options = {});
