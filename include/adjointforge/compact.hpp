@@ -1,6 +1,7 @@
 #pragma once
 
 #include "batch.hpp"
+#include <type_traits>
 #include <variant>
 
 namespace adjointforge {
@@ -51,9 +52,15 @@ struct ValueSchedule {
                 free.pop_back();
             }
         }
-        // Select the smallest representation of a workspace index.
-        if (slots <= 256) mapping.emplace<0>(slot.begin(), slot.end());
-        else if (slots <= 65536) mapping.emplace<1>(slot.begin(), slot.end());
+        // Each slot ID is strictly below slots. Narrow only after the
+        // live-slot count proves the selected representation can hold it.
+        const auto pack = [&](auto& entries) {
+            using Slot = typename std::decay_t<decltype(entries)>::value_type;
+            entries.reserve(count);
+            for (auto id : slot) entries.push_back(static_cast<Slot>(id));
+        };
+        if (slots <= 256) pack(mapping.emplace<0>());
+        else if (slots <= 65536) pack(mapping.emplace<1>());
         else mapping.emplace<2>(std::move(slot));
     }
 

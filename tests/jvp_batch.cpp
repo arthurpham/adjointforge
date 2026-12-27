@@ -3,6 +3,7 @@
 #include <adjointforge/optimize.hpp>
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <future>
 #include <limits>
 #include <stdexcept>
@@ -245,6 +246,15 @@ void contracts() {
     rejects<Invalid>([&] { a.evaluate(w, {n, {p[0].data,n}, p[2]}, {nullptr,n}, p[3]); });
     rejects<std::length_error>([&] {
         a.evaluate(w, af::BatchView{(std::numeric_limits<Index>::max)(), {}, {}}, {}, {});
+    });
+    // The row count fits a single input column, but two output columns
+    // would exceed the addressable range. Reject before inspecting buffers.
+    const af::JvpAccelerator widePlan(r.finalize({x, x*x}));
+    auto wideScratch = widePlan.createWorkspace();
+    constexpr auto capacity = static_cast<Index>((std::numeric_limits<std::ptrdiff_t>::max)())
+                              / sizeof(double);
+    rejects<std::length_error>([&] {
+        widePlan.evaluate(wideScratch, af::BatchView{capacity/2 + 1, {}, {}}, {}, {});
     });
     check(storage == Buffer(storage.size(),2), "Raw preflight writes");
     p[1] = p[0];

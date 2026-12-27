@@ -24,6 +24,10 @@ endif()
 add_library(pricing STATIC model.cpp risk.cpp)
 target_include_directories(pricing PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(pricing PRIVATE AdjointForge::AdjointForge)
+if(MSVC)
+    # A public header must compile for hosts that reject size_t truncation.
+    target_compile_options(pricing PRIVATE /we4267)
+endif()
 
 add_executable(consumer main.cpp)
 target_link_libraries(consumer PRIVATE pricing)
