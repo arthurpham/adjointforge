@@ -45,3 +45,18 @@ workspaces are unaffected. Make a separate workspace for the new function.
   measure preprocessing separately and budget for both snapshots during
   setup, especially on 32-bit systems. Two buffers of doubles per workspace
   cost approximately 16 bytes per retained node.
+
+## Size limits
+
+The recorder and the finalized program each store nodes in a contiguous
+vector. On the supported targets a node takes 24 bytes. Each operand slot
+stores a checked 32-bit index. A recording accepts at most 4,294,967,295
+nodes. The graph rejects a larger index with `std::length_error` before
+conversion. Vector limits or available memory will usually be reached
+earlier. In particular, a 32-bit process has a much smaller address space.
+
+For one million retained nodes, budget about 24 MB for the program plus
+16 MB per workspace. This excludes vector spare capacity, output indices,
+allocation overhead, recording and temporary optimization storage. Destroy
+the recorder and any remaining handles after finalization to release the
+recording, then share the immutable function across workers.
