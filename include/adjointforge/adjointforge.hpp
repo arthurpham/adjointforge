@@ -1,5 +1,6 @@
 #pragma once
 
+#include "detail/division.hpp"
 #include <cmath>
 #include <cstddef>
 #include <stdexcept>
@@ -99,7 +100,7 @@ public:
                 break;
             case Op::div:
                 adj[n.a] += d / v[n.b];
-                adj[n.b] -= d * v[i] / v[n.b];
+                adj[n.b] -= detail::denominatorContribution(d, v[n.a], v[n.b], v[i]);
                 break;
             case Op::exponential: adj[n.a] += d * v[i]; break;
             case Op::logarithm: adj[n.a] += d / v[n.a]; break;
