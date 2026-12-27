@@ -48,7 +48,7 @@ void parity(const af::Function& f, const af::SparseJacobian& plan, Pool& pool, c
     }
 }
 
-void concurrency() {
+void checkConcurrentCallers() {
     af::Recorder r;
     const auto x = r.input(), y = r.input(), z = r.input(), gate = r.input(), q = r.input();
     const auto shared = af::fma(y, y, y);
@@ -179,7 +179,7 @@ void errors() {
 } // namespace
 
 int main() {
-    concurrency();
+    checkConcurrentCallers();
     contracts();
     errors();
 }
