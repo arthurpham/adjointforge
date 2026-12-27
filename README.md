@@ -20,6 +20,7 @@ The API is still evolving. Pin the source revision when integrating a model.
 - [Hessian-vector products and dense Hessians](docs/second_order.md) and [curve risk benchmark](benchmarks/second_order.md)
 - [Caller-owned C++ arrays](docs/batch.md#caller-owned-arrays) and [parallel evaluation](docs/parallel.md)
 - [Streaming Monte Carlo](benchmarks/monte_carlo.md) with pathwise option sensitivities
+- [Volatility swaps](benchmarks/transforms.md) across SIMD widths and JIT modes
 - [Portfolio sensitivities](docs/batch.md#portfolio-gradients-with-one-reverse-sweep-per-row) and [multi-output benchmarks](benchmarks/portfolio.md)
 - [Saving and loading models](docs/serialization.md) and [reusing compiled plans](docs/cache.md)
 - [Graph optimization](docs/optimization.md) and [performance measurement](benchmarks/README.md)

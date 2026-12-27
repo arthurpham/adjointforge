@@ -3,6 +3,7 @@
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
+#include <vector>
 
 namespace {
 namespace af = adjointforge;
@@ -39,6 +40,7 @@ bool verify(Index lanes, Index inputs) {
         v[j] = static_cast<double>(j) + 1.0;
         v[last * lanes + j] = 3.0;
         v[p.nodes.size() * lanes + j] = -0.0;
+        d[p.nodes.size() * lanes + j] = 1.0;
         d[result * lanes + j] = 1.0;
     }
     plan->forward[0].run(v, nullptr);
@@ -58,6 +60,61 @@ bool verify(Index lanes, Index inputs) {
         throw std::runtime_error("Write outside packed workspace");
     return true;
 }
+
+bool verifyPullbacks(Index lanes) {
+    // All four operations in log1p(sqrt(x)) + tan(y) share a reverse region.
+    // Supply the primal values directly to isolate its packed calling convention.
+    Graph g;
+    g.inputs = 2;
+    const auto x = g.append({Op::input, 0});
+    const auto y = g.append({Op::input, 1});
+    const auto root = g.append({Op::unary, x, 0, 0.0, Unary::sqrt});
+    const auto log = g.append({Op::unary, root, 0, 0.0, Unary::log1p});
+    const auto tangent = g.append({Op::unary, y, 0, 0.0, Unary::tan});
+    const auto result = g.append({Op::add, log, tangent});
+    const Program p(g, {result});
+    const auto plan = compileNative(p, lanes);
+    if (!plan) return false;
+    if (plan->reverse.size() != 2 || plan->reverse.front().begin != p.inputs ||
+        plan->reverse.front().end != p.nodes.size() || !plan->reverse.front().run)
+        throw std::runtime_error("Expected one native sqrt/log1p/tan pullback region");
+
+    const Index extra = p.nodes.size();
+    const Index end = (extra + 1) * lanes;
+    std::vector<double> values(end + 2), adjoints(end + 2);
+    auto* v = values.data() + 1;
+    auto* d = adjoints.data() + 1;
+    values.front() = adjoints.front() = v[end] = d[end] = 123.0;
+    for (Index j = 0; j < lanes; ++j) {
+        v[x * lanes + j] = 0.5 + static_cast<double>(j);
+        v[y * lanes + j] = 0.25 * static_cast<double>(j) - 0.75;
+        v[root * lanes + j] = std::sqrt(v[x * lanes + j]);
+        v[log * lanes + j] = std::log1p(v[root * lanes + j]);
+        v[tangent * lanes + j] = std::tan(v[y * lanes + j]);
+        v[result * lanes + j] = v[log * lanes + j] + v[tangent * lanes + j];
+        v[extra * lanes + j] = -0.0;
+        d[extra * lanes + j] = 1.0;
+        d[x * lanes + j] = 0.75;
+        d[y * lanes + j] = -0.25;
+        d[result * lanes + j] = j == 1 ? 0.0 : (j % 2 ? 1.5 : -2.0);
+    }
+    const auto original = values;
+    plan->reverse.front().run(v, d);
+    for (Index j = 0; j < lanes; ++j) {
+        const double seed = j == 1 ? 0.0 : (j % 2 ? 1.5 : -2.0);
+        const double s = v[root * lanes + j], t = v[tangent * lanes + j];
+        const double ds = seed / (1.0 + s);
+        if (!(d[log * lanes + j] == seed && d[tangent * lanes + j] == seed &&
+              std::abs(d[root * lanes + j] - ds) <= 1e-12 &&
+              std::abs(d[x * lanes + j] - (0.75 + ds / (2.0 * s))) <= 1e-12 &&
+              std::abs(d[y * lanes + j] - (-0.25 + seed * (1.0 + t * t))) <= 1e-12 &&
+              d[extra * lanes + j] == 1.0 && std::signbit(v[extra * lanes + j])))
+            throw std::runtime_error("Incorrect native sqrt/log1p/tan pullback");
+    }
+    if (values != original || adjoints.front() != 123.0 || d[end] != 123.0)
+        throw std::runtime_error("Native pullback wrote outside adjoints");
+    return true;
+}
 } // namespace
 
 int main() {
@@ -67,6 +124,7 @@ int main() {
         const Index width = target == af::Backend::sse2 ? 2 : target == af::Backend::avx2 ? 4 : 8;
         for (Index inputs : {2, 3, 4, 7, 8, 124, 127, 128, 129})
             if (!verify(width, inputs)) return 77;
+        if (!verifyPullbacks(width)) return 77;
         ran = true;
         std::cout << af::backendName(target) << " unaligned layout passed\n";
     }

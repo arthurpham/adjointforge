@@ -134,7 +134,12 @@ BatchWorkspace Accelerator::createWorkspace(WorkspaceMode mode) const {
         for (detail::Index i = 0; i < nodes.size(); ++i)
             if (nodes[i].op == detail::Op::constant)
                 std::fill_n(scratch.values_.data() + i * width(), width(), nodes[i].literal);
-        std::fill_n(scratch.values_.data() + nodes.size() * width(), width(), -0.0);
+        const auto extra = nodes.size() * width();
+        std::fill_n(scratch.values_.data() + extra, width(), -0.0);
+        // The adjoint clear stops at the last graph slot. Preserve the
+        // packed unit vector across calls for log1p and tan pullbacks.
+        if (!scratch.adjoints_.empty())
+            std::fill_n(scratch.adjoints_.data() + extra, width(), 1.0);
     }
     return scratch;
 }

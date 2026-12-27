@@ -86,7 +86,7 @@ as `-march=native` on a build intended for older processors.
 
 Each lane holds one scenario. Arithmetic, comparisons, selection, absolute
 value and square root have packed implementations. The reverse sweep also
-vectorizes min/max, logarithms and common cases of `exp` and division.
+vectorizes min/max, logarithms, tangent and common cases of `exp` and division.
 Transcendentals, fused operations and range-sensitive derivatives can use
 scalar math in each lane. Incomplete vectors use scalar replay.
 On a numerical error, the first unpublished block
@@ -112,9 +112,15 @@ std::cout << af::backendName(model.backend()) << " "
 
 Construction generates native code for contiguous sequences of packed
 addition, subtraction, multiplication and negation in both sweeps, plus
-division and square root in the forward sweep. The reverse compiler also
-handles natural logarithms, exponentials and division by a passive denominator.
-For `exp`, the forward pass calls the math library. The reverse pass reuses
+division in the forward sweep and square root in both sweeps.
+The reverse compiler also handles natural logarithms, `log1p`, exponentials,
+`tan` and division by a passive denominator. The forward sweep can run
+entirely through library math routines while the reverse sweep runs compiled
+code. This includes a model consisting of a single `log` operation.
+
+For a zero square root, a block uses the interpreted reverse sweep. This
+preserves the zero derivative of an unused branch and raises a domain
+error for a nonzero seed at the singularity. For `exp`, the forward pass calls the math library. The reverse pass reuses
 the result. If any active exponent in the block is at or below -700, the
 reverse sweep for that block runs in the SIMD interpreter, where a scaled
 formula can recover a derivative even if the exponential underflowed to zero.
@@ -123,7 +129,10 @@ Subsequent blocks can use compiled code again.
 `compiled()` means at least one region was emitted. `codeBytes()` includes
 padding and excludes workspace and page rounding. Keep the accelerator alive
 across batches to amortize setup. Copies share the plan and its code pages.
-The workspace includes one extra packed slot for signs in each buffer.
+The workspace includes one extra packed slot in each allocated buffer.
+It holds negative zero in the value buffer for sign changes and one in the
+adjoint buffer for `log1p` and `tan`. The [volatility swap benchmark](../benchmarks/transforms.md)
+compares the two execution modes at each supported vector width.
 
 The compiler tracks up to six recently used packed values or adjoints in
 volatile vector registers within each region. It writes each result to the
