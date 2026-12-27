@@ -1,4 +1,5 @@
 #include "native.hpp"
+#include "cpu.hpp"
 #include "jit_memory.hpp"
 #include <algorithm>
 #include <array>
@@ -16,6 +17,7 @@ class Encoder {
     using Byte = std::uint8_t;
     static constexpr Index maxBytes = 16u * 1024u * 1024u;
     const Index lanes_;
+    const bool fused_;
     const Program& p_;
     std::vector<Byte> code_;
 
@@ -136,6 +138,34 @@ class Encoder {
         return dest;
     }
 
+    // VFMADD231PD encodes accumulator += x * y with one rounding.
+    // Only an explicit fused node may use it. Every operand is in a
+    // volatile vector register, including repeated uses of the same slot.
+    Byte fused(Byte sum, Byte x, Byte y) {
+        const auto source = static_cast<Byte>(0xfd ^ (x << 3));
+        if (lanes_ == 4) {
+            emit(0xc4); emit(0xe2); emit(source);
+        } else {
+            emit(0x62); emit(0xf2); emit(source); emit(0x48);
+        }
+        emit(0xb8);
+        emit(static_cast<Byte>(0xc0 | (sum << 3) | y));
+        cache_[sum] = {};
+        return sum;
+    }
+
+    Byte fusedValues(Byte sum, Index x, Index y) {
+        const auto left = read(values, x, sum);
+        return fused(sum, left, read(values, y, sum, left));
+    }
+
+    // All three operands coincide. Use the same combined partial as the
+    // scalar rule in both differentiation directions.
+    Byte triplePartial(Index x) {
+        const auto twice = apply(plus, read(values, x), values, x);
+        return apply(plus, twice, adjoints, p_.nodes.size());
+    }
+
     void prologue() {
         // Align each indirect-call target. Include the CET landing instruction.
         while (code_.size() % 16) emit(0x90);
@@ -156,6 +186,11 @@ class Encoder {
         const bool reverse = sweep == Sweep::reverse;
         const bool second = sweep == Sweep::tangent || sweep == Sweep::curvature;
         switch (n.op) {
+        case Op::fused:
+            // A distinct addend needs only multiply and add for the
+            // pullback. This part is available even on SSE2.
+            return fused_ || ((reverse || sweep == Sweep::curvature) &&
+                              n.a != n.c && n.b != n.c);
         case Op::constant: // Preloaded during workspace preparation.
         case Op::add:
         case Op::sub:
@@ -177,6 +212,10 @@ class Encoder {
     void forward(Index i) {
         const auto& n = p_.nodes[i];
         if (n.op == Op::constant) return;
+        if (n.op == Op::fused) {
+            store(fusedValues(read(values, n.c), n.a, n.b), values, i);
+            return;
+        }
         if (n.op == Op::unary && n.unary == Unary::sqrt) {
             const auto src = lanes_ == 2 ? read(values, n.a) : find(values, n.a);
             const auto dest = victim();
@@ -242,6 +281,29 @@ class Encoder {
             return;
         }
 
+        if (n.op == Op::fused) {
+            // Contributions to a repeated addend must be combined before
+            // adding the previous adjoint. A separate multiply can overflow.
+            const auto updateFactor = [&](Index dest, Index factor) {
+                if (!p_.nodes[dest].active) return;
+                if (dest != n.c) return scaled(dest, times, factor);
+                const auto seed = read(adjoints, offset + i);
+                const auto term = fused(seed, seed, read(values, factor, seed));
+                store(apply(plus, term, adjoints, offset + dest), adjoints, offset + dest);
+            };
+            if (n.a == n.c && n.b == n.c) {
+                const auto term = apply(times, triplePartial(n.a), adjoints, offset + i);
+                store(apply(plus, term, adjoints, offset + n.a), adjoints, offset + n.a);
+                return;
+            }
+            updateFactor(n.a, n.b);
+            updateFactor(n.b, n.a);
+            if (n.a != n.c && n.b != n.c && p_.nodes[n.c].active) {
+                const auto old = read(adjoints, offset + n.c);
+                store(apply(plus, old, adjoints, offset + i), adjoints, offset + n.c);
+            }
+            return;
+        }
         auto update = [&](Index dest, Index factor, bool subtract) {
             if (!p_.nodes[dest].active) return;
             if (n.op == Op::mul) scaled(dest, times, factor);
@@ -262,7 +324,18 @@ class Encoder {
         const Index offset = p_.nodes.size() + 1;
         const Index a = n.a, b = n.b;
         Byte result;
-        if (n.op == Op::mul) {
+        if (n.op == Op::fused) {
+            if (a == n.c && b == n.c) {
+                result = apply(times, triplePartial(a), values, offset + a);
+            } else {
+                // With a repeated first operand, accumulate da*b + da
+                // before db*a. Otherwise start with db*a + dc.
+                const Index inner = a == n.c ? a : b;
+                const Index outer = a == n.c ? b : a;
+                result = fusedValues(read(values, offset + n.c), offset + inner, outer);
+                result = fusedValues(result, offset + outer, inner);
+            }
+        } else if (n.op == Op::mul) {
             // d(a*b) = da*b + db*a. Keep the first temporary live while
             // computing the second, even for an SSE2 load of the right operand.
             auto term = [&](Index x, Index y, Byte keep) {
@@ -297,7 +370,8 @@ class Encoder {
         // the local partial in the same accumulation order as scalar replay.
         reverse(i, offset);
         const auto& n = p_.nodes[i];
-        if (n.op != Op::mul || !p_.nodes[n.a].active || !p_.nodes[n.b].active) return;
+        if ((n.op != Op::mul && n.op != Op::fused) ||
+            !p_.nodes[n.a].active || !p_.nodes[n.b].active) return;
         auto update = [&](Index dest, Index factor) {
             const auto term = apply(times, read(adjoints, i), values, offset + factor);
             store(apply(plus, term, adjoints, offset + dest), adjoints, offset + dest);
@@ -343,7 +417,9 @@ class Encoder {
     }
 
 public:
-    Encoder(const Program& program, Index lanes) : lanes_(lanes), p_(program) {}
+    Encoder(const Program& program, Index lanes)
+        : lanes_(lanes), fused_(lanes == 8 || (lanes == 4 && cpuFeatures().avx2Fma)),
+          p_(program) {}
 
     std::shared_ptr<const NativePlan> build(Sweeps sweeps) {
         const bool tangents = sweeps != Sweeps::firstOrder;

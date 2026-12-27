@@ -2,7 +2,7 @@
 
 ## Run the acceleration suite
 
-The `adjointforge_measure` target builds and runs the tuning, bond strip,
+The `adjointforge_measure` target builds and runs the [fused polynomial](fused.md), tuning, bond strip,
 Hessian-vector product, dense Hessian, compact replay and plan cache
 benchmarks in sequence. Each executable verifies results against its own
 reference before reporting success. Timings are informational. Use a

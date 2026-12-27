@@ -105,6 +105,8 @@ if(BUILD_TESTING)
         target_link_libraries(jvp_batch PRIVATE AdjointForge::Acceleration)
         adjointforge_add_test(dense tests/dense.cpp)
         target_link_libraries(dense PRIVATE AdjointForge::Acceleration)
+        adjointforge_add_test(fused_native tests/fused_native.cpp)
+        target_link_libraries(fused_native PRIVATE AdjointForge::Acceleration)
         adjointforge_add_test(hvp_math tests/hvp_math.cpp)
         target_link_libraries(hvp_math PRIVATE AdjointForge::Acceleration)
         adjointforge_add_test(hvp_contract tests/hvp_contract.cpp)
@@ -155,6 +157,8 @@ endif()
 option(ADJOINTFORGE_BUILD_BENCHMARKS "Build performance benchmarks" OFF)
 if(ADJOINTFORGE_BUILD_BENCHMARKS)
     if(ADJOINTFORGE_BUILD_ACCELERATION)
+        add_executable(adjointforge_fused_benchmark benchmarks/fused.cpp)
+        target_link_libraries(adjointforge_fused_benchmark PRIVATE AdjointForge::Acceleration)
         add_executable(adjointforge_tuning_benchmark benchmarks/tuning.cpp)
         target_link_libraries(adjointforge_tuning_benchmark PRIVATE AdjointForge::Acceleration)
         add_executable(adjointforge_jvp_benchmark benchmarks/jvp.cpp)
@@ -178,6 +182,7 @@ if(ADJOINTFORGE_BUILD_BENCHMARKS)
         add_executable(adjointforge_acceleration_benchmark benchmarks/acceleration.cpp)
         target_link_libraries(adjointforge_acceleration_benchmark PRIVATE AdjointForge::Acceleration)
         if(BUILD_TESTING)
+            add_test(NAME fused_validation COMMAND adjointforge_fused_benchmark --smoke)
             add_test(NAME tuning_validation COMMAND adjointforge_tuning_benchmark --smoke)
             add_test(NAME jvp_validation COMMAND adjointforge_jvp_benchmark --smoke)
             add_test(NAME dense_validation COMMAND adjointforge_dense_benchmark --smoke)
@@ -202,13 +207,15 @@ if(ADJOINTFORGE_BUILD_BENCHMARKS)
     if(ADJOINTFORGE_BUILD_ACCELERATION)
         # Run serially to keep the benchmarks from competing for CPU time.
         add_custom_target(adjointforge_measure
+            COMMAND adjointforge_fused_benchmark
             COMMAND adjointforge_tuning_benchmark
             COMMAND adjointforge_jvp_benchmark
             COMMAND adjointforge_hvp_benchmark
             COMMAND adjointforge_dense_benchmark
             COMMAND adjointforge_compact_benchmark
             COMMAND adjointforge_cache_benchmark
-            DEPENDS adjointforge_tuning_benchmark adjointforge_jvp_benchmark
+            DEPENDS adjointforge_fused_benchmark
+                    adjointforge_tuning_benchmark adjointforge_jvp_benchmark
                     adjointforge_hvp_benchmark adjointforge_dense_benchmark
                     adjointforge_compact_benchmark adjointforge_cache_benchmark
             USES_TERMINAL VERBATIM)

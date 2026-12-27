@@ -96,7 +96,14 @@ inline void packedPullback(const Block& block, Index i, bool native) {
         add(b, Ops::neg(Ops::div(product, read(b))));
         return;
     }
-    case Op::fused: break;
+    case Op::fused:
+        // A repeated addend needs the scalar rule that combines the
+        // partials first, even when one of the products would overflow.
+        if (a == n.c || b == n.c) break;
+        add(a, Ops::mul(d, read(b)));
+        add(b, Ops::mul(d, read(a)));
+        add(n.c, d);
+        return;
     }
     if (!Ops::allZero(d)) laneReverse(block, i, width);
 }
@@ -164,7 +171,14 @@ inline bool runPacked(const Block& block) {
                 continue;
             }
             break;
-        case Op::fused: break;
+        case Op::fused:
+            if constexpr (width > 2) {
+                if (Ops::hasFma()) {
+                    store(dest, Ops::fused(read(a), read(b), read(n.c)));
+                    continue;
+                }
+            }
+            break;
         case Op::input: continue;
         }
         laneForward(block, i, width);

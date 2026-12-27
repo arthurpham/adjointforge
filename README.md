@@ -20,6 +20,7 @@ The API is still evolving. Pin the source revision when integrating a model.
 - [Directional derivatives](docs/jvp.md), [Jacobians](docs/jacobian.md) and [batch evaluation](docs/batch.md)
 - [Batched directional derivatives](docs/jvp.md#batch-evaluation-with-simd-and-jit) and [bond strip benchmark](benchmarks/jvp.md)
 - [Measured backend selection](docs/tuning.md) and [bond benchmark](benchmarks/tuning.md)
+- [Fused multiply-add](docs/acceleration.md#fused-multiply-add) and [polynomial benchmark](benchmarks/fused.md)
 - [Run the acceleration benchmark suite](benchmarks/README.md#run-the-acceleration-suite)
 - [Batched second derivatives](docs/hvp.md) with [portfolio, bond and volatility benchmarks](benchmarks/hvp.md)
 - [SIMD Hessian columns](docs/hvp.md#dense-hessian-at-a-single-point) and [geometric basket benchmark](benchmarks/dense.md)

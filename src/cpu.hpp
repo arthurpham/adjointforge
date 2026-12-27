@@ -3,7 +3,7 @@
 namespace adjointforge::detail {
 
 struct CpuFeatures {
-    bool sse2, avx2, avx512;
+    bool sse2, avx2, avx512, avx2Fma;
 };
 
 CpuFeatures cpuFeatures() noexcept;

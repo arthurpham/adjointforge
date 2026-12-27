@@ -40,6 +40,8 @@ struct Avx512Ops {
         const auto sign = _mm512_castpd_si512(splat(-0.0));
         return _mm512_castsi512_pd(_mm512_xor_si512(_mm512_castpd_si512(x), sign));
     }
+    static constexpr bool hasFma() { return true; } // Part of AVX-512F.
+    static Vec fused(Vec x, Vec y, Vec z) { return _mm512_fmadd_pd(x, y, z); }
     static Vec root(Vec x) { return _mm512_maskz_sqrt_pd(0xff, x); }
 
     static __mmask8 mask(Comparison op, Vec x, Vec y) {

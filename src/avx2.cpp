@@ -1,4 +1,5 @@
 #include "kernel.hpp"
+#include "cpu.hpp"
 #include <immintrin.h>
 #include <limits>
 
@@ -27,6 +28,13 @@ struct Avx2Ops {
     static Vec mul(Vec x, Vec y) { return _mm256_mul_pd(x, y); }
     static Vec div(Vec x, Vec y) { return _mm256_div_pd(x, y); }
     static Vec neg(Vec x) { return _mm256_xor_pd(x, splat(-0.0)); }
+    // GCC and Clang allow AVX2 without FMA. Keep the extra instruction
+    // isolated so a processor without FMA can still run the AVX2 kernel.
+    static bool hasFma() { return cpuFeatures().avx2Fma; }
+#if defined(__GNUC__) || defined(__clang__)
+    __attribute__((target("avx2,fma")))
+#endif
+    static Vec fused(Vec x, Vec y, Vec z) { return _mm256_fmadd_pd(x, y, z); }
     static Vec root(Vec x) { return _mm256_sqrt_pd(x); }
 
     static Vec mask(Comparison op, Vec x, Vec y) {

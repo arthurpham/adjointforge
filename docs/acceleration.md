@@ -96,8 +96,20 @@ model with 128 inputs and 129 outputs.
 Arithmetic, comparisons, selection, absolute
 value and square root have packed implementations. The reverse sweep also
 vectorizes min/max, logarithms, tangent and common cases of `exp` and division.
-Transcendentals, fused operations and range-sensitive derivatives can use
-scalar math in each lane. Incomplete vectors use scalar replay.
+Transcendentals and range-sensitive derivatives can use scalar math in
+each lane. Incomplete vectors use scalar replay.
+
+### Fused multiply-add
+
+Record `adjointforge::fma(a, b, c)` to compute the product plus the addend
+with one rounding. Ordinary `a * b + c` keeps two operations. The packed
+interpreter and native compiler use hardware FMA for values and tangents
+on AVX2 with FMA3, and on AVX-512F. Without hardware support the scalar
+`std::fma` rule applies lane by lane. A distinct addend also permits packed
+reverse derivatives on SSE2. When the addend is a repeated operand, its
+partials are combined before accumulating into the previous adjoint.
+
+The [polynomial benchmark](../benchmarks/fused.md) compares these paths.
 On a numerical error, the first unpublished block
 is retried in scalar order to identify the failing row. Both branches of a
 selection must have valid forward values.
@@ -122,7 +134,8 @@ std::cout << af::backendName(model.backend()) << " "
 
 Construction generates native code for contiguous sequences of packed
 addition, subtraction, multiplication and negation in both sweeps, plus
-division in the forward sweep and square root in both sweeps.
+division in the forward sweep and square root in both sweeps. Explicit
+fused multiply-add can run in all four sweeps on supported processors.
 The reverse compiler also handles natural logarithms, `log1p`, exponentials,
 `tan` and division by a passive denominator. The forward sweep can run
 entirely through library math routines while the reverse sweep runs compiled

@@ -66,7 +66,8 @@ CpuFeatures decodeCpu(CpuRegisters r) noexcept {
                 && has(r.extended1Ecx, 1u << 5);
     required512 |= (1u << 17) | (1u << 28) | (1u << 30) | (1u << 31);
 #endif
-    return {sse2, avx2, avx2 && has(r.xcr0Low, 0xe6u) && has(r.leaf7Ebx, required512)};
+    return {sse2, avx2, avx2 && has(r.xcr0Low, 0xe6u) && has(r.leaf7Ebx, required512),
+            avx2 && has(r.leaf1Ecx, 1u << 12)};
 }
 
 CpuFeatures cpuFeatures() noexcept {
