@@ -60,6 +60,31 @@ void verify(const af::Function& f, const af::Accelerator& accelerator, unsigned 
     }
 }
 
+void registerReuse(Backend request) {
+    if (request == Backend::automatic || request == Backend::scalar || !af::isAvailable(request))
+        return;
+
+    // Identical operation sequence and displacement sizes. Repeated
+    // input slots fit the cache, whereas cycling through twelve causes eviction.
+    std::size_t reusedBytes = 0;
+    for (bool reuse : {true, false}) {
+        af::Recorder r;
+        std::vector<af::Scalar> x;
+        for (int i = 0; i < 20; ++i) x.push_back(r.input());
+        auto p = x[0];
+        for (std::size_t i = 0; i < 36; ++i) {
+            const auto v = x[8 + (reuse ? 0 : i % 12)];
+            p = v * p + v;
+        }
+        const auto f = r.finalize({p, p * p, p + p});
+        const af::Accelerator jit(f, request, af::Compilation::jit);
+        if (!jit.compiled()) continue;
+        verify(f, jit, 595);
+        if (reuse) reusedBytes = jit.codeBytes();
+        else if (reusedBytes) check(reusedBytes < jit.codeBytes(), "Expected register reuse");
+    }
+}
+
 void displacementBoundaries(Backend request) {
     if (request == Backend::automatic || request == Backend::scalar || !af::isAvailable(request))
         return;
@@ -193,6 +218,7 @@ int main() {
     for (auto request : {Backend::scalar, Backend::sse2, Backend::avx2,
                          Backend::avx512, Backend::automatic}) {
         displacementBoundaries(request);
+        registerReuse(request);
         replay(request, false);
         replay(request, true);
         recovery(request);

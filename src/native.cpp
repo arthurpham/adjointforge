@@ -1,6 +1,7 @@
 #include "native.hpp"
 #include "jit_memory.hpp"
 #include <algorithm>
+#include <array>
 #include <limits>
 #include <new>
 
@@ -8,7 +9,7 @@ namespace adjointforge::detail {
 namespace {
 
 // Small, closed instruction set for arithmetic on packed double workspaces.
-// The generated leaf functions use only volatile vector registers 0 and 1.
+// The generated leaf functions use only volatile vector registers 0 to 5.
 // Inputs, literals and signs stay in data buffers. Only checked slot offsets
 // enter instructions. No external code, labels, relocations or calls.
 class Encoder {
@@ -32,24 +33,27 @@ class Encoder {
         code_.push_back(b);
     }
 
-    // Packed double move or arithmetic instruction. Register 0 is also the
-    // left operand for non-destructive VEX and EVEX encodings.
-    void prefix(Byte opcode) {
+    // VEX.vvvv and EVEX.vvvv encode the complemented first source. The
+    // reserved field on moves and square roots must remain all ones.
+    void prefix(Byte opcode, Byte left = 0) {
+        const auto source = static_cast<Byte>(0xfd ^ (left << 3));
         if (lanes_ == 2) { emit(0x66); emit(0x0f); }
-        else if (lanes_ == 4) { emit(0xc5); emit(0xfd); }
+        else if (lanes_ == 4) { emit(0xc5); emit(source); }
         else {
             // VPXORD supplies sign-bit XOR with AVX-512F alone.
-            emit(0x62); emit(0xf1); emit(opcode == bitXor ? 0x7d : 0xfd); emit(0x48);
+            emit(0x62); emit(0xf1);
+            emit(opcode == bitXor ? static_cast<Byte>(source & 0x7f) : source);
+            emit(0x48);
             if (opcode == bitXor) opcode = 0xef;
         }
         emit(opcode);
     }
 
-    void memory(Byte opcode, Byte reg, Byte base, Index slot) {
+    void memory(Byte opcode, Byte reg, Byte base, Index slot, Byte left = 0) {
         // Neither ABI uses a base that needs a SIB byte or mandatory
         // displacement. All EVEX memory operations here use a full vector
         // tuple, so their signed disp8 counts 64-byte slots instead of bytes.
-        prefix(opcode);
+        prefix(opcode, left);
         const auto address = static_cast<Byte>((reg << 3) | base);
         const auto bytes = static_cast<std::uint32_t>(slot * lanes_ * sizeof(double));
         const Index shortDisp = lanes_ == 8 ? slot : bytes;
@@ -65,23 +69,70 @@ class Encoder {
         }
     }
 
-    void load(Byte reg, Byte base, Index slot) { memory(0x10, reg, base, slot); }
-    void store(Byte base, Index slot) { memory(0x11, 0, base, slot); }
+    // At compile time, remember which workspace slots are still in
+    // registers. A zero base marks a free register or an unnamed temporary.
+    // Every result is stored immediately, so eviction never requires a spill.
+    struct Resident {
+        Index slot = 0;
+        Index age = 0;
+        Byte base = 0;
+    };
+    static constexpr Byte count = 6;
+    std::array<Resident, count> cache_{};
+    Index tick_ = 0;
 
-    void registers(Byte opcode, Byte rhs) {
-        prefix(opcode);
-        emit(static_cast<Byte>(0xc0 | rhs));
+    Byte find(Byte base, Index slot) {
+        for (Byte r = 0; r < count; ++r) {
+            if (cache_[r].base == base && cache_[r].slot == slot) {
+                cache_[r].age = ++tick_;
+                return r;
+            }
+        }
+        return count;
     }
 
-    void apply(Byte opcode, Byte base, Index slot) {
-        // Legacy SSE2 arithmetic requires aligned memory. Keep MOVUPD for
-        // arbitrary workspace addresses. VEX/EVEX can consume them directly.
-        if (lanes_ == 2) {
-            load(1, base, slot);
-            registers(opcode, 1);
-        } else {
-            memory(opcode, 0, base, slot);
+    Byte victim(Byte pinned = count) const {
+        Byte oldest = pinned == 0 ? 1 : 0;
+        for (Byte r = 0; r < count; ++r)
+            if (r != pinned && cache_[r].age < cache_[oldest].age) oldest = r;
+        return oldest;
+    }
+
+    Byte read(Byte base, Index slot, Byte pinned = count) {
+        auto r = find(base, slot);
+        if (r == count) {
+            r = victim(pinned);
+            memory(0x10, r, base, slot);
+            cache_[r] = {slot, ++tick_, base};
         }
+        return r;
+    }
+
+    void store(Byte reg, Byte base, Index slot) {
+        // An adjoint can be updated repeatedly. The old copy is now stale.
+        if (base == adjoints) {
+            const auto prior = find(base, slot);
+            if (prior != count) cache_[prior] = {};
+        }
+        memory(0x11, reg, base, slot);
+        cache_[reg] = {slot, ++tick_, base};
+    }
+
+    void registers(Byte opcode, Byte dest, Byte rhs, Byte left = 0) {
+        prefix(opcode, left);
+        emit(static_cast<Byte>(0xc0 | (dest << 3) | rhs));
+    }
+
+    Byte apply(Byte opcode, Byte left, Byte base, Index slot) {
+        // Legacy SSE2 arithmetic requires aligned memory and overwrites
+        // the left input. Load a missing right input with MOVUPD and never
+        // evict the left register while doing so. AVX can use memory directly.
+        const auto right = lanes_ == 2 ? read(base, slot, left) : find(base, slot);
+        const auto dest = lanes_ == 2 || !cache_[left].base ? left : victim();
+        if (right == count) memory(opcode, dest, base, slot, left);
+        else registers(opcode, dest, right, left);
+        cache_[dest] = {};
+        return dest;
     }
 
     void prologue() {
@@ -113,66 +164,56 @@ class Encoder {
         }
     }
 
-    void forward(Index i, Index& cached) {
+    void forward(Index i) {
         const auto& n = p_.nodes[i];
         if (n.op == Op::constant) return;
-        const bool sqrtNode = n.op == Op::unary && n.unary == Unary::sqrt;
-        if (sqrtNode && lanes_ != 2 && cached != n.a) {
-            memory(root, 0, values, n.a);
-        } else {
-            if (cached != n.a) load(0, values, n.a);
-            auto arithmetic = [&](Byte opcode) {
-                if (n.a == n.b) registers(opcode, 0);
-                else apply(opcode, values, n.b);
-            };
-            switch (n.op) {
-            case Op::unary:
-                if (sqrtNode) registers(root, 0);
-                else apply(bitXor, values, p_.nodes.size()); // extra slot holds -0.0
-                break;
-            case Op::add: arithmetic(plus); break;
-            case Op::sub: arithmetic(minus); break;
-            case Op::mul: arithmetic(times); break;
-            case Op::div: arithmetic(divide); break;
-            default: throw std::logic_error("Invalid native operation");
-            }
+        if (n.op == Op::unary && n.unary == Unary::sqrt) {
+            const auto src = lanes_ == 2 ? read(values, n.a) : find(values, n.a);
+            const auto dest = victim();
+            if (src == count) memory(root, dest, values, n.a);
+            else registers(root, dest, src);
+            store(dest, values, i);
+            return;
         }
-        store(values, i);
-        cached = i;
+        const auto left = read(values, n.a);
+        Byte result;
+        switch (n.op) {
+        case Op::unary: result = apply(bitXor, left, values, p_.nodes.size()); break;
+        case Op::add: result = apply(plus, left, values, n.b); break;
+        case Op::sub: result = apply(minus, left, values, n.b); break;
+        case Op::mul: result = apply(times, left, values, n.b); break;
+        case Op::div: result = apply(divide, left, values, n.b); break;
+        default: throw std::logic_error("Invalid native operation");
+        }
+        store(result, values, i);
     }
 
     void reverse(Index i) {
         const auto& n = p_.nodes[i];
         if (!n.active || ((n.op == Op::sub || n.op == Op::div) && n.a == n.b)) return;
+        auto scaled = [&](Index dest, Byte opcode, Index factor) {
+            const auto term = apply(opcode, read(adjoints, i), values, factor);
+            store(apply(plus, term, adjoints, dest), adjoints, dest);
+        };
         if (n.op == Op::unary && n.unary == Unary::exp) {
             // The forward sweep guards the normal-range shortcut for this
             // block. Reuse its exponential value for the pullback.
-            load(0, adjoints, i);
-            apply(times, values, i);
-            apply(plus, adjoints, n.a);
-            store(adjoints, n.a);
+            scaled(n.a, times, i);
             return;
         }
         if (n.op == Op::div || (n.op == Op::unary && n.unary == Unary::log)) {
             // Division by a passive operand and log both need just one
             // update. The checked forward sweep already validated the divisor.
-            load(0, adjoints, i);
-            apply(divide, values, n.op == Op::div ? n.b : n.a);
-            apply(plus, adjoints, n.a);
-            store(adjoints, n.a);
+            scaled(n.a, divide, n.op == Op::div ? n.b : n.a);
             return;
         }
         auto update = [&](Index dest, Index factor, bool subtract) {
             if (!p_.nodes[dest].active) return;
-            if (n.op == Op::mul) {
-                load(0, adjoints, i);
-                apply(times, values, factor);
-                apply(plus, adjoints, dest);
-            } else {
-                load(0, adjoints, dest);
-                apply(subtract ? minus : plus, adjoints, i);
+            if (n.op == Op::mul) scaled(dest, times, factor);
+            else {
+                const auto old = read(adjoints, dest);
+                store(apply(subtract ? minus : plus, old, adjoints, i), adjoints, dest);
             }
-            store(adjoints, dest);
         };
         update(n.a, n.b, n.op == Op::unary);
         if (n.op != Op::unary) update(n.b, n.a, n.op == Op::sub);
@@ -187,11 +228,14 @@ class Encoder {
             prologue();
             const Index offset = (start + 15u) & ~Index{15};
             const Index body = code_.size();
+            // Each region is called independently, with no live registers
+            // promised by either calling convention.
+            cache_ = {};
+            tick_ = 0;
             if (backwards) {
                 for (Index k = i; k-- > first;) reverse(k);
             } else {
-                Index cache = p_.nodes.size();
-                for (Index k = first; k < i; ++k) forward(k, cache);
+                for (Index k = first; k < i; ++k) forward(k);
             }
             if (body == code_.size()) {
                 code_.resize(start);
