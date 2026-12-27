@@ -5,6 +5,7 @@
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <cstdint>
 #include <vector>
 
 namespace af = adjointforge;
@@ -115,7 +116,7 @@ int main() {
     auto x = r.input(), y = r.input();
     const auto f = r.finalize({x * y, sqrt(x) + y});
     auto w = f.createWorkspace();
-#if defined(_MSC_VER) && defined(_M_IX86)
+#if defined(_MSC_VER) && defined(_M_IX86) && !defined(__clang__)
     // Exercise genuine Win32 double subobjects with only four-byte
     // alignment, even when the compiler happens to align the stack to 8.
 #pragma pack(push, 4)

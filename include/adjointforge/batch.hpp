@@ -47,7 +47,7 @@ struct BufferRange {
 inline BufferRange bufferRange(const double* data, Index size) {
     if (!size) return {};
     const auto first = reinterpret_cast<std::uintptr_t>(data);
-#if defined(_MSC_VER) && defined(_M_IX86)
+#if defined(_MSC_VER) && defined(_M_IX86) && !defined(__clang__)
     // 32-bit MSVC can place genuine double arrays on a 4-byte aligned
     // stack despite alignof(double) being 8. Caller arrays use scalar loads
     // and stores. SIMD instructions only touch our packed workspace.

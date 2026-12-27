@@ -1,4 +1,5 @@
 #include <adjointforge/parallel.hpp>
+#include <cstdint>
 #include <vector>
 #include <iostream>
 #include <exception>
