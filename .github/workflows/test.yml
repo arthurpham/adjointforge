@@ -24,15 +24,17 @@ jobs:
       - run: cmake -S . -B build ${{ matrix.platform }} -DADJOINTFORGE_BUILD_EXAMPLES=ON -DADJOINTFORGE_BUILD_BENCHMARKS=ON -DEXPECTED_BITS=${{ matrix.bits }} -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build --config Release
       - run: ctest --test-dir build -C Release --output-on-failure --no-tests=error
-      - name: Install and relocate the package
-        run: |
-          cmake --install build --config Release --prefix "${{ github.workspace }}/stage"
-          cmake -E rename stage installed
+      - name: Create the header package
+        working-directory: build
+        run: cpack -C Release -G ZIP
+      - name: Extract and relocate the package
+        working-directory: build
+        run: cmake -P ../tests/check_package.cmake
       - name: Configure an independent consumer
         run: >-
           cmake -S tests/consumer -B consumer-build ${{ matrix.platform }}
           -DCMAKE_BUILD_TYPE=Release -DEXPECTED_BITS=${{ matrix.bits }}
-          "-DCMAKE_PREFIX_PATH=${{ github.workspace }}/installed"
+          "-DCMAKE_PREFIX_PATH=${{ github.workspace }}/build/installed"
       - run: cmake --build consumer-build --config Release
       - run: ctest --test-dir consumer-build -C Release --output-on-failure --no-tests=error
 

@@ -1,0 +1,79 @@
+# Pilot AdjointForge in a C++ library
+
+Start with a fixed set of payments or one vanilla option. Keep the existing
+calculation available so you can compare results on the same market snapshot
+and turn off the integration without changing callers.
+
+## Keep the pricing boundary small
+
+1. Link [the package](installation.md) privately. Keep the public inputs and
+   results in existing host types. Avoid passing recorder handles, workspaces
+   or STL containers across a DLL boundary between different C++ runtimes.
+2. Template only the numerical part of the model. Use `T{}` for a zero
+   accumulator and unqualified math calls with `using std::exp;`. Keep dates,
+   calendars, indices, ownership and data loading outside the recording.
+3. Identify which parameters should change without recording again. Declare
+   them with separate `input()` calls in a fixed order. Prefer named fields or
+   an enum to positional indices in application code. A recorded double
+   literal stays fixed for the lifetime of the function.
+4. Save the finalized function alongside its input mapping. Share it read-only
+   across requests. Cache by model version, schedule, dimensions and all
+   embedded constants. Rebuild when any of these change. Avoid caching graphs
+   by trade ID alone.
+5. Allocate a workspace once per worker. Give nested calls a different
+   workspace. A copied function accepts the original workspace. A re-recorded
+   or optimized function needs its own. Use `f.accepts(w)` for a compatibility
+   check when changing cached models.
+6. Apply business-domain checks on each scenario before evaluation. For
+   example, the [option model](../examples/option_model.hpp) requires strictly
+   positive expiry and volatility. Convert errors to the host's normal
+   error-reporting mechanism and discard invalid results.
+
+The [standalone consumer](../tests/consumer) demonstrates a private pricing
+library and a separate application. Its two-year maturity is a fixed constant.
+Treat maturity as an input if it changes from one scenario to the next.
+
+## Choose a derivative operation
+
+After setting inputs and calling `f.forward(w)`, use the cheapest operation
+that returns the required quantities.
+
+| Requested result | Operation |
+| --- | --- |
+| Prices alone | Read `w.value(i)` |
+| One output against every input | `f.reverse(w, i)` |
+| Sensitivities of a weighted portfolio | `f.reverse(w, weights)` |
+| Effect of one input shock on every output | [`f.jvp(w, direction, result)`](jvp.md) |
+| Full matrix for calibration | [`f.jacobian(w, matrix)`](jacobian.md) |
+| Many scenarios with one gradient per row | [`evaluateBatch`](batch.md) handles forward internally |
+
+Derivatives follow the units of the recorded inputs. If annual rates are
+decimals, multiply a rate derivative by 0.0001 for the linear impact of
+one basis point. Compare this estimate with full repricing before using it
+for larger shocks.
+
+## Acceptance checks for the host
+
+- Run both implementations on representative and stressed inputs, including
+  negative rates, close-to-expiry trades and scenarios near payoff boundaries.
+  Set separate absolute and relative tolerances for values and each risk unit.
+- Compare smooth derivatives with closed-form references and centered bumps
+  at several step sizes. Keep random numbers fixed between valuations in a
+  Monte Carlo model. A pathwise derivative alone can miss boundary effects
+  for discontinuous payoffs. Review [branch conventions](selection.md) before
+  relying on sensitivities at a kink.
+- Exercise the actual production compiler flags, thread pool, cache eviction,
+  invalid inputs and fallback path. Keep IEEE floating-point checks enabled.
+  Verify that large graphs fit the smallest deployment's address space.
+- Measure cold recording, warm valuation, gradients, peak process memory and
+  tail latency separately on the deployment hardware. Compare with the
+  existing implementation. The [included benchmark](../benchmarks/README.md)
+  is a starting point for measurement.
+- Run in parallel with the established implementation on a sample of requests.
+  Investigate differences before switching downstream consumers. Retain the
+  ability to revert to the old calculation.
+
+The current engine is a first-order scalar interpreter. It cannot trace an
+arbitrary compiled pricing function or differentiate a call into an opaque
+external solver. Rework the numerical path that needs differentiation or
+keep a separately validated derivative for that boundary.
