@@ -68,6 +68,11 @@ int main() try {
     if (cache.stats().hits != 1 || directional.compiledJvp() != a.compiled()) return 13;
     directional.evaluate(dw, inputs, inputs, inputs.size(), values, products);
     if (values.front() != 16 || products.back() != 32) return 14;
+    const auto opt = adjointforge::MathMode::vectorExp;
+    const auto packed = cache.get(f, adjointforge::Backend::automatic,
+                                   adjointforge::Compilation::jit, opt);
+    if (packed.mathMode() != opt || directional.mathMode() != adjointforge::MathMode::standard)
+        return 15;
     return 0;
 } catch (const std::exception& e) {
     std::cerr << "Installed acceleration consumer failed with " << e.what() << '\n';

@@ -49,8 +49,14 @@ const char* backendName(Backend target) noexcept {
     return "unknown";
 }
 
-Accelerator::Accelerator(const Function& f, Backend requested, Compilation mode)
-    : plan_(std::make_shared<const detail::Execution>(f, *f.program_, requested, mode)) {}
+Accelerator::Accelerator(const Function& f, Backend backend, Compilation mode)
+    : Accelerator(f, backend, mode, MathMode::standard) {}
+
+Accelerator::Accelerator(const Function& f, Backend backend, Compilation mode, MathMode math)
+    : plan_(std::make_shared<const detail::Execution>(f, *f.program_, backend, mode,
+                                                     detail::Sweeps::firstOrder, math)) {}
+
+MathMode Accelerator::mathMode() const noexcept { return plan_->math; }
 
 bool Accelerator::compiled() const noexcept { return plan_->native != nullptr; }
 std::size_t Accelerator::codeBytes() const noexcept { return compiled() ? plan_->native->bytes : 0; }
@@ -123,7 +129,8 @@ void Accelerator::evaluateRange(BatchWorkspace& w, const detail::BatchRequest& j
     const auto m = f.outputCount();
     if (plan_->target.kernel) {
         detail::Block block{p, w.values_.data(), job.gradients ? w.adjoints_.data() : nullptr,
-                            job.output, plan_->native.get(), nullptr, nullptr, nullptr, nullptr};
+                            job.output, plan_->native.get(), nullptr, nullptr, nullptr, nullptr,
+                            nullptr, plan_->math == MathMode::vectorExp};
         // Publish only complete, successful blocks. If any lane failed,
         // replay the current block in row order for the precise exception
         // and the same valid prefix / NaN suffix as evaluateBatch.

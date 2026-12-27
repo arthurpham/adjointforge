@@ -35,12 +35,15 @@ struct Execution {
     Function function;
     const Program& program;
     Target target;
+    MathMode math;
 
     std::shared_ptr<const NativePlan> native;
 
     Execution(const Function& f, const Program& p, Backend request, Compilation mode,
-              Sweeps sweeps = Sweeps::firstOrder)
-        : function(f), program(p), target(resolve(request)) {
+              Sweeps sweeps, MathMode mathMode)
+        : function(f), program(p), target(resolve(request)), math(mathMode) {
+        if (math != MathMode::standard && math != MathMode::vectorExp)
+            throw std::invalid_argument("Invalid math mode");
 #ifdef AF_ENABLE_JIT
         if (mode == Compilation::jit && target.kernel) native = compileNative(p, target.width, sweeps);
 #else

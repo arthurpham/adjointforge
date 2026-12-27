@@ -30,10 +30,12 @@ class HvpAccelerator {
 public:
     explicit HvpAccelerator(const Function& function, Backend requested = Backend::automatic,
                             Compilation mode = Compilation::interpret);
+    HvpAccelerator(const Function& function, Backend requested, Compilation mode, MathMode math);
     HvpAccelerator(const HvpAccelerator&) = default;
     HvpAccelerator& operator=(const HvpAccelerator&) = default;
 
     Backend backend() const noexcept;
+    MathMode mathMode() const noexcept;
     std::size_t width() const noexcept;
     bool compiled() const noexcept;
     // At least one native region in the tangent or differentiated reverse sweep.

@@ -99,6 +99,47 @@ vectorizes min/max, logarithms, tangent and common cases of `exp` and division.
 Transcendentals and range-sensitive derivatives can use scalar math in
 each lane. Incomplete vectors use scalar replay.
 
+### Optional SIMD exponential
+
+For discounting or other smooth models, pass the fourth constructor argument
+to `Accelerator`, `JvpAccelerator` or `HvpAccelerator`. The same setting works
+with or without JIT.
+
+```cpp
+#include <adjointforge/acceleration.hpp>
+
+int main() {
+    namespace af = adjointforge;
+    af::Recorder r;
+    const auto rate = r.input();
+    const auto f = r.finalize(100.0 * exp(-2.0 * rate));
+    const af::Accelerator bond(f, af::Backend::automatic, af::Compilation::jit,
+                               af::MathMode::vectorExp);
+    auto w = bond.createWorkspace();
+    std::vector<double> rates(257, 0.03), prices(257), risk(257);
+    bond.evaluate(w, rates, rates.size(), prices, &risk);
+    return prices.back() > 0.0 && risk.back() < 0.0 ? 0 : 1;
+}
+```
+
+`MathMode::standard` remains the default. `mathMode()` reports the
+requested policy. In `vectorExp` mode, a packed `exp` uses binary range
+reduction, a degree-13 polynomial on the reduced interval and exact
+power-of-two scaling. The whole vector uses the standard library if any
+argument lies outside [−700, 700]. Scalar backends, partial scenario blocks
+and scalar error recovery also use standard math. The change only applies
+to recorded `exp` nodes. Derivatives reuse the resulting values with the
+usual guard for scaled exponentials.
+
+The approximation can change low bits. The regression test allows up to
+three units in the last place against `std::exp` on its test inputs. This
+test covers a sample of representable inputs. Small changes can affect branch
+decisions and can be amplified by cancellation, division or singular
+derivatives. Keep standard mode for sensitive comparisons or reproducible
+scalar results. Use the default round-to-nearest environment and check both
+values and derivatives on your own scenarios. The [bond benchmark](../benchmarks/vector_exp.md)
+reports errors alongside timings for the same backend.
+
 ### Fused multiply-add
 
 Record `adjointforge::fma(a, b, c)` to compute the product plus the addend
@@ -143,7 +184,7 @@ code. This includes a model consisting of a single `log` operation.
 
 For a zero square root, a block uses the interpreted reverse sweep. This
 preserves the zero derivative of an unused branch and raises a domain
-error for a nonzero seed at the singularity. For `exp`, the forward pass calls the math library. The reverse pass reuses
+error for a nonzero seed at the singularity. For `exp`, the default forward pass calls the math library. The reverse pass reuses
 the result. If any active exponent in the block is at or below -700, the
 reverse sweep for that block runs in the SIMD interpreter, where a scaled
 formula can recover a derivative even if the exponential underflowed to zero.

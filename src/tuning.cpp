@@ -75,7 +75,7 @@ double measure(Call call, Index& repetitions, Results& results, const Results& r
 
 template<class Plan, class Run>
 TuningResult<Plan> tune(const Function& f, Dimensions dimensions, Index rows, WorkspaceMode mode,
-                        TuningOptions options, Run run) {
+                        TuningOptions options, MathMode math, Run run) {
     if (options.compilation != Compilation::interpret && options.compilation != Compilation::jit)
         throw std::invalid_argument("Invalid tuning compilation mode");
     const auto bytes = [=](const Plan& p) {
@@ -88,7 +88,7 @@ TuningResult<Plan> tune(const Function& f, Dimensions dimensions, Index rows, Wo
     };
     const auto limit = (std::min)(options.maxWorkspaceBytes,
         static_cast<std::uint64_t>((std::numeric_limits<Index>::max)()));
-    TuningResult<Plan> result{Plan(f, Backend::scalar), {}};
+    TuningResult<Plan> result{Plan(f, Backend::scalar, Compilation::interpret, math), {}};
     if (bytes(result.plan) > limit)
         throw std::length_error("Scalar workspace exceeds tuning budget");
     Results reference(dimensions), actual(dimensions);
@@ -118,13 +118,13 @@ TuningResult<Plan> tune(const Function& f, Dimensions dimensions, Index rows, Wo
     compare(result.plan);
     for (const auto backend : {Backend::sse2, Backend::avx2, Backend::avx512}) {
         if (!isAvailable(backend)) continue;
-        const Plan interpreted(f, backend);
+        const Plan interpreted(f, backend, Compilation::interpret, math);
         // Dense Hessians can use a partial SIMD group. Ordinary batches
         // smaller than a vector would spend the whole call in scalar replay.
         if (interpreted.width() > rows || bytes(interpreted) > limit) continue;
         compare(interpreted);
         if (options.compilation == Compilation::jit) {
-            const Plan native(f, backend, Compilation::jit);
+            const Plan native(f, backend, Compilation::jit, math);
             if (native.compiled() && bytes(native) <= limit) compare(native);
         }
     }
@@ -134,40 +134,60 @@ TuningResult<Plan> tune(const Function& f, Dimensions dimensions, Index rows, Wo
 
 TuningResult<Accelerator> tuneValues(const Function& f, const Vector& inputs, Index rows,
                                      TuningOptions options) {
+    return tuneValues(f, inputs, rows, options, MathMode::standard);
+}
+
+TuningResult<Accelerator> tuneValues(const Function& f, const Vector& inputs, Index rows,
+                                     TuningOptions options, MathMode math) {
     validate(f, inputs, rows, 0);
     return tune<Accelerator>(f, {elements(rows, f.outputCount()), 0, 0}, rows,
-        WorkspaceMode::valuesOnly, options, [&](const auto& plan, auto& scratch, Results& out) {
+        WorkspaceMode::valuesOnly, options, math, [&](const auto& plan, auto& scratch, Results& out) {
             plan.evaluate(scratch, inputs, rows, out.values);
         });
 }
 
 TuningResult<Accelerator> tuneGradient(const Function& f, const Vector& inputs, Index rows,
                                        Index output, TuningOptions options) {
+    return tuneGradient(f, inputs, rows, output, options, MathMode::standard);
+}
+
+TuningResult<Accelerator> tuneGradient(const Function& f, const Vector& inputs, Index rows,
+                                       Index output, TuningOptions options, MathMode math) {
     validate(f, inputs, rows, output);
     return tune<Accelerator>(f, {elements(rows, f.outputCount()), inputs.size(), 0}, rows,
-        WorkspaceMode::valuesAndGradients, options, [&](const auto& plan, auto& scratch, Results& out) {
+        WorkspaceMode::valuesAndGradients, options, math, [&](const auto& plan, auto& scratch, Results& out) {
             plan.evaluate(scratch, inputs, rows, out.values, &out.gradients, output);
         });
 }
 
 TuningResult<Accelerator> tuneVjp(const Function& f, const Vector& inputs, Index rows,
                                  const Vector& seeds, TuningOptions options) {
+    return tuneVjp(f, inputs, rows, seeds, options, MathMode::standard);
+}
+
+TuningResult<Accelerator> tuneVjp(const Function& f, const Vector& inputs, Index rows,
+                                 const Vector& seeds, TuningOptions options, MathMode math) {
     validate(f, inputs, rows, 0);
     if (seeds.size() != elements(rows, f.outputCount()))
         throw std::invalid_argument("Wrong tuning seed size");
     return tune<Accelerator>(f, {seeds.size(), inputs.size(), 0}, rows,
-        WorkspaceMode::valuesAndGradients, options, [&](const auto& plan, auto& scratch, Results& out) {
+        WorkspaceMode::valuesAndGradients, options, math, [&](const auto& plan, auto& scratch, Results& out) {
             plan.evaluateVjp(scratch, inputs, rows, out.values, seeds, out.gradients);
         });
 }
 
 TuningResult<JvpAccelerator> tuneJvp(const Function& f, const Vector& inputs,
                                     const Vector& directions, Index rows, TuningOptions options) {
+    return tuneJvp(f, inputs, directions, rows, options, MathMode::standard);
+}
+
+TuningResult<JvpAccelerator> tuneJvp(const Function& f, const Vector& inputs,
+                                    const Vector& directions, Index rows, TuningOptions options, MathMode math) {
     validate(f, inputs, rows, 0);
     if (directions.size() != inputs.size()) throw std::invalid_argument("Wrong tuning direction size");
     const auto count = elements(rows, f.outputCount());
     return tune<JvpAccelerator>(f, {count, 0, count}, rows, WorkspaceMode::valuesAndGradients,
-        options, [&](const auto& plan, auto& scratch, Results& out) {
+        options, math, [&](const auto& plan, auto& scratch, Results& out) {
             plan.evaluate(scratch, inputs, directions, rows, out.values, out.products);
         });
 }
@@ -175,20 +195,31 @@ TuningResult<JvpAccelerator> tuneJvp(const Function& f, const Vector& inputs,
 TuningResult<HvpAccelerator> tuneHvp(const Function& f, const Vector& inputs,
                                     const Vector& directions, Index rows,
                                     Index output, TuningOptions options) {
+    return tuneHvp(f, inputs, directions, rows, output, options, MathMode::standard);
+}
+
+TuningResult<HvpAccelerator> tuneHvp(const Function& f, const Vector& inputs,
+                                    const Vector& directions, Index rows,
+                                    Index output, TuningOptions options, MathMode math) {
     validate(f, inputs, rows, output);
     if (directions.size() != inputs.size()) throw std::invalid_argument("Wrong tuning direction size");
     return tune<HvpAccelerator>(f, {elements(rows, 1), inputs.size(), inputs.size()}, rows,
-        WorkspaceMode::valuesAndGradients, options, [&](const auto& plan, auto& scratch, Results& out) {
+        WorkspaceMode::valuesAndGradients, options, math, [&](const auto& plan, auto& scratch, Results& out) {
             plan.evaluate(scratch, inputs, directions, rows, out.values, out.gradients, out.products, output);
         });
 }
 
 TuningResult<HvpAccelerator> tuneHessian(const Function& f, const Vector& point,
                                         Index output, TuningOptions options) {
+    return tuneHessian(f, point, output, options, MathMode::standard);
+}
+
+TuningResult<HvpAccelerator> tuneHessian(const Function& f, const Vector& point,
+                                        Index output, TuningOptions options, MathMode math) {
     validate(f, point, 1, output);
     const auto available = point.empty() ? Index{0} : (std::numeric_limits<Index>::max)();
     return tune<HvpAccelerator>(f, {elements(point.size(), point.size()), 0, 0}, available,
-        WorkspaceMode::valuesAndGradients, options, [&](const auto& plan, auto& scratch, Results& out) {
+        WorkspaceMode::valuesAndGradients, options, math, [&](const auto& plan, auto& scratch, Results& out) {
             plan.hessian(scratch, point, out.values, output);
         });
 }

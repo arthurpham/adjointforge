@@ -31,7 +31,9 @@ int main() {
 ```
 
 The key includes the recorded program's identity, the plan type, the
-requested backend and the compilation mode. Copies of the same `Function` hit.
+requested backend, compilation mode and [math mode](acceleration.md#optional-simd-exponential).
+Each lookup accepts an optional fourth argument such as `af::MathMode::vectorExp`.
+Copies of the same `Function` hit with the same settings.
 Independently recorded or optimized functions get separate entries even
 when the arithmetic is identical. An automatic request and a pinned backend
 also get separate entries. The cache keeps each resident program alive. Fallback to the

@@ -2,6 +2,7 @@
 
 #include "dispatch.hpp"
 #include "hvp_kernel.hpp"
+#include "vector_exp.hpp"
 
 namespace adjointforge::detail {
 
@@ -153,6 +154,13 @@ inline bool runPacked(const Block& block) {
             if (nativeReverse && n.unary == Unary::exp && n.active &&
                 Ops::anyZero(Ops::compare(Comparison::gt, read(a), Ops::splat(expScaleThreshold))))
                 nativeReverse = false;
+            if (n.unary == Unary::exp && block.vectorExp) {
+                const Vec x = read(a);
+                if (Ops::allZero(Ops::compare(Comparison::gt, Ops::magnitude(x), Ops::splat(700.0)))) {
+                    store(dest, vectorExp<Ops>(x));
+                    continue;
+                }
+            }
             if (n.unary == Unary::neg) { Ops::store(dest, Ops::neg(read(a))); continue; }
             if (n.unary == Unary::abs) { Ops::store(dest, Ops::magnitude(read(a))); continue; }
             if (n.unary == Unary::sqrt) { store(dest, Ops::root(read(a))); continue; }
