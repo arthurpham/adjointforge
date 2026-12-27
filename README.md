@@ -1,6 +1,6 @@
 # AdjointForge
 
-A header-only C++17 library for reverse-mode automatic differentiation.
+A header-only C++17 library for forward- and reverse-mode automatic differentiation.
 Record a numerical model once, then evaluate its values and first derivatives
 at new inputs. The interpreter uses double precision and the C++ standard library.
 
@@ -82,6 +82,7 @@ f.reverse(workspace, 1);          // gradient of the second output
 f.reverse(workspace, {2.0, 1.0}); // gradient of 2 * pv + (cash - pv)
 ```
 
+For a single input shock across all outputs, use a [directional derivative](docs/jvp.md).
 Use a [dense Jacobian](docs/jacobian.md) when every output derivative is needed.
 A weighted reverse sweep is cheaper for the sensitivity of a single portfolio total.
 

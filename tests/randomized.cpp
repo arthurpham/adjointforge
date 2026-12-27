@@ -78,10 +78,17 @@ void run(unsigned seed, int& scenario) {
         const std::array<double, 3> weights{draw(), draw(), draw()};
         w.setInputs(input.data(), input.size());
         f.forward(w);
+        const std::vector<double> direction{0.25, -0.5, 1.5};
+        std::vector<double> changes(f.outputCount());
+        f.jvp(w, direction, changes);
         f.reverse(w, weights.data(), weights.size());
         optimized.setInputs(input.data(), input.size());
         fast.forward(optimized);
         fast.reverse(optimized, weights.data(), weights.size());
+        const auto predicted = graph(seed, Dual(input[0], direction[0]),
+                                     Dual(input[1], direction[1]), Dual(input[2], direction[2]));
+        for (std::size_t j = 0; j < weights.size(); ++j)
+            check(changes[j], predicted[j].d, "directional derivative", j);
         for (std::size_t i = 0; i < input.size(); ++i) {
             const auto result = graph(seed, Dual(input[0], i == 0), Dual(input[1], i == 1),
                                       Dual(input[2], i == 2));

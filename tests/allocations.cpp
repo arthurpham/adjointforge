@@ -60,11 +60,15 @@ int main() {
     const std::vector<double> inputs{1, 2, 3, 4};
     std::vector<double> values(4), gradients(4);
     std::vector<double> matrix(4);
+    const std::vector<double> direction{2.0, -1.0};
+    std::vector<double> derivative(2);
     const auto before = allocations;
     for (int i = 1; i <= 1000; ++i) {
         w.setInputs({double(i), 3.0});
         f.forward(w);
         if (w.value() != i * 3.0) return 1;
+        f.jvp(w, direction, derivative);
+        if (derivative[0] != 6 - i || derivative[1] != 1) return 1;
         f.jacobian(w, matrix);
         if (matrix[0] != 3 || matrix[1] != i || matrix[2] != 1 || matrix[3] != 1) return 1;
         f.reverse(w);
