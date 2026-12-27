@@ -9,6 +9,7 @@ namespace adjointforge::detail {
 struct HvpRows {
     const double* directions;
     double* products;
+    bool dense = false; // Lanes represent basis columns at a single point.
 };
 
 struct Block {

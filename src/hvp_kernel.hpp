@@ -5,13 +5,21 @@
 namespace adjointforge::detail {
 
 template<class Ops>
-inline void packedTangents(const Block& block, double* d) {
+inline void packedTangents(const Block& block, double* d, Index column) {
     using Vec = typename Ops::Vec;
     constexpr Index width = Ops::width;
     const auto& p = block.program;
-    readRows<Ops>(block.hvp->directions, p.inputs, [&](Index k, Vec x) {
-        Ops::store(d + k * width, x);
-    });
+    if (block.hvp->dense) {
+        // Form a group of identity columns directly in tangent storage.
+        // Lanes beyond the matrix edge receive zero directions.
+        for (Index i = 0; i < p.inputs; ++i) Ops::store(d + i * width, Ops::splat(0.0));
+        for (Index j = 0; j < width && j < p.inputs - column; ++j)
+            d[(column + j) * width + j] = 1.0;
+    } else {
+        readRows<Ops>(block.hvp->directions, p.inputs, [&](Index k, Vec x) {
+            Ops::store(d + k * width, x);
+        });
+    }
     const auto v = [&](Index slot) { return Ops::load(block.values + slot * width); };
     const auto t = [&](Index slot) { return Ops::load(d + slot * width); };
     const Vec zero = Ops::splat(0.0);

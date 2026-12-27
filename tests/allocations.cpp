@@ -113,6 +113,8 @@ int main() {
     adjointforge::evaluateBatch(f, w, inputs, 2, values, &gradients);
     if (values[2] != 12 || gradients[0] != 2 || gradients[3] != 3) return 1;
 #ifdef AF_TEST_ACCELERATION
+    hvp.hessian(hwork, point, matrix);
+    if (matrix[0] != 0 || matrix[1] != 1 || matrix[2] != 1 || matrix[3] != 0) return 1;
     hvp.evaluate(hwork, scenarios, scenarios, 17, selected, deltas, products);
     if (selected[0] != 9 || products[0] != 3 || products[33] != 3) return 1;
     accelerated.evaluate(scratch, scenarios, 17, prices, &deltas);

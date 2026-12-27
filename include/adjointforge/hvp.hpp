@@ -37,6 +37,10 @@ public:
     std::uint64_t workspaceBytes() const noexcept;
     HvpWorkspace createWorkspace() const;
 
+    // A dense row-major matrix at one point. SIMD lanes span columns.
+    void hessian(HvpWorkspace& w, const std::vector<double>& inputs,
+                 std::vector<double>& matrix, std::size_t output = 0) const;
+
     void evaluate(HvpWorkspace& w, BatchView batch, ConstBufferView directions,
                   BufferView gradients, BufferView products, std::size_t output = 0) const;
     void evaluate(HvpWorkspace& w, const std::vector<double>& inputs,

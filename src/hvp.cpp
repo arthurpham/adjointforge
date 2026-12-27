@@ -80,6 +80,31 @@ std::uint64_t HvpAccelerator::workspaceBytes() const noexcept {
 }
 HvpWorkspace HvpAccelerator::createWorkspace() const { return HvpWorkspace(plan_); }
 
+void HvpAccelerator::hessian(HvpWorkspace& w, const std::vector<double>& inputs,
+                             std::vector<double>& matrix, std::size_t output) const {
+    if (w.plan_ != plan_) throw std::invalid_argument("Incompatible HVP workspace");
+    const SecondOrder scalar(plan_->function);
+    if (!plan_->target.kernel || inputs.empty())
+        return scalar.hessian(w.scalar_, inputs, matrix, output);
+    scalar.checkHessian(w.scalar_, inputs, matrix, output);
+    const detail::HvpRows dense{nullptr, matrix.data(), true};
+    const detail::Block block{plan_->program, w.values_.data(), w.adjoints_.data(),
+                              output, plan_->native.get(), inputs.data(), nullptr,
+                              nullptr, nullptr, &dense};
+    try {
+        plan_->target.kernel(block);
+        return;
+    } catch (const std::domain_error&) {
+        // The scalar path filters derivative paths for the selected output.
+    } catch (const std::overflow_error&) {
+        // A speculative derivative can overflow on an unselected path.
+    } catch (...) {
+        SecondOrder::invalidate(matrix);
+        throw;
+    }
+    scalar.hessian(w.scalar_, inputs, matrix, output);
+}
+
 void HvpAccelerator::evaluate(HvpWorkspace& w, const std::vector<double>& inputs,
                               const std::vector<double>& directions, std::size_t rows,
                               std::vector<double>& values, std::vector<double>& gradients,

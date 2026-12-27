@@ -86,3 +86,29 @@ reusable after failure.
 
 The [tracking variance and coupon bond benchmark](../benchmarks/hvp.md)
 checks every component against direct pricing and risk formulas.
+
+## Dense Hessian at a single point
+
+Call `hessian` on the same plan and workspace to compute every second
+partial of one output. Supply one input vector of length `n` and a distinct
+pre-sized destination of length `n * n`. Check the square against the
+vector's capacity before allocating it, especially on 32-bit hosts.
+For the two-input example above, the following call writes `{2, 1, 1, 0}`.
+
+```cpp
+std::vector<double> matrix(4);
+model.hessian(scratch, {3.0, 3.0}, matrix, 1);
+```
+
+The layout is row-major. Entry `i * n + j` is the derivative of gradient
+component `i` with respect to input `j`. The accelerator broadcasts the
+point, evaluates values and first-order adjoints once, then computes a
+group of columns in parallel. Each SIMD lane holds one basis direction.
+The last group writes only valid columns. No identity matrix or additional
+per-column workspace is needed. The scalar backend uses `SecondOrder`.
+
+A numerical failure retries the matrix with the scalar path. If that
+fails, all entries become quiet NaNs, including any columns completed
+before the failure. Preflight errors leave the matrix intact. The
+[basket benchmark](../benchmarks/dense.md) checks an entire 33-by-33
+matrix against independent formulas.

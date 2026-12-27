@@ -68,3 +68,8 @@ the cost of reading and writing caller buffers alongside the arithmetic.
 
 The [HVP benchmark](hvp.md) validates and times values, gradients and
 Hessian-vector products for tracking variance and a 12-year coupon bond.
+
+## Dense second derivatives
+
+The [basket option benchmark](dense.md) computes all 1,089 second spot
+derivatives and compares scalar, SIMD and native execution.
