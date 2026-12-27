@@ -1,4 +1,5 @@
 #include <adjointforge/hvp.hpp>
+#include <adjointforge/parallel.hpp>
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -91,7 +92,9 @@ void check(const Buffer& actual, const Buffer& expected, const std::string& labe
             throw std::runtime_error(label + " mismatch at element " + std::to_string(i));
 }
 
-void benchmark(bool bond, std::size_t rows, std::size_t samples) {
+void benchmark(bool bond, bool smoke) {
+    const std::size_t rows = smoke ? 67 : 2051;
+    const std::size_t samples = smoke ? 1 : 7;
     const auto f = bond ? couponBond() : trackingVariance();
     Scenarios s(rows);
     std::mt19937 engine(821);
@@ -108,8 +111,36 @@ void benchmark(bool bond, std::size_t rows, std::size_t samples) {
 
     std::cout << (bond ? "Coupon bond" : "Tracking variance") << ", rows " << rows
               << ", inputs " << n << ", nodes " << f.nodeCount() << ", samples " << samples
-              << "\nRunner                Lanes   Code bytes   Scratch bytes    ns/row   Checksum\n";
+              << "\nRunner                     Lanes  Workers   Code bytes   Scratch bytes    ns/row   Checksum\n";
     Buffer values(rows), gradient(rows * n), product(rows * n), times(samples);
+    auto measure = [&](const af::HvpAccelerator& a, const std::string& prefix,
+                       std::size_t workers, auto evaluate) {
+        const auto label = prefix + af::backendName(a.backend()) +
+            (a.compiledHvp() ? " HVP JIT" : a.compiled() ? " first JIT" : " interpreted");
+        double checksum = 0.0;
+        for (std::size_t i = 0; i <= samples; ++i) {
+            for (auto* buffer : {&values, &gradient, &product})
+                std::fill(buffer->begin(), buffer->end(), std::numeric_limits<double>::quiet_NaN());
+            const auto start = std::chrono::steady_clock::now();
+            evaluate();
+            const std::chrono::duration<double, std::nano> elapsed =
+                std::chrono::steady_clock::now() - start;
+            check(values, s.values, label + " value");
+            check(gradient, s.gradient, label + " gradient");
+            check(product, s.product, label + " HVP");
+            if (i == 0) continue; // Warm-up.
+            const auto k = i - 1;
+            times[k] = elapsed.count() / static_cast<double>(rows);
+            checksum += values[k] + gradient[k * n + k] + product[k * n + k];
+        }
+        std::sort(times.begin(), times.end());
+        std::cout << std::left << std::setw(26) << label << std::right << std::setw(6) << a.width()
+                  << std::setw(9) << workers << std::setw(13) << a.codeBytes()
+                  << std::setw(16) << workers * a.workspaceBytes()
+                  << std::fixed << std::setprecision(2) << std::setw(10) << times[samples / 2]
+                  << "   " << std::setprecision(10) << checksum << '\n';
+    };
+
     for (auto backend : {af::Backend::scalar, af::Backend::sse2, af::Backend::avx2, af::Backend::avx512}) {
         const std::string name = af::backendName(backend);
         if (!af::isAvailable(backend)) {
@@ -124,32 +155,17 @@ void benchmark(bool bond, std::size_t rows, std::size_t samples) {
                 std::cout << name << " JIT skipped (no native code generated)\n";
                 continue;
             }
-            const auto label = name + (a.compiledHvp() ? " HVP JIT" :
-                                       a.compiled() ? " first JIT" : " interpreted");
             auto w = a.createWorkspace();
-            auto evaluate = [&] { a.evaluate(w, s.x, s.direction, rows, values, gradient, product); };
-            for (auto* buffer : {&values, &gradient, &product})
-                std::fill(buffer->begin(), buffer->end(), std::numeric_limits<double>::quiet_NaN());
-            evaluate();
-            check(values, s.values, label + " value");
-            check(gradient, s.gradient, label + " gradient");
-            check(product, s.product, label + " HVP");
-
-            double checksum = 0.0;
-            for (std::size_t i = 0; i < samples; ++i) {
-                const auto start = std::chrono::steady_clock::now();
-                evaluate();
-                const std::chrono::duration<double, std::nano> elapsed =
-                    std::chrono::steady_clock::now() - start;
-                times[i] = elapsed.count() / static_cast<double>(rows);
-                checksum += values[i] + gradient[i * n + i] + product[i * n + i];
-            }
-            std::sort(times.begin(), times.end());
-            std::cout << std::left << std::setw(21) << label << std::right << std::setw(6) << a.width()
-                      << std::setw(13) << a.codeBytes() << std::setw(16) << a.workspaceBytes()
-                      << std::fixed << std::setprecision(2) << std::setw(10) << times[samples / 2]
-                      << "   " << std::setprecision(10) << checksum << '\n';
+            measure(a, "", 1, [&] { a.evaluate(w, s.x, s.direction, rows, values, gradient, product); });
         }
+    }
+
+    const af::HvpAccelerator automatic(f, af::Backend::automatic, af::Compilation::jit);
+    for (std::size_t workers : {1u, 4u}) {
+        af::ParallelHvpEvaluator pool(automatic, workers, smoke ? 1u : 256u);
+        measure(automatic, "pool ", workers, [&] {
+            pool.evaluate(s.x, s.direction, rows, values, gradient, product);
+        });
     }
 }
 } // namespace
@@ -160,5 +176,5 @@ int main(int argc, char** argv) {
         std::cerr << "Usage: adjointforge_hvp_benchmark [--smoke]\n";
         return 2;
     }
-    for (bool bond : {false, true}) benchmark(bond, smoke ? 67 : 2051, smoke ? 1 : 7);
+    for (bool bond : {false, true}) benchmark(bond, smoke);
 }

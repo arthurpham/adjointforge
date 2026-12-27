@@ -13,7 +13,11 @@ enum class Compilation { interpret, jit };
 bool isAvailable(Backend target) noexcept;
 const char* backendName(Backend target) noexcept;
 
-namespace detail { struct Execution; struct ParallelState; }
+namespace detail {
+struct Execution;
+struct ParallelState;
+template<class Model, class Scratch, class Job> struct WorkerPool;
+}
 
 class BatchWorkspace {
     friend class Accelerator;
@@ -28,7 +32,7 @@ public:
 };
 
 class Accelerator {
-    friend struct detail::ParallelState;
+    friend struct detail::WorkerPool<Accelerator, BatchWorkspace, detail::BatchRequest>;
     std::shared_ptr<const detail::Execution> plan_;
     void validate(const BatchWorkspace& scratch, const detail::BatchRequest& job) const;
     void run(BatchWorkspace& scratch, const detail::BatchRequest& job) const;

@@ -53,6 +53,9 @@ before writing. The caller guarantees memory lifetime and allocation extent.
 
 Prepare the plan and scratch once. Copies of the model share the plan.
 Each concurrent call needs separate scratch created by that plan.
+To split a large batch across CPU cores, use a
+[ParallelHvpEvaluator](parallel.md#second-order-scenarios) with the same
+plan. It keeps one workspace per worker and shares the generated code.
 The ordinary evaluation path reuses its buffers. `workspaceBytes()` reports
 logical storage, including scalar recovery, in 64-bit bytes. With N nodes
 and SIMD width W the four sweeps require `32 * N * (1 + W)` bytes plus

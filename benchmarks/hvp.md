@@ -19,13 +19,22 @@ Each row has 24 inputs and its own direction, generated with a fixed seed.
   through its date to the corresponding product entries. Positive rates
   keep discount factors bounded by one.
 
-Each runner first checks every value, gradient and product against the
-analytic reference. The table shows median nanoseconds per row for one
-prepared call returning all three results, plus SIMD width and reported code
-and workspace sizes in bytes. Setup, validation and checksum sampling are
-outside the timer. Unavailable backends and JIT runs without generated code
-are listed as skipped.
+Each runner checks every value, gradient and product against the analytic
+reference after the warm-up and every timed call. The table shows median
+wall-clock nanoseconds per row for one prepared call returning all three
+results. Setup, validation and checksum sampling are outside the timer.
 
+The final two rows use the same automatically selected backend with JIT
+requested. Compare these rows to measure scaling from one to four workers,
+including the calling thread. The timer includes work distribution and
+synchronization. The minimum batch size per worker is 256 rows in the normal
+run and one row in smoke mode so both exercise the four-worker pool.
+Code bytes count generated code once per shared plan. Scratch bytes estimate
+the total across workers as `workers × workspaceBytes()`, excluding thread
+stacks, scheduling metadata and caller buffers.
+
+Unavailable backends and explicit JIT requests without generated code are
+listed as skipped. Pool rows report the actual backend and compilation mode.
 The HVP JIT label indicates that native code covers at least part of the
 tangent or differentiated reverse sweep. A first JIT label means only the
 ordinary forward or reverse pass has a compiled region. Other operations

@@ -44,9 +44,43 @@ count and the minimum on your production CPU. When the application already
 parallelizes models, prefer a serial accelerator workspace per outer worker
 to avoid oversubscribing the host.
 
+## Second-order scenarios
+
+Use a `ParallelHvpEvaluator` to return a value, a gradient and a
+[Hessian-vector product](hvp.md) for each row. This pool shares the
+prepared second-order plan, including native code. Budget for
+`model.workspaceBytes()` per worker. The third argument sets the minimum
+rows per worker and defaults to 256.
+
+```cpp
+#include <adjointforge/parallel.hpp>
+
+int main() {
+    namespace af = adjointforge;
+    af::Recorder recorder;
+    auto x = recorder.input();
+    const af::HvpAccelerator model(recorder.finalize(x * x),
+                                   af::Backend::automatic, af::Compilation::jit);
+    af::ParallelHvpEvaluator pool(model, 4);
+    constexpr std::size_t rows = 4099;
+    std::vector<double> inputs(rows, 3.0), directions(rows, -2.0);
+    std::vector<double> prices(rows), gradients(rows), products(rows);
+    pool.evaluate(inputs, directions, rows, prices, gradients, products);
+    return prices.back() == 9 && gradients.back() == 6 && products.back() == -4 ? 0 : 1;
+}
+```
+
+The vector and raw buffer overloads take the same arguments as
+`HvpAccelerator::evaluate` with the workspace omitted. Validation checks
+overlap across the entire batch before dividing it among workers. A
+numerical failure invalidates the suffix in all three destinations.
+For a dense Hessian at one point use `HvpAccelerator::hessian` directly.
+The [second-order benchmark](../benchmarks/hvp.md) measures one and four
+workers on the same plan.
+
 ## Ownership and failures
 
-Evaluation is synchronous. Keep buffers alive and free of external writes
+Both pools evaluate synchronously. Keep buffers alive and free of external writes
 for the whole call. Calls on the same pool are serialized. Independent
 pools can run concurrently and share the same accelerator. The pool is
 movable. Finish all requests before moving or destroying it. Destruction

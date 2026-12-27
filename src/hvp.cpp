@@ -1,4 +1,4 @@
-#include <adjointforge/hvp.hpp>
+#include "hvp_request.hpp"
 #include "execution.hpp"
 
 namespace adjointforge {
@@ -109,32 +109,41 @@ void HvpAccelerator::evaluate(HvpWorkspace& w, const std::vector<double>& inputs
                               const std::vector<double>& directions, std::size_t rows,
                               std::vector<double>& values, std::vector<double>& gradients,
                               std::vector<double>& products, std::size_t output) const {
-    for (auto dest : {&values, &gradients, &products})
-        if (dest == &inputs || dest == &directions)
-            throw std::invalid_argument("HVP destination aliases an input");
-    if (&values == &gradients || &values == &products || &gradients == &products)
-        throw std::invalid_argument("HVP destinations must be distinct");
-    evaluate(w, {rows, {inputs.data(), inputs.size()}, {values.data(), values.size()}},
-             {directions.data(), directions.size()}, {gradients.data(), gradients.size()},
-             {products.data(), products.size()}, output);
+    const auto job = detail::vectorHvp(inputs, directions, rows, values, gradients, products, output);
+    validate(w, job);
+    evaluateRange(w, job, 0, rows);
 }
 
 void HvpAccelerator::evaluate(HvpWorkspace& w, BatchView batch, ConstBufferView directions,
                               BufferView gradients, BufferView products, std::size_t output) const {
+    const detail::HvpRequest job{batch, directions, gradients, products, output};
+    validate(w, job);
+    evaluateRange(w, job, 0, batch.rows);
+}
+
+void HvpAccelerator::validate(const HvpWorkspace& w, const detail::HvpRequest& job) const {
     if (w.plan_ != plan_) throw std::invalid_argument("Incompatible HVP workspace");
+    detail::validateHvp(plan_->function, job.batch, job.directions, job.gradients,
+                        job.products, job.output);
+}
+
+// A caller validates the entire request before any worker starts writing.
+// A failing worker can only invalidate its own half-open range.
+void HvpAccelerator::evaluateRange(HvpWorkspace& w, const detail::HvpRequest& job,
+                                   std::size_t row, std::size_t end) const {
+    const auto& [batch, directions, gradients, products, output] = job;
     const auto& f = plan_->function;
-    detail::validateHvp(f, batch, directions, gradients, products, output);
     const auto n = f.inputCount(), lanes = width();
     const SecondOrder scalar(f);
-    std::size_t row = 0, scalarEnd = 0;
+    std::size_t scalarEnd = 0;
     try {
-        while (row < batch.rows) {
+        while (row < end) {
             const auto offset = row * n;
             const auto* x = n ? batch.inputs.data + offset : nullptr;
             const auto* d = n ? directions.data + offset : nullptr;
             auto* g = n ? gradients.data + offset : nullptr;
             auto* h = n ? products.data + offset : nullptr;
-            if (row >= scalarEnd && plan_->target.kernel && batch.rows - row >= lanes) {
+            if (row >= scalarEnd && plan_->target.kernel && end - row >= lanes) {
                 const detail::HvpRows extra{d, h};
                 const detail::Block block{plan_->program, w.values_.data(), w.adjoints_.data(),
                                           output, plan_->native.get(), x, batch.values.data + row,
@@ -155,10 +164,10 @@ void HvpAccelerator::evaluate(HvpWorkspace& w, BatchView batch, ConstBufferView 
         }
     } catch (...) {
         const auto missing = std::numeric_limits<double>::quiet_NaN();
-        std::fill_n(batch.values.data + row, batch.rows - row, missing);
+        std::fill_n(batch.values.data + row, end - row, missing);
         if (n) {
-            std::fill_n(gradients.data + row * n, (batch.rows - row) * n, missing);
-            std::fill_n(products.data + row * n, (batch.rows - row) * n, missing);
+            std::fill_n(gradients.data + row * n, (end - row) * n, missing);
+            std::fill_n(products.data + row * n, (end - row) * n, missing);
         }
         throw;
     }

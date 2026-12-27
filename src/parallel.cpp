@@ -1,25 +1,27 @@
 #include <adjointforge/parallel.hpp>
+#include "hvp_request.hpp"
 #include <algorithm>
 #include <condition_variable>
 #include <exception>
 #include <limits>
 #include <mutex>
 #include <thread>
+#include <type_traits>
 
 namespace adjointforge {
 namespace detail {
 
-struct ParallelState {
-    using Job = BatchRequest;
+template<class Model, class Scratch, class Job>
+struct WorkerPool {
     struct Worker {
-        BatchWorkspace scratch;
+        Scratch scratch;
         Index begin = 0, end = 0;
         std::exception_ptr error;
         bool ready = false;
-        explicit Worker(BatchWorkspace w) : scratch(std::move(w)) {}
+        explicit Worker(Scratch w) : scratch(std::move(w)) {}
     };
 
-    const Accelerator model;
+    const Model model;
     const Index grain;
     std::vector<Worker> workers;
     std::vector<std::thread> threads;
@@ -29,7 +31,8 @@ struct ParallelState {
     const Job* current = nullptr;
     Index remaining = 0;
 
-    ParallelState(const Accelerator& a, Index count, WorkspaceMode mode, Index minimumRows)
+    template<class Create>
+    WorkerPool(const Model& a, Index count, Index minimumRows, Create create)
         : model(a), grain(minimumRows) {
         if (!grain) throw std::invalid_argument("Rows per worker must be positive");
         if (!count) throw std::invalid_argument("At least one worker is required");
@@ -37,7 +40,7 @@ struct ParallelState {
         // addresses stable, including while unwinding partial construction.
         workers.reserve(count);
         threads.reserve(count - 1);
-        for (Index i = 0; i < count; ++i) workers.emplace_back(model.createWorkspace(mode));
+        for (Index i = 0; i < count; ++i) workers.emplace_back(create());
         try {
             for (Index i = 1; i < count; ++i)
                 threads.emplace_back([this, i] { loop(workers[i]); });
@@ -47,7 +50,7 @@ struct ParallelState {
         }
     }
 
-    ~ParallelState() { stop(); }
+    ~WorkerPool() { stop(); }
 
     void stop() noexcept {
         {
@@ -132,10 +135,25 @@ struct ParallelState {
                                 std::numeric_limits<double>::quiet_NaN());
             };
             invalidate(job.batch.values);
-            if (job.gradients) invalidate(*job.gradients);
+            if constexpr (std::is_same_v<Job, BatchRequest>) {
+                if (job.gradients) invalidate(*job.gradients);
+            } else {
+                invalidate(job.gradients);
+                invalidate(job.products);
+            }
             std::rethrow_exception(w.error);
         }
     }
+};
+
+struct ParallelState : WorkerPool<Accelerator, BatchWorkspace, BatchRequest> {
+    ParallelState(const Accelerator& a, Index count, WorkspaceMode mode, Index minimumRows)
+        : WorkerPool(a, count, minimumRows, [&] { return a.createWorkspace(mode); }) {}
+};
+
+struct ParallelHvpState : WorkerPool<HvpAccelerator, HvpWorkspace, HvpRequest> {
+    ParallelHvpState(const HvpAccelerator& a, Index count, Index minimumRows)
+        : WorkerPool(a, count, minimumRows, [&] { return a.createWorkspace(); }) {}
 };
 
 } // namespace detail
@@ -177,6 +195,34 @@ void ParallelEvaluator::evaluateVjp(BatchView batch, ConstBufferView seeds, Buff
 
 void ParallelEvaluator::run(const detail::BatchRequest& job) {
     if (!state_) throw std::logic_error("Moved parallel evaluator");
+    state_->evaluate(job);
+}
+
+ParallelHvpEvaluator::ParallelHvpEvaluator(const HvpAccelerator& model, std::size_t workers,
+                                           std::size_t minimumRowsPerWorker)
+    : state_(std::make_unique<detail::ParallelHvpState>(model, workers, minimumRowsPerWorker)) {}
+ParallelHvpEvaluator::~ParallelHvpEvaluator() = default;
+ParallelHvpEvaluator::ParallelHvpEvaluator(ParallelHvpEvaluator&&) noexcept = default;
+ParallelHvpEvaluator& ParallelHvpEvaluator::operator=(ParallelHvpEvaluator&&) noexcept = default;
+
+std::size_t ParallelHvpEvaluator::workers() const noexcept {
+    return state_ ? state_->workers.size() : 0;
+}
+
+void ParallelHvpEvaluator::evaluate(const std::vector<double>& inputs,
+                                    const std::vector<double>& directions, std::size_t rows,
+                                    std::vector<double>& values, std::vector<double>& gradients,
+                                    std::vector<double>& products, std::size_t output) {
+    run(detail::vectorHvp(inputs, directions, rows, values, gradients, products, output));
+}
+
+void ParallelHvpEvaluator::evaluate(BatchView batch, ConstBufferView directions,
+                                    BufferView gradients, BufferView products, std::size_t output) {
+    run({batch, directions, gradients, products, output});
+}
+
+void ParallelHvpEvaluator::run(const detail::HvpRequest& job) {
+    if (!state_) throw std::logic_error("Moved parallel HVP evaluator");
     state_->evaluate(job);
 }
 
