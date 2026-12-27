@@ -15,6 +15,8 @@ inline void validateBatch(const Function& f, const Workspace& w,
                           const std::vector<double>& values,
                           const std::vector<double>* gradients, std::size_t output) {
     if (!f.accepts(w)) throw std::invalid_argument("Incompatible batch workspace");
+    if (gradients && !w.supportsDerivatives())
+        throw std::invalid_argument("Value-only workspace");
     if (&inputs == &values || gradients == &inputs || gradients == &values)
         throw std::invalid_argument("Batch buffers must be distinct");
     if (output >= f.outputCount())

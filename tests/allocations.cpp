@@ -59,6 +59,7 @@ int main() {
     auto y = recorder.input();
     const auto f = recorder.finalize({x * y, x + y});
     auto w = f.createWorkspace();
+    auto lean = f.createWorkspace(adjointforge::WorkspaceMode::valuesOnly);
 
     const std::vector<double> inputs{1, 2, 3, 4};
     std::vector<double> values(4), gradients(4);
@@ -71,6 +72,7 @@ int main() {
     const adjointforge::Accelerator native(f, adjointforge::Backend::automatic,
                                           adjointforge::Compilation::jit);
     auto prepared = native.createWorkspace();
+    auto forward = native.createWorkspace(adjointforge::WorkspaceMode::valuesOnly);
     std::vector<double> scenarios(34, 3.0), prices(34), deltas(34);
 #endif
     const auto before = allocations;
@@ -87,11 +89,14 @@ int main() {
         f.reverse(w, {1.0, 2.0});
         if (w.gradient(0) != 5.0 || w.gradient(1) != i + 2.0) return 1;
     }
+    adjointforge::evaluateBatch(f, lean, inputs, 2, values);
     adjointforge::evaluateBatch(f, w, inputs, 2, values, &gradients);
     if (values[2] != 12 || gradients[0] != 2 || gradients[3] != 3) return 1;
 #ifdef AF_TEST_ACCELERATION
     accelerated.evaluate(scratch, scenarios, 17, prices, &deltas);
     if (prices[0] != 9 || deltas[33] != 3) return 1;
+    native.evaluate(forward, scenarios, 17, prices);
+    if (prices[0] != 9 || prices[33] != 6) return 1;
     native.evaluate(prepared, scenarios, 17, prices, &deltas);
     if (prices[0] != 9 || deltas[33] != 3) return 1;
 #endif
