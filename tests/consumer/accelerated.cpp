@@ -3,6 +3,7 @@
 #include <adjointforge/serialization.hpp>
 #include <adjointforge/cache.hpp>
 #include <adjointforge/tuning.hpp>
+#include <cmath>
 #include <cstdint>
 #include <vector>
 #include <iostream>
@@ -79,6 +80,24 @@ int main() try {
     parallel.evaluate({3.0}, levels, entries);
     if (parallel.workers() != 2 || levels != std::vector<double>{3,9,6} ||
         entries != std::vector<double>{1,6,2}) return 16;
+
+    const auto model = recorder.finalize(adjointforge::normal_cdf(adjointforge::log(x)) +
+                                         adjointforge::normal_pdf(adjointforge::log1p(x)));
+    const auto math = cache.get(model, adjointforge::Backend::automatic,
+                                adjointforge::Compilation::jit, adjointforge::MathMode::vectorMath);
+    if (math.mathMode() != adjointforge::MathMode::vectorMath) return 17;
+    auto work = math.createWorkspace();
+    for (std::size_t i = 0; i < inputs.size(); ++i)
+        inputs[i] = 0.125 * (1.0 + static_cast<double>(i));
+    math.evaluate(work, inputs, inputs.size(), values, &gradients);
+    const auto density = [](double z) { return 0.39894228040143267794 * std::exp(-0.5*z*z); };
+    for (std::size_t i = 0; i < inputs.size(); ++i) {
+        const double point = inputs[i], u = std::log(point), v = std::log1p(point);
+        const double price = 0.5*std::erfc(-u/std::sqrt(2.0)) + density(v);
+        const double delta = density(u)/point - v*density(v)/(1.0 + point);
+        if (!(std::abs(values[i]-price) <= 1e-13 && std::abs(gradients[i]-delta) <= 1e-13))
+            return 18;
+    }
     return 0;
 } catch (const std::exception& e) {
     std::cerr << "Installed acceleration consumer failed with " << e.what() << '\n';

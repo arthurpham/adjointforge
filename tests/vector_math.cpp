@@ -119,7 +119,8 @@ void probabilities(af::Backend backend, af::Compilation mode, bool cdf, const Bu
     auto jw = j.createWorkspace();
     auto hw = h.createWorkspace();
     const auto n = x.size();
-    Buffer d(n), y(n, missing), v(n), t(n, missing), g(n, missing), p(n, missing), ref(n);
+    Buffer d(n), y(n, missing), v(n), t(n, missing), g(n, missing), hg(n, missing),
+           p(n, missing), ref(n);
     for (Index i = 0; i < n; ++i) d[i] = i%2 ? -0.75 : 0.5;
     standard.evaluate(sw, x, n, ref);
     old.evaluate(ow, x, n, v);
@@ -127,7 +128,7 @@ void probabilities(af::Backend backend, af::Compilation mode, bool cdf, const Bu
     plan.evaluate(w, x, n, y, &g);
     j.evaluate(jw, x, d, n, v, t);
     check(v == y, "Normal JVP values");
-    h.evaluate(hw, x, d, n, v, g, p);
+    h.evaluate(hw, x, d, n, v, hg, p);
     check(v == y, "Normal HVP values");
     for (Index i = 0; i < n; ++i) {
         const double a = x[i], pdf = 0.39894228040143267794 * std::exp(-0.5*a*a);
@@ -136,6 +137,7 @@ void probabilities(af::Backend backend, af::Compilation mode, bool cdf, const Bu
         check(y[i] >= 0 && y[i] <= 1, "Invalid distribution range");
         close(y[i], ref[i]);
         close(g[i], gradient);
+        close(hg[i], gradient);
         close(t[i], gradient*d[i]);
         close(p[i], second*d[i]);
     }
@@ -159,6 +161,32 @@ void probabilities(af::Backend backend, af::Compilation mode, bool cdf, const Bu
     j.evaluate(jw, mixed, seeds, count, got, actual);
     check(got == normal && actual == expected, "Tail tangent");
     check(expected[2*width + 2%width] != 0.0, "Lost scaled tail derivative");
+}
+
+// A tiny output weight can erase the local curvature before the large
+// direction rescales it. Check full SIMD groups and the final partial group.
+void scaledCurvature(af::Backend backend, af::Compilation mode, bool cdf) {
+    af::Recorder r;
+    const auto x = r.input();
+    const double scale = cdf ? (std::numeric_limits<double>::min)() : 1e-300;
+    const auto f = r.finalize(scale * (cdf ? af::normal_cdf(x) : af::normal_pdf(x)));
+    const af::HvpAccelerator plan(f, backend, mode, math);
+    auto w = plan.createWorkspace();
+    constexpr Index n = 19;
+    Buffer points(n), directions(n), values(n), gradient(n), result(n, missing);
+    for (Index i = 0; i < n; ++i) {
+        points[i] = (i%2 ? -1 : 1) * (cdf ? 8.0 : 20.0);
+        directions[i] = i%3 ? 1e300 : -1e300;
+    }
+    plan.evaluate(w, points, directions, n, values, gradient, result);
+    for (Index i = 0; i < n; ++i) {
+        const double a = points[i];
+        const double pdf = 0.39894228040143267794 * std::exp(-0.5*a*a);
+        const double expected = (scale*directions[i]) * (cdf ? -a : a*a - 1.0) * pdf;
+        check(std::isnormal(expected), "Scaled curvature fixture lost range");
+        close(result[i], expected);
+        if (!cdf) check(gradient[i] == 0.0, "Density gradient should round to zero");
+    }
 }
 
 void integration() {
@@ -201,6 +229,8 @@ int main() {
             logs(backend, mode, true, shifted);
             probabilities(backend, mode, true, normal);
             probabilities(backend, mode, false, normal);
+            scaledCurvature(backend, mode, true);
+            scaledCurvature(backend, mode, false);
         }
     }
     integration();
