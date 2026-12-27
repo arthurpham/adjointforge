@@ -72,11 +72,15 @@ public:
     }
 };
 
+struct DeserializeLimits;
+
 class Function {
     friend class Tape;
     friend class Accelerator;
     friend class AcceleratorCache;
     friend Function optimize(const Function&);
+    friend std::vector<std::uint8_t> serialize(const Function&);
+    friend Function deserialize(const std::vector<std::uint8_t>&, DeserializeLimits);
     using Index = detail::Index;
     using State = Workspace::State;
     std::shared_ptr<const detail::Program> program_;

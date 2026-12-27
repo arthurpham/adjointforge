@@ -1,0 +1,227 @@
+#pragma once
+
+#include "adjointforge.hpp"
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <limits>
+#include <memory>
+#include <stdexcept>
+#include <utility>
+#include <vector>
+
+namespace adjointforge {
+
+struct DeserializeLimits {
+    std::size_t maxNodes = 1'000'000;
+    std::size_t maxInputs = 1'000'000;
+    std::size_t maxOutputs = 1'000'000;
+    std::size_t maxBytes = 64u * 1024u * 1024u;
+};
+
+namespace detail::archive {
+
+static_assert(sizeof(double) == 8 && std::numeric_limits<double>::is_iec559,
+              "AdjointForge graph files require IEEE 754 binary64");
+
+using Byte = std::uint8_t;
+inline constexpr std::uint32_t magic = 0x52474641u; // AFGR, little endian
+inline constexpr std::uint32_t version = 1;
+inline constexpr Index header = 20, record = 16, trailer = 4;
+
+// Positions in these tables are permanent v1 wire tags. Never serialize
+// enum ordinals, native struct layouts, addresses or executable state.
+inline constexpr Op operations[] = {
+    Op::input, Op::constant, Op::unary, Op::add, Op::sub, Op::mul, Op::div,
+    Op::binary, Op::compare, Op::choose, Op::fused
+};
+inline constexpr Unary unary[] = {
+    Unary::neg, Unary::exp, Unary::log, Unary::sqrt, Unary::expm1, Unary::log1p,
+    Unary::sin, Unary::cos, Unary::tan, Unary::atan, Unary::sinh, Unary::cosh,
+    Unary::tanh, Unary::abs, Unary::erf, Unary::erfc, Unary::normal_pdf, Unary::normal_cdf
+};
+inline constexpr Binary binary[] = {
+    Binary::power, Binary::angle, Binary::hypotenuse, Binary::minimum, Binary::maximum
+};
+inline constexpr Comparison comparisons[] = {
+    Comparison::lt, Comparison::le, Comparison::eq, Comparison::ne, Comparison::gt, Comparison::ge
+};
+
+template<class T, Index N>
+inline Byte tag(T value, const T (&table)[N]) {
+    static_assert(N <= 256);
+    for (Index i = 0; i < N; ++i)
+        if (table[i] == value) return static_cast<Byte>(i);
+    throw std::invalid_argument("Unsupported graph operation");
+}
+
+template<class T, Index N>
+inline T decode(Byte code, const T (&table)[N]) {
+    if (code >= N) throw std::invalid_argument("Unknown graph operation tag");
+    return table[code];
+}
+
+inline Byte arity(const Node& n) noexcept {
+    if (n.op == Op::input || n.op == Op::constant) return 0;
+    if (n.op == Op::unary) return 1;
+    return n.ternary() ? 3 : 2;
+}
+
+inline std::uint64_t sizeOf(std::uint32_t nodes, std::uint32_t outputs) noexcept {
+    return header + record * std::uint64_t{nodes} + 4 * std::uint64_t{outputs} + trailer;
+}
+
+inline void put(Byte* p, std::uint32_t value) noexcept {
+    for (unsigned i = 0; i < 4; ++i) p[i] = static_cast<Byte>(value >> (8 * i));
+}
+
+inline std::uint32_t get(const Byte* p) noexcept {
+    std::uint32_t value = 0;
+    for (unsigned i = 0; i < 4; ++i) value |= std::uint32_t{p[i]} << (8 * i);
+    return value;
+}
+
+// CRC-32/ISO-HDLC detects accidental corruption.
+inline std::uint32_t checksum(const Byte* p, Index count) noexcept {
+    std::uint32_t crc = 0xffffffffu;
+    for (Index i = 0; i < count; ++i) {
+        crc ^= p[i];
+        for (int bit = 0; bit < 8; ++bit)
+            crc = (crc >> 1) ^ ((crc & 1u) ? 0xedb88320u : 0u);
+    }
+    return ~crc;
+}
+
+inline void writeNode(Byte* p, const Node& n) {
+    // All reserved bytes and unused operands start at zero.
+    p[0] = tag(n.op, operations);
+    p[2] = arity(n);
+    if (n.op == Op::input) return;
+    if (n.op == Op::constant) {
+        std::uint64_t bits;
+        std::memcpy(&bits, &n.literal, sizeof(bits));
+        put(p + 4, static_cast<std::uint32_t>(bits));
+        put(p + 8, static_cast<std::uint32_t>(bits >> 32));
+        return;
+    }
+    if (n.op == Op::unary) p[1] = tag(n.unary, unary);
+    if (n.op == Op::binary) p[1] = tag(n.binary, binary);
+    if (n.op == Op::compare) p[1] = tag(n.comparison, comparisons);
+    put(p + 4, static_cast<std::uint32_t>(n.a));
+    if (p[2] >= 2) put(p + 8, static_cast<std::uint32_t>(n.b));
+    if (p[2] == 3) put(p + 12, static_cast<std::uint32_t>(n.c));
+}
+
+inline Node readNode(const Byte* p, const Graph& graph) {
+    const Index index = graph.nodes.size();
+    Node n{decode(p[0], operations)};
+    if ((n.op == Op::input) != (index < graph.inputs) || p[2] != arity(n) || p[3])
+        throw std::invalid_argument("Invalid graph node layout");
+    if (n.op == Op::unary) n.unary = decode(p[1], unary);
+    else if (n.op == Op::binary) n.binary = decode(p[1], binary);
+    else if (n.op == Op::compare) n.comparison = decode(p[1], comparisons);
+    else if (p[1]) throw std::invalid_argument("Unexpected graph operation subtag");
+
+    const std::uint32_t args[] = {get(p + 4), get(p + 8), get(p + 12)};
+    if (n.op == Op::constant) {
+        const auto bits = (std::uint64_t{args[1]} << 32) | args[0];
+        if (args[2] || ((bits >> 52) & 0x7ffu) == 0x7ffu)
+            throw std::invalid_argument("Invalid graph constant");
+        std::memcpy(&n.literal, &bits, sizeof(bits));
+        return n;
+    }
+    for (Index i = 0; i < 3; ++i) {
+        if (i >= p[2]) {
+            if (args[i]) throw std::invalid_argument("Unexpected graph operand");
+            continue;
+        }
+        if (args[i] >= index) throw std::invalid_argument("Expected an earlier graph operand");
+        const auto& from = graph.nodes[args[i]];
+        if (n.op == Op::choose && i == 0) {
+            // Optimization can fold a comparison into a literal.
+            if (from.op != Op::compare &&
+                !(from.op == Op::constant && (from.literal == 0.0 || from.literal == 1.0)))
+                throw std::invalid_argument("Invalid selection condition");
+        } else if (from.op == Op::compare) {
+            throw std::invalid_argument("Unexpected predicate operand");
+        }
+    }
+    n.a = n.op == Op::input ? index : args[0];
+    n.b = args[1];
+    n.c = args[2];
+    return n;
+}
+
+} // namespace detail::archive
+
+inline std::vector<std::uint8_t> serialize(const Function& f) {
+    namespace wire = detail::archive;
+    if (f.nodeCount() > detail::Slot::limit || f.outputCount() > detail::Slot::limit)
+        throw std::length_error("Graph exceeds version 1 field widths");
+    const auto nodes = static_cast<std::uint32_t>(f.nodeCount());
+    const auto outputs = static_cast<std::uint32_t>(f.outputCount());
+    const auto size = wire::sizeOf(nodes, outputs);
+    std::vector<std::uint8_t> bytes;
+    if (size > bytes.max_size()) throw std::length_error("Graph exceeds byte buffer capacity");
+    bytes.resize(static_cast<std::size_t>(size));
+    auto* p = bytes.data();
+    wire::put(p, wire::magic);
+    wire::put(p + 4, wire::version);
+    wire::put(p + 8, static_cast<std::uint32_t>(f.inputCount()));
+    wire::put(p + 12, nodes);
+    wire::put(p + 16, outputs);
+    p += wire::header;
+    for (const auto& n : f.program_->nodes) {
+        wire::writeNode(p, n);
+        p += wire::record;
+    }
+    for (auto id : f.program_->outputs) {
+        wire::put(p, static_cast<std::uint32_t>(id));
+        p += 4;
+    }
+    wire::put(p, wire::checksum(bytes.data(), bytes.size() - wire::trailer));
+    return bytes;
+}
+
+inline Function deserialize(const std::vector<std::uint8_t>& bytes, DeserializeLimits limits = {}) {
+    namespace wire = detail::archive;
+    if (bytes.size() > limits.maxBytes) throw std::length_error("Graph exceeds byte limit");
+    const auto* p = bytes.data();
+    if (bytes.size() < wire::header + wire::trailer ||
+        wire::get(p) != wire::magic || wire::get(p + 4) != wire::version)
+        throw std::invalid_argument("Unsupported graph header");
+
+    const auto inputs = wire::get(p + 8), nodes = wire::get(p + 12), outputs = wire::get(p + 16);
+    if (!nodes || inputs > nodes || !outputs) throw std::invalid_argument("Invalid graph counts");
+    if (nodes > limits.maxNodes || inputs > limits.maxInputs || outputs > limits.maxOutputs)
+        throw std::length_error("Graph exceeds count limits");
+    if (wire::sizeOf(nodes, outputs) != bytes.size())
+        throw std::invalid_argument("Graph length mismatch");
+    const auto payload = bytes.size() - wire::trailer;
+    if (wire::checksum(p, payload) != wire::get(p + payload))
+        throw std::invalid_argument("Graph checksum mismatch");
+
+    // Validate all sizes before reserving either array. Program then rebuilds
+    // dependency flags instead of trusting state supplied in the archive.
+    detail::Graph graph;
+    std::vector<detail::Index> ids;
+    if (nodes > graph.nodes.max_size() || outputs > ids.max_size())
+        throw std::length_error("Graph exceeds container capacity");
+    graph.inputs = inputs;
+    graph.nodes.reserve(nodes);
+    ids.reserve(outputs);
+    p += wire::header;
+    for (std::size_t i = 0; i < nodes; ++i, p += wire::record)
+        graph.append(wire::readNode(p, graph));
+    for (std::size_t i = 0; i < outputs; ++i, p += 4) {
+        const auto id = wire::get(p);
+        if (id >= nodes || graph.nodes[id].op == detail::Op::compare)
+            throw std::invalid_argument("Invalid graph output");
+        ids.push_back(id);
+    }
+    auto program = std::make_shared<const detail::Program>(graph, std::move(ids));
+    if (program->nodes.size() != nodes) throw std::invalid_argument("Unreachable graph node");
+    return Function(std::move(program));
+}
+
+} // namespace adjointforge

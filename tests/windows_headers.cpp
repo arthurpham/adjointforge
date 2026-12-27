@@ -2,6 +2,7 @@
 // Exercise this ordering without requiring project-wide NOMINMAX.
 #include <windows.h>
 #include <adjointforge/parallel.hpp>
+#include <adjointforge/serialization.hpp>
 #include <adjointforge/optimize.hpp>
 #include <algorithm>
 
