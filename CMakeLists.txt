@@ -8,7 +8,12 @@ target_compile_features(adjointforge INTERFACE cxx_std_17)
 target_include_directories(adjointforge INTERFACE
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>")
 
-# Embedding the source adds only the library and its alias.
+option(ADJOINTFORGE_BUILD_ACCELERATION "Build optional runtime-dispatched batch execution" OFF)
+if(ADJOINTFORGE_BUILD_ACCELERATION)
+    include(cmake/Acceleration.cmake)
+endif()
+
+# Embedding the source adds no tests or installation rules.
 if(NOT CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
     return()
 endif()
@@ -19,6 +24,10 @@ set(package_dir "${CMAKE_INSTALL_LIBDIR}/cmake/AdjointForge")
 
 install(TARGETS adjointforge EXPORT AdjointForgeTargets
     INCLUDES DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
+if(ADJOINTFORGE_BUILD_ACCELERATION)
+    install(TARGETS adjointforge_acceleration EXPORT AdjointForgeTargets
+            ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}")
+endif()
 install(DIRECTORY include/adjointforge DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
 install(FILES LICENSE DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/AdjointForge")
 install(EXPORT AdjointForgeTargets NAMESPACE AdjointForge:: DESTINATION "${package_dir}")
@@ -26,9 +35,13 @@ install(EXPORT AdjointForgeTargets NAMESPACE AdjointForge:: DESTINATION "${packa
 configure_package_config_file(cmake/AdjointForgeConfig.cmake.in
     "${CMAKE_CURRENT_BINARY_DIR}/AdjointForgeConfig.cmake"
     INSTALL_DESTINATION "${package_dir}")
+set(version_arch ARCH_INDEPENDENT)
+if(ADJOINTFORGE_BUILD_ACCELERATION)
+    unset(version_arch)
+endif()
 write_basic_package_version_file(
     "${CMAKE_CURRENT_BINARY_DIR}/AdjointForgeConfigVersion.cmake"
-    COMPATIBILITY SameMinorVersion ARCH_INDEPENDENT)
+    COMPATIBILITY SameMinorVersion ${version_arch})
 install(FILES
     "${CMAKE_CURRENT_BINARY_DIR}/AdjointForgeConfig.cmake"
     "${CMAKE_CURRENT_BINARY_DIR}/AdjointForgeConfigVersion.cmake"
@@ -62,6 +75,15 @@ if(BUILD_TESTING)
     adjointforge_add_test(jacobian tests/jacobian.cpp)
     adjointforge_add_test(jvp tests/jvp.cpp)
     adjointforge_add_test(storage tests/storage.cpp)
+    if(ADJOINTFORGE_BUILD_ACCELERATION)
+        target_compile_definitions(allocations PRIVATE AF_TEST_ACCELERATION=1)
+        target_link_libraries(allocations PRIVATE AdjointForge::Acceleration)
+        adjointforge_add_test(cpu_detection tests/cpu.cpp)
+        target_include_directories(cpu_detection PRIVATE src)
+        target_link_libraries(cpu_detection PRIVATE AdjointForge::Acceleration)
+        adjointforge_add_test(accelerated_batch tests/acceleration.cpp)
+        target_link_libraries(accelerated_batch PRIVATE AdjointForge::Acceleration)
+    endif()
     if(WIN32)
         adjointforge_add_test(windows_headers tests/windows_headers.cpp)
     endif()
@@ -75,6 +97,13 @@ endif()
 
 option(ADJOINTFORGE_BUILD_BENCHMARKS "Build the discounted cash flow benchmark" OFF)
 if(ADJOINTFORGE_BUILD_BENCHMARKS)
+    if(ADJOINTFORGE_BUILD_ACCELERATION)
+        add_executable(adjointforge_acceleration_benchmark benchmarks/acceleration.cpp)
+        target_link_libraries(adjointforge_acceleration_benchmark PRIVATE AdjointForge::Acceleration)
+        if(BUILD_TESTING)
+            add_test(NAME acceleration_validation COMMAND adjointforge_acceleration_benchmark 2)
+        endif()
+    endif()
     add_executable(adjointforge_benchmark benchmarks/replay.cpp)
     target_link_libraries(adjointforge_benchmark PRIVATE AdjointForge::AdjointForge)
     if(BUILD_TESTING)
@@ -82,10 +111,13 @@ if(ADJOINTFORGE_BUILD_BENCHMARKS)
     endif()
 endif()
 
-# A relocatable, architecture-independent development snapshot. The user
-# compiling the headers chooses the platform, compiler and C++ runtime.
+# Only the default header package is independent of the target architecture.
 set(CPACK_GENERATOR ZIP)
 set(CPACK_PACKAGE_FILE_NAME "AdjointForge-${PROJECT_VERSION}-dev")
+if(ADJOINTFORGE_BUILD_ACCELERATION)
+    math(EXPR target_bits "8 * ${CMAKE_SIZEOF_VOID_P}")
+    string(APPEND CPACK_PACKAGE_FILE_NAME "-${CMAKE_SYSTEM_NAME}-${target_bits}bit-${CMAKE_CXX_COMPILER_ID}")
+endif()
 set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "C++17 automatic differentiation")
 set(CPACK_PACKAGE_VENDOR "AdjointForge contributors")
 set(CPACK_RESOURCE_FILE_LICENSE "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE")

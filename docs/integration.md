@@ -73,7 +73,8 @@ for larger shocks.
   Investigate differences before switching downstream consumers. Retain the
   ability to revert to the old calculation.
 
-The current engine is a first-order scalar interpreter. It cannot trace an
+The engine supports first-order sensitivities and optional
+[SIMD batch execution](acceleration.md). It cannot trace an
 arbitrary compiled pricing function or differentiate a call into an opaque
 external solver. Rework the numerical path that needs differentiation or
 keep a separately validated derivative for that boundary.

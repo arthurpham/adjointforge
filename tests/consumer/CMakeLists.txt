@@ -15,3 +15,9 @@ endif()
 
 enable_testing()
 add_test(NAME consumer COMMAND consumer)
+
+if(TARGET AdjointForge::Acceleration)
+    add_executable(accelerated_consumer accelerated.cpp)
+    target_link_libraries(accelerated_consumer PRIVATE AdjointForge::Acceleration)
+    add_test(NAME accelerated_consumer COMMAND accelerated_consumer)
+endif()

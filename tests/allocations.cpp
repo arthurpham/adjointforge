@@ -1,4 +1,7 @@
 #include <adjointforge/batch.hpp>
+#ifdef AF_TEST_ACCELERATION
+#include <adjointforge/acceleration.hpp>
+#endif
 #include <cstddef>
 #include <cstdlib>
 #include <iostream>
@@ -62,6 +65,11 @@ int main() {
     std::vector<double> matrix(4);
     const std::vector<double> direction{2.0, -1.0};
     std::vector<double> derivative(2);
+#ifdef AF_TEST_ACCELERATION
+    const adjointforge::Accelerator accelerated(f);
+    auto scratch = accelerated.createWorkspace();
+    std::vector<double> scenarios(34, 3.0), prices(34), deltas(34);
+#endif
     const auto before = allocations;
     for (int i = 1; i <= 1000; ++i) {
         w.setInputs({double(i), 3.0});
@@ -78,6 +86,10 @@ int main() {
     }
     adjointforge::evaluateBatch(f, w, inputs, 2, values, &gradients);
     if (values[2] != 12 || gradients[0] != 2 || gradients[3] != 3) return 1;
+#ifdef AF_TEST_ACCELERATION
+    accelerated.evaluate(scratch, scenarios, 17, prices, &deltas);
+    if (prices[0] != 9 || deltas[33] != 3) return 1;
+#endif
     const auto extra = allocations - before;
     if (extra != 0) {
         std::cerr << "Prepared replay allocated " << extra << " times\n";

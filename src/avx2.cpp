@@ -1,0 +1,53 @@
+#include "kernel.hpp"
+#include <immintrin.h>
+#include <limits>
+
+namespace adjointforge::detail {
+namespace {
+struct Avx2Ops {
+    using Vec = __m256d;
+    static constexpr std::size_t width = 4;
+
+    static Vec load(const double* p) { return _mm256_loadu_pd(p); }
+    static void store(double* p, Vec x) { _mm256_storeu_pd(p, x); }
+    static Vec splat(double x) { return _mm256_set1_pd(x); }
+    static Vec add(Vec x, Vec y) { return _mm256_add_pd(x, y); }
+    static Vec sub(Vec x, Vec y) { return _mm256_sub_pd(x, y); }
+    static Vec mul(Vec x, Vec y) { return _mm256_mul_pd(x, y); }
+    static Vec div(Vec x, Vec y) { return _mm256_div_pd(x, y); }
+    static Vec neg(Vec x) { return _mm256_xor_pd(x, splat(-0.0)); }
+    static Vec root(Vec x) { return _mm256_sqrt_pd(x); }
+
+    static Vec mask(Comparison op, Vec x, Vec y) {
+        switch (op) {
+        case Comparison::lt: return _mm256_cmp_pd(x, y, _CMP_LT_OQ);
+        case Comparison::le: return _mm256_cmp_pd(x, y, _CMP_LE_OQ);
+        case Comparison::eq: return _mm256_cmp_pd(x, y, _CMP_EQ_OQ);
+        case Comparison::ne: return _mm256_cmp_pd(x, y, _CMP_NEQ_UQ);
+        case Comparison::gt: return _mm256_cmp_pd(x, y, _CMP_GT_OQ);
+        case Comparison::ge: return _mm256_cmp_pd(x, y, _CMP_GE_OQ);
+        }
+        throw std::logic_error("Unknown comparison");
+    }
+
+    static Vec compare(Comparison op, Vec x, Vec y) {
+        return _mm256_and_pd(mask(op, x, y), splat(1.0));
+    }
+    static Vec select(Vec condition, Vec yes, Vec no) {
+        const Vec take = _mm256_cmp_pd(condition, _mm256_setzero_pd(), _CMP_NEQ_UQ);
+        return _mm256_blendv_pd(no, yes, take);
+    }
+    static bool finite(Vec x) {
+        constexpr double infinity = std::numeric_limits<double>::infinity();
+        const Vec exponent = splat(infinity);
+        const Vec bad = _mm256_cmp_pd(_mm256_and_pd(x, exponent), exponent, _CMP_EQ_OQ);
+        return _mm256_movemask_pd(bad) == 0;
+    }
+    static bool anyZero(Vec x) {
+        return _mm256_movemask_pd(_mm256_cmp_pd(x, _mm256_setzero_pd(), _CMP_EQ_OQ)) != 0;
+    }
+};
+} // namespace
+
+void runAvx2(const Block& block) { runPacked<Avx2Ops>(block); }
+} // namespace adjointforge::detail

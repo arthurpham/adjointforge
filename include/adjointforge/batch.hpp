@@ -9,13 +9,11 @@
 
 namespace adjointforge {
 
-// Evaluate every output and optionally differentiate one output per row.
-// All matrices are row-major. The caller owns and sizes each buffer.
-inline void evaluateBatch(const Function& f, Workspace& w,
+namespace detail {
+inline void validateBatch(const Function& f, const Workspace& w,
                           const std::vector<double>& inputs, std::size_t rows,
-                          std::vector<double>& values,
-                          std::vector<double>* gradients = nullptr,
-                          std::size_t output = 0) {
+                          const std::vector<double>& values,
+                          const std::vector<double>* gradients, std::size_t output) {
     if (!f.accepts(w)) throw std::invalid_argument("Incompatible batch workspace");
     if (&inputs == &values || gradients == &inputs || gradients == &values)
         throw std::invalid_argument("Batch buffers must be distinct");
@@ -30,8 +28,14 @@ inline void evaluateBatch(const Function& f, Workspace& w,
     if (inputs.size() != rows * n || values.size() != rows * m ||
         (gradients && gradients->size() != rows * n))
         throw std::invalid_argument("Incorrect batch buffer size");
+}
 
-    std::size_t row = 0;
+inline void scalarRows(const Function& f, Workspace& w,
+                       const std::vector<double>& inputs, std::size_t rows,
+                       std::vector<double>& values, std::vector<double>* gradients,
+                       std::size_t output, std::size_t row) {
+    const auto n = f.inputCount();
+    const auto m = f.outputCount();
     try {
         for (; row < rows; ++row) {
             w.setInputs(n ? inputs.data() + row * n : nullptr, n);
@@ -52,6 +56,19 @@ inline void evaluateBatch(const Function& f, Workspace& w,
             std::fill_n(gradients->data() + row * n, (rows - row) * n, missing);
         throw;
     }
+}
+
+} // namespace detail
+
+// Evaluate every output and optionally differentiate one output per row.
+// All matrices are row-major. The caller owns and sizes each buffer.
+inline void evaluateBatch(const Function& f, Workspace& w,
+                          const std::vector<double>& inputs, std::size_t rows,
+                          std::vector<double>& values,
+                          std::vector<double>* gradients = nullptr,
+                          std::size_t output = 0) {
+    detail::validateBatch(f, w, inputs, rows, values, gradients, output);
+    detail::scalarRows(f, w, inputs, rows, values, gradients, output, 0);
 }
 
 } // namespace adjointforge

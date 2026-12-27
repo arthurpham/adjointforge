@@ -1,6 +1,7 @@
 #pragma once
 
 #include "detail/tangent.hpp"
+#include "detail/pullback.hpp"
 #include <algorithm>
 #include <initializer_list>
 #include <limits>
@@ -68,6 +69,7 @@ public:
 
 class Function {
     friend class Tape;
+    friend class Accelerator;
     friend Function optimize(const Function&);
     using Index = detail::Index;
     using State = Workspace::State;
@@ -88,7 +90,6 @@ class Function {
     }
 
     void propagate(Workspace& w) const {
-        using detail::Op;
         const auto& nodes = program_->nodes;
         const auto& v = w.values_;
         auto& adj = w.adjoints_;
@@ -99,51 +100,7 @@ class Function {
             const auto& n = nodes[i];
             const double d = adj[i];
             if (d == 0.0 || !n.active) continue;
-            const auto a = n.a, b = n.b;
-            // Identical operands cancel exactly. Accumulating each term can
-            // erase an existing gradient or overflow before cancellation.
-            if (a == b && (n.op == Op::sub || n.op == Op::div)) continue;
-            switch (n.op) {
-            case Op::input:
-            case Op::constant: break;
-            case Op::unary:
-                add(a, detail::unaryPullback(n.unary, v[a], v[i], d));
-                break;
-            case Op::compare: break;
-            case Op::choose: add(v[a] != 0.0 ? b : n.c, d); break;
-            case Op::fused:
-                // Combine repeated operands before touching accumulated
-                // adjoints. Large opposite terms can erase a small gradient.
-                if (a == n.c && b == n.c) {
-                    add(a, d * (2.0 * v[a] + 1.0));
-                } else if (a == n.c) {
-                    add(a, std::fma(d, v[b], d));
-                    add(b, d * v[a]);
-                } else if (b == n.c) {
-                    add(a, d * v[b]);
-                    add(b, std::fma(d, v[a], d));
-                } else {
-                    add(a, d * v[b]);
-                    add(b, d * v[a]);
-                    add(n.c, d);
-                }
-                break;
-            case Op::binary: {
-                if (a == b && n.binary == detail::Binary::angle) break;
-                const auto partials = detail::binaryPullback(n.binary, v[a], v[b], v[i], d,
-                                                             nodes[b].active);
-                add(a, partials.first);
-                add(b, partials.second);
-                break;
-            }
-            case Op::add: add(a, d); add(b, d); break;
-            case Op::sub: add(a, d); add(b, -d); break;
-            case Op::mul: add(a, d * v[b]); add(b, d * v[a]); break;
-            case Op::div:
-                add(a, d / v[b]);
-                add(b, -detail::denominatorContribution(d, v[a], v[b], v[i]));
-                break;
-            }
+            detail::pullback(nodes, i, v, d, add);
         }
         w.state_ = State::gradients;
     }
