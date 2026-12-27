@@ -79,3 +79,6 @@ derivatives and compares scalar, SIMD and native execution.
 The [projection benchmark](compact.md) compares ordinary value-only replay
 and a compact plan for a 30-year daily insurance model. It reports per-worker
 scratch, shared mapping storage, setup cost and replay time.
+
+See the [plan cache benchmark](cache.md) to compare preparation cost
+and cache hits for both first- and second-order plans.

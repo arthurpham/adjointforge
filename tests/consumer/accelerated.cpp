@@ -19,11 +19,13 @@ int main() try {
     auto scratch = cache.get(f, adjointforge::Backend::automatic,
                              adjointforge::Compilation::jit).createWorkspace();
     if (cache.stats().hits != 1) return 7;
-    cache.clear();
     std::vector<double> inputs(17, 3.0), values(17), gradients(17);
-    adjointforge::HvpAccelerator hvp(f, adjointforge::Backend::automatic,
-                                      adjointforge::Compilation::jit);
-    auto hw = hvp.createWorkspace();
+    const auto hvp = cache.getHvp(f, adjointforge::Backend::automatic,
+                                  adjointforge::Compilation::jit);
+    auto hw = cache.getHvp(f, adjointforge::Backend::automatic,
+                           adjointforge::Compilation::jit).createWorkspace();
+    if (cache.stats().hits != 2 || cache.stats().entries != 2) return 11;
+    cache.clear();
     std::vector<double> products(17);
     std::vector<double> matrix(1);
     hvp.hessian(hw, {4}, matrix);

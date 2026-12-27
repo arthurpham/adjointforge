@@ -1,6 +1,6 @@
 #include "pricing.hpp"
 #include <adjointforge/cache.hpp>
-#include <adjointforge/second_order.hpp>
+#include <adjointforge/hvp.hpp>
 #include <adjointforge/serialization.hpp>
 #include <stdexcept>
 #include <utility>
@@ -16,7 +16,7 @@ Bytes recordPortfolio() {
 
 struct Portfolio::Impl {
     af::Function function;
-    af::AcceleratorCache plans{1};
+    af::AcceleratorCache plans{2};
     explicit Impl(const Bytes& data)
         : function(af::deserialize(data, {1000, 3, 1, 20000})) {
         if (function.inputCount() != 3 || function.outputCount() != 1)
@@ -27,15 +27,14 @@ struct Portfolio::Impl {
 struct Session::Impl {
     af::Accelerator plan;
     af::BatchWorkspace batch;
-    af::SecondOrder model;
-    af::SecondOrderWorkspace scratch;
-    std::vector<double> input, gradient, product;
-    const std::vector<double> direction{0, 0, 1};
+    af::HvpAccelerator hvp;
+    af::HvpWorkspace scratch;
 
     Impl(const af::Function& f, af::AcceleratorCache& cache)
         : plan(cache.get(f, af::Backend::automatic, af::Compilation::jit)),
-          batch(plan.createWorkspace()), model(f), scratch(model.createWorkspace()),
-          input(3), gradient(3), product(3) {}
+          batch(plan.createWorkspace()),
+          hvp(cache.getHvp(f, af::Backend::automatic, af::Compilation::jit)),
+          scratch(hvp.createWorkspace()) {}
 };
 
 Portfolio::Portfolio(const Bytes& data) : model_(std::make_shared<Impl>(data)) {}
@@ -53,12 +52,17 @@ void Session::evaluate(const std::vector<double>& inputs, std::vector<double>& p
     state_->plan.evaluate(state_->batch, inputs, prices.size(), prices, &gradients);
 }
 
+void Session::evaluateHvp(const std::vector<double>& inputs, const std::vector<double>& shocks,
+                          std::vector<double>& prices, std::vector<double>& gradients,
+                          std::vector<double>& products) {
+    state_->hvp.evaluate(state_->scratch, inputs, shocks, prices.size(), prices, gradients, products);
+}
+
 RateRisk Session::rateRisk(double first, double second, double rate) {
-    auto& s = *state_;
-    s.input[0] = first;
-    s.input[1] = second;
-    s.input[2] = rate;
-    const double price = s.model.evaluate(s.scratch, s.input, s.direction, s.gradient, s.product);
-    return {price, s.gradient[2], s.product[2]};
+    const double point[]{first, second, rate}, direction[]{0, 0, 1};
+    double price{}, gradient[3]{}, product[3]{};
+    const af::BatchView row{1, {point, 3}, {&price, 1}};
+    state_->hvp.evaluate(state_->scratch, row, {direction, 3}, {gradient, 3}, {product, 3});
+    return {price, gradient[2], product[2]};
 }
 } // namespace pricing

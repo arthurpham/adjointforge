@@ -2,7 +2,7 @@
 #include <adjointforge/compact.hpp>
 #include <adjointforge/batch.hpp>
 #ifdef AF_TEST_ACCELERATION
-#include <adjointforge/hvp.hpp>
+#include <adjointforge/cache.hpp>
 #endif
 #include <cstddef>
 #include <cstdlib>
@@ -71,10 +71,11 @@ int main() {
 #ifdef AF_TEST_ACCELERATION
     const adjointforge::Accelerator accelerated(f);
     auto scratch = accelerated.createWorkspace();
-    const adjointforge::Accelerator native(f, adjointforge::Backend::automatic,
-                                          adjointforge::Compilation::jit);
-    const adjointforge::HvpAccelerator hvp(f, adjointforge::Backend::automatic,
-                                          adjointforge::Compilation::jit);
+    adjointforge::AcceleratorCache plans(2);
+    constexpr auto target = adjointforge::Backend::automatic;
+    constexpr auto mode = adjointforge::Compilation::jit;
+    const auto native = plans.get(f, target, mode);
+    const auto hvp = plans.getHvp(f, target, mode);
     auto hwork = hvp.createWorkspace();
     std::vector<double> selected(17), products(34);
     auto prepared = native.createWorkspace();
@@ -120,7 +121,10 @@ int main() {
     adjointforge::evaluateBatch(f, w, inputs, 2, values, &gradients);
     if (values[2] != 12 || gradients[0] != 2 || gradients[3] != 3) return 1;
 #ifdef AF_TEST_ACCELERATION
-    hvp.hessian(hwork, point, matrix);
+    // A hit moves the entry to the front without allocating a new list node.
+    plans.get(f, target, mode).evaluate(prepared, scenarios, 17, prices);
+    plans.getHvp(f, target, mode).hessian(hwork, point, matrix);
+    if (plans.stats().hits != 2 || prices[0] != 9) return 1;
     if (matrix[0] != 0 || matrix[1] != 1 || matrix[2] != 1 || matrix[3] != 0) return 1;
     hvp.evaluate(hwork, scenarios, scenarios, 17, selected, deltas, products);
     if (selected[0] != 9 || products[0] != 3 || products[33] != 3) return 1;

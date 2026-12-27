@@ -1,6 +1,7 @@
 #include <adjointforge/cache.hpp>
 #include <list>
 #include <mutex>
+#include <variant>
 
 namespace adjointforge {
 
@@ -11,7 +12,7 @@ struct AcceleratorCache::State {
         const detail::Program* program;
         Backend backend;
         Compilation mode;
-        Accelerator accelerator;
+        std::variant<Accelerator, HvpAccelerator> plan;
     };
 
     const std::size_t maxEntries, maxCodeBytes;
@@ -20,40 +21,53 @@ struct AcceleratorCache::State {
     AcceleratorCacheStats stats;
 
     State(std::size_t entries, std::size_t bytes) : maxEntries(entries), maxCodeBytes(bytes) {}
+
+    template<class Plan>
+    Plan get(const Function& function, Backend backend, Compilation mode);
 };
 
 AcceleratorCache::AcceleratorCache(std::size_t maxEntries, std::size_t maxCodeBytes)
     : state_(std::make_unique<State>(maxEntries, maxCodeBytes)) {}
 AcceleratorCache::~AcceleratorCache() = default;
 
-Accelerator AcceleratorCache::get(const Function& f, Backend backend, Compilation mode) {
-    auto& s = *state_;
-    // Serialize construction as well as lookup so concurrent cold requests
-    // retain only one copy of generated code. Evaluation takes no cache lock.
-    std::lock_guard<std::mutex> lock(s.mutex);
+template<class Plan>
+Plan AcceleratorCache::State::get(const Function& f, Backend backend, Compilation mode) {
+    // Serialize construction and lookup so concurrent cold requests share
+    // generated code. The type of the stored plan is part of the key.
+    std::lock_guard<std::mutex> lock(mutex);
     const auto* key = f.program_.get();
-    for (auto it = s.recent.begin(); it != s.recent.end(); ++it) {
-        if (it->program == key && it->backend == backend && it->mode == mode) {
-            s.recent.splice(s.recent.begin(), s.recent, it);
-            ++s.stats.hits;
-            return it->accelerator;
+    for (auto it = recent.begin(); it != recent.end(); ++it) {
+        if (it->program != key || it->backend != backend || it->mode != mode) continue;
+        if (const auto* plan = std::get_if<Plan>(&it->plan)) {
+            recent.splice(recent.begin(), recent, it);
+            ++stats.hits;
+            return *plan;
         }
     }
-    ++s.stats.misses;
-    Accelerator result(f, backend, mode);
+    ++stats.misses;
+    Plan result(f, backend, mode);
     const auto bytes = result.codeBytes();
-    if (!s.maxEntries || bytes > s.maxCodeBytes) return result;
+    if (!maxEntries || bytes > maxCodeBytes) return result;
 
     // Insert before evicting so a failed allocation leaves old entries valid.
-    s.recent.push_front({key, backend, mode, result});
-    while (s.recent.size() > s.maxEntries || s.stats.codeBytes > s.maxCodeBytes - bytes) {
-        s.stats.codeBytes -= s.recent.back().accelerator.codeBytes();
-        s.recent.pop_back();
-        ++s.stats.evictions;
+    recent.push_front({key, backend, mode, result});
+    while (recent.size() > maxEntries || stats.codeBytes > maxCodeBytes - bytes) {
+        stats.codeBytes -= std::visit([](const auto& plan) { return plan.codeBytes(); },
+                                      recent.back().plan);
+        recent.pop_back();
+        ++stats.evictions;
     }
-    s.stats.codeBytes += bytes;
-    s.stats.entries = s.recent.size();
+    stats.codeBytes += bytes;
+    stats.entries = recent.size();
     return result;
+}
+
+Accelerator AcceleratorCache::get(const Function& f, Backend backend, Compilation mode) {
+    return state_->get<Accelerator>(f, backend, mode);
+}
+
+HvpAccelerator AcceleratorCache::getHvp(const Function& f, Backend backend, Compilation mode) {
+    return state_->get<HvpAccelerator>(f, backend, mode);
 }
 
 AcceleratorCacheStats AcceleratorCache::stats() const {

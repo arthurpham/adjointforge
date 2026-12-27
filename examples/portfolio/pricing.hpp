@@ -36,6 +36,10 @@ public:
     // Each input row is [cash at year one, cash at year two, annual rate].
     void evaluate(const std::vector<double>& inputs, std::vector<double>& prices,
                   std::vector<double>& gradients);
+    // Shocks and products use the same three columns as inputs and gradients.
+    void evaluateHvp(const std::vector<double>& inputs, const std::vector<double>& shocks,
+                     std::vector<double>& prices, std::vector<double>& gradients,
+                     std::vector<double>& products);
     RateRisk rateRisk(double first, double second, double rate);
 };
 } // namespace pricing
