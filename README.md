@@ -16,6 +16,7 @@ The API is still evolving. Pin the source revision when integrating a model.
 
 - [Unary math](docs/math.md), [binary math](docs/binary.md) and [conditional payoffs](docs/selection.md)
 - [Directional derivatives](docs/jvp.md), [Jacobians](docs/jacobian.md) and [batch evaluation](docs/batch.md)
+- [Caller-owned C++ arrays](docs/batch.md#caller-owned-arrays) and [parallel evaluation](docs/parallel.md)
 - [Portfolio sensitivities](docs/batch.md#portfolio-gradients-with-one-reverse-sweep-per-row) and [multi-output benchmarks](benchmarks/portfolio.md)
 - [Graph optimization](docs/optimization.md) and [performance measurement](benchmarks/README.md)
 

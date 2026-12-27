@@ -76,6 +76,8 @@ int main() {
     std::vector<double> scenarios(34, 3.0), prices(34), deltas(34);
 #endif
     const std::vector<double> seeds{1.0, 2.0, 2.0, -1.0};
+    const adjointforge::BatchView batch{2, {inputs.data(), inputs.size()}, {values.data(), values.size()}};
+    const adjointforge::BufferView risk{gradients.data(), gradients.size()};
     const auto before = allocations;
     for (int i = 1; i <= 1000; ++i) {
         w.setInputs({double(i), 3.0});
@@ -90,6 +92,8 @@ int main() {
         f.reverse(w, {1.0, 2.0});
         if (w.gradient(0) != 5.0 || w.gradient(1) != i + 2.0) return 1;
     }
+    adjointforge::evaluateBatchVjp(f, w, batch, {seeds.data(), seeds.size()}, risk);
+    if (gradients[0] != 4 || gradients[3] != 5) return 1;
     adjointforge::evaluateBatchVjp(f, w, inputs, 2, values, seeds, gradients);
     if (gradients[0] != 4 || gradients[1] != 3 || gradients[2] != 7 || gradients[3] != 5) return 1;
     adjointforge::evaluateBatch(f, lean, inputs, 2, values);
@@ -98,6 +102,9 @@ int main() {
 #ifdef AF_TEST_ACCELERATION
     accelerated.evaluate(scratch, scenarios, 17, prices, &deltas);
     if (prices[0] != 9 || deltas[33] != 3) return 1;
+    const adjointforge::BatchView packed{17, {scenarios.data(), 34}, {prices.data(), 34}};
+    native.evaluateVjp(prepared, packed, packed.inputs, {deltas.data(), 34});
+    if (prices[0] != 9 || deltas[33] != 12) return 1;
     native.evaluate(forward, scenarios, 17, prices);
     if (prices[0] != 9 || prices[33] != 6) return 1;
     native.evaluateVjp(prepared, scenarios, 17, prices, scenarios, deltas);

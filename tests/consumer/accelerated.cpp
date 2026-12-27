@@ -1,7 +1,10 @@
 #include <adjointforge/parallel.hpp>
+#include <cstdint>
 #include <vector>
+#include <iostream>
+#include <exception>
 
-int main() {
+int main() try {
     adjointforge::Recorder recorder;
     auto x = recorder.input();
     const adjointforge::Accelerator a(recorder.finalize(x * x), adjointforge::Backend::automatic,
@@ -12,6 +15,7 @@ int main() {
     auto scratch = a.createWorkspace();
     std::vector<double> inputs(17, 3.0), values(17), gradients(17);
     a.evaluate(scratch, inputs, 17, values, &gradients);
+    if (values.front() != 9.0 || gradients.back() != 6.0) return 4;
     adjointforge::ParallelEvaluator pool(a, 2, adjointforge::WorkspaceMode::valuesAndGradients, 1);
     inputs.assign(17, 4.0);
     pool.evaluate(inputs, inputs.size(), values, &gradients);
@@ -20,4 +24,17 @@ int main() {
     const std::vector<double> weights(inputs.size(), -2.0);
     pool.evaluateVjp(inputs, inputs.size(), values, weights, gradients);
     if (gradients.front() != -16.0 || gradients.back() != -16.0) return 3;
+    const double data[] = {3.0, 4.0};
+    double prices[2]{}, risk[2]{};
+    const adjointforge::BatchView batch{2, {data, 2}, {prices, 2}};
+    std::cout << "Local array byte offsets modulo 8 = "
+              << reinterpret_cast<std::uintptr_t>(data) % 8 << " "
+              << reinterpret_cast<std::uintptr_t>(prices) % 8 << " "
+              << reinterpret_cast<std::uintptr_t>(risk) % 8 << std::endl;
+    pool.evaluateVjp(batch, batch.inputs, {risk, 2});
+    if (prices[0] != 9.0 || prices[1] != 16.0 || risk[0] != 18.0 || risk[1] != 32.0) return 5;
+    return 0;
+} catch (const std::exception& e) {
+    std::cerr << "Installed acceleration consumer failed with " << e.what() << '\n';
+    return 6;
 }
