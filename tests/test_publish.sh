@@ -22,14 +22,14 @@ gh() {
     "api --paginate")
       if [[ $scenario == existing ]]; then echo "$GITHUB_REF_NAME"; fi ;;
     "release create")
-      [[ "$3" == "$GITHUB_REF_NAME" && "$*" == *" --verify-tag --draft "* ]] || exit 1
+      [[ "$3" == "$GITHUB_REF_NAME" && "$*" == *" --verify-tag --draft --target $GITHUB_SHA "* ]] || exit 1
       mkdir draft
       cp "${@: -5}" draft/ ;;
     "release download")
       cp -r draft verified
       if [[ $scenario == damaged ]]; then echo bad >> verified/SHA256SUMS; fi ;;
     "release edit")
-      [[ "$3" == "$GITHUB_REF_NAME" && "$*" == *" --draft=false" ]] || exit 1
+      [[ "$3" == "$GITHUB_REF_NAME" && "$*" == *" --target $GITHUB_SHA --draft=false" ]] || exit 1
       touch published ;;
     *) echo "Unexpected gh invocation" >&2; exit 1 ;;
   esac

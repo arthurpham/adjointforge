@@ -189,7 +189,7 @@ jobs:
             echo "A release or draft already exists for $tag" >&2
             exit 1
           fi
-          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --target "$GITHUB_SHA" \
             --title "AdjointForge ${tag#v}" --generate-notes "${files[@]}"
           gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir verified
           [[ $(find verified -type f | wc -l) -eq ${#files[@]} ]]
@@ -197,7 +197,7 @@ jobs:
             cmp "$file" "verified/$file"
           done
           check_tag
-          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft=false
 
   release_checks:
     runs-on: ubuntu-24.04
