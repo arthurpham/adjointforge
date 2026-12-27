@@ -70,3 +70,43 @@ selection must have valid forward values.
 
 The widest backend can lose to a narrower one on some CPUs or small batches.
 Use the [benchmark](../benchmarks/acceleration.md) with representative data.
+
+## Optional just-in-time compilation
+
+Add `-DADJOINTFORGE_ENABLE_JIT=ON` to the configure command above. Both the
+build option and the per-model request below are required. The header-only
+library and default interpreter never allocate executable memory.
+
+```cpp
+// Given a finalized af::Function f
+const af::Accelerator model(f, af::Backend::automatic, af::Compilation::jit);
+auto scratch = model.createWorkspace();
+std::cout << af::backendName(model.backend()) << " "
+          << model.compiled() << " " << model.codeBytes() << '\n';
+```
+
+Construction generates native code for contiguous sequences of packed
+addition, subtraction, multiplication and negation in both sweeps, plus
+division and square root in the forward sweep. The same workspace connects
+these regions to the interpreter, including its checked math functions.
+`compiled()` means at least one region was emitted. `codeBytes()` includes
+padding and excludes workspace and page rounding. Keep the accelerator alive
+across batches to amortize setup. Copies share the plan and its code pages.
+The workspace includes one extra packed slot for signs in each buffer.
+
+Native code is supported on Windows x86 and x64 and Linux x64. Code pages
+are written first and switched to read/execute before use. The generator
+uses fixed instructions and checked offsets into workspace arrays. Values
+and literals remain in those arrays. If the OS denies executable memory,
+the host lacks an eligible backend, the function has no supported arithmetic,
+or the plan exceeds the 16 MiB code budget or signed 32-bit displacement
+range, evaluation uses the resolved interpreter. Builds without the JIT also
+accept a JIT request and return `false` from `compiled()`. Keep compilation
+disabled in environments that prohibit dynamic code.
+
+Use the default floating-point environment with exceptions masked, round to
+nearest, and gradual underflow. SIMD and generated instructions can set
+floating-point status flags before replay identifies an invalid row. Avoid
+fast-math when compiling models. During testing on a compatible x86 host,
+`-DADJOINTFORGE_REQUIRE_JIT_TEST=ON` makes the test fail if actual code
+generation is missing on SSE2 or another available vector backend.

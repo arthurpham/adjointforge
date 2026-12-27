@@ -4,7 +4,8 @@
 int main() {
     adjointforge::Recorder recorder;
     auto x = recorder.input();
-    const adjointforge::Accelerator a(recorder.finalize(x * x));
+    const adjointforge::Accelerator a(recorder.finalize(x * x), adjointforge::Backend::automatic,
+                                      adjointforge::Compilation::jit);
     auto scratch = a.createWorkspace();
     std::vector<double> inputs(17, 3.0), values(17), gradients(17);
     a.evaluate(scratch, inputs, 17, values, &gradients);

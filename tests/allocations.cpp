@@ -68,6 +68,9 @@ int main() {
 #ifdef AF_TEST_ACCELERATION
     const adjointforge::Accelerator accelerated(f);
     auto scratch = accelerated.createWorkspace();
+    const adjointforge::Accelerator native(f, adjointforge::Backend::automatic,
+                                          adjointforge::Compilation::jit);
+    auto prepared = native.createWorkspace();
     std::vector<double> scenarios(34, 3.0), prices(34), deltas(34);
 #endif
     const auto before = allocations;
@@ -88,6 +91,8 @@ int main() {
     if (values[2] != 12 || gradients[0] != 2 || gradients[3] != 3) return 1;
 #ifdef AF_TEST_ACCELERATION
     accelerated.evaluate(scratch, scenarios, 17, prices, &deltas);
+    if (prices[0] != 9 || deltas[33] != 3) return 1;
+    native.evaluate(prepared, scenarios, 17, prices, &deltas);
     if (prices[0] != 9 || deltas[33] != 3) return 1;
 #endif
     const auto extra = allocations - before;

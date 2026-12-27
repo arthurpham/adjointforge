@@ -8,6 +8,8 @@ namespace adjointforge {
 // provides the ordinary Function and evaluateBatch APIs.
 enum class Backend { automatic, scalar, sse2, avx2, avx512 };
 
+enum class Compilation { interpret, jit };
+
 bool isAvailable(Backend target) noexcept;
 const char* backendName(Backend target) noexcept;
 
@@ -27,10 +29,13 @@ public:
 class Accelerator {
     std::shared_ptr<const detail::Execution> plan_;
 public:
-    explicit Accelerator(const Function& function, Backend requested = Backend::automatic);
+    explicit Accelerator(const Function& function, Backend requested = Backend::automatic,
+                         Compilation mode = Compilation::interpret);
     Accelerator(const Accelerator&) = default;
     Accelerator& operator=(const Accelerator&) = default;
 
+    bool compiled() const noexcept;
+    std::size_t codeBytes() const noexcept;
     Backend backend() const noexcept;
     std::size_t width() const noexcept;
     BatchWorkspace createWorkspace() const;

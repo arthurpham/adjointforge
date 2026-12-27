@@ -16,7 +16,18 @@ inline void runPacked(const Block& block) {
         if (!Ops::finite(x)) throw std::overflow_error("Nonfinite SIMD result");
         Ops::store(dest, x);
     };
+    const Span* next = block.native ? block.native->forward.data() : nullptr;
     for (Index i = p.inputs; i < p.nodes.size(); ++i) {
+        if (next && i == next->begin) {
+            next->run(v, nullptr);
+            // An invalid temporary can be hidden by a later operation
+            // such as a reciprocal. Check the full region before continuing.
+            for (Index k = i; k < next->end; ++k)
+                if (!Ops::finite(read(k))) throw std::overflow_error("Nonfinite compiled value");
+            i = next->end - 1;
+            ++next;
+            continue;
+        }
         const auto& n = nodes[i];
         double* dest = v + i * width;
         const Index a = n.a, b = n.b;
@@ -64,10 +75,18 @@ inline void runPacked(const Block& block) {
             store(ptr, Ops::add(Ops::load(ptr), delta));
         }
     };
+    next = block.native ? block.native->reverse.data() : nullptr;
     for (Index i = p.nodes.size(); i-- > p.inputs;) {
+        if (next && i + 1 == next->end) {
+            next->run(v, adj);
+            i = next->begin;
+            ++next;
+            continue;
+        }
         const auto& n = nodes[i];
         if (!n.active) continue;
         const Vec d = Ops::load(adj + i * width);
+        if (next && !Ops::finite(d)) throw std::overflow_error("Nonfinite compiled derivative");
         const Index a = n.a, b = n.b;
         switch (n.op) {
         case Op::input:
@@ -99,6 +118,13 @@ inline void runPacked(const Block& block) {
         }
         laneReverse(block, i, width);
     }
+    // Compiled updates accumulate into input and intermediate slots. An
+    // infinite intermediate need not reach any input (e.g. x - x). Once
+    // nonfinite, a slot cannot become finite through further additions.
+    if (block.native)
+        for (Index i = 0; i < p.nodes.size(); ++i)
+            if (!Ops::finite(Ops::load(adj + i * width)))
+                throw std::overflow_error("Nonfinite compiled derivative");
 }
 
 } // namespace adjointforge::detail

@@ -8,6 +8,7 @@
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <system_error>
 #include <vector>
@@ -28,7 +29,15 @@ T polynomial(T x, T y) {
     return p * q;
 }
 
-void check(const Buffer& actual, const Buffer& reference, const char* backend) {
+template<class T>
+T bond(T coupon, T rate) {
+    const auto discount = 1.0 / (1.0 + rate);
+    T pv = 100.0;
+    for (int year = 0; year < 20; ++year) pv = (pv + coupon) * discount;
+    return pv;
+}
+
+void check(const Buffer& actual, const Buffer& reference, const std::string& backend) {
     for (std::size_t i = 0; i < actual.size(); ++i) {
         if (!(std::abs(actual[i] - reference[i]) <= 1e-11 * (1.0 + std::abs(reference[i])))) {
             std::cerr << backend << " mismatch at element " << i << " expected "
@@ -44,9 +53,9 @@ void benchmark(const char* label, const af::Function& f, const Buffer& inputs, s
     auto reference = f.createWorkspace();
     af::evaluateBatch(f, reference, inputs, rows, expected, &derivatives);
     std::cout << '\n' << label << " (" << f.nodeCount() << " nodes)\n"
-              << "Backend    Setup us   Forward ns   Forward+reverse ns    Checksum\n";
+              << "Backend / mode      Code bytes    Setup us   Forward ns   Forward+reverse ns    Checksum\n";
 
-    auto measure = [&](const char* name, Clock::duration setup, auto evaluate) {
+    auto measure = [&](const std::string& name, std::size_t bytes, Clock::duration setup, auto evaluate) {
         const auto missing = std::numeric_limits<double>::quiet_NaN();
         std::fill(values.begin(), values.end(), missing);
         evaluate(nullptr);
@@ -70,8 +79,8 @@ void benchmark(const char* label, const af::Function& f, const Buffer& inputs, s
         };
         const auto forward = time(nullptr);
         const auto both = time(&gradients);
-        std::cout << std::left << std::setw(9) << name << std::right << std::fixed
-                  << std::setprecision(2) << std::setw(10)
+        std::cout << std::left << std::setw(19) << name << std::right << std::setw(11) << bytes
+                  << std::fixed << std::setprecision(2) << std::setw(12)
                   << std::chrono::duration<double, std::micro>(setup).count()
                   << std::setw(13) << forward << std::setw(21) << both
                   << "    " << std::setprecision(9) << checksum << '\n';
@@ -79,19 +88,31 @@ void benchmark(const char* label, const af::Function& f, const Buffer& inputs, s
 
     const auto start = Clock::now();
     auto workspace = f.createWorkspace();
-    measure("scalar", Clock::now() - start, [&](Buffer* gradient) {
+    const auto scalarSetup = Clock::now() - start;
+    measure("scalar", 0, scalarSetup, [&](Buffer* gradient) {
         af::evaluateBatch(f, workspace, inputs, rows, values, gradient);
     });
     for (auto target : {af::Backend::sse2, af::Backend::avx2, af::Backend::avx512}) {
-        if (!af::isAvailable(target)) continue;
-        const auto begin = Clock::now();
-        const af::Accelerator accelerator(f, target);
-        auto scratch = accelerator.createWorkspace();
-        const auto setup = Clock::now() - begin;
-        if (accelerator.backend() != target) throw std::runtime_error("Unexpected fallback");
-        measure(af::backendName(target), setup, [&](Buffer* gradient) {
-            accelerator.evaluate(scratch, inputs, rows, values, gradient);
-        });
+        const std::string backend = af::backendName(target);
+        if (!af::isAvailable(target)) {
+            std::cout << backend << " skipped (backend unavailable)\n";
+            continue;
+        }
+        for (auto mode : {af::Compilation::interpret, af::Compilation::jit}) {
+            const auto begin = Clock::now();
+            const af::Accelerator accelerator(f, target, mode);
+            auto scratch = accelerator.createWorkspace();
+            const auto setup = Clock::now() - begin;
+            if (accelerator.backend() != target) throw std::runtime_error("Unexpected fallback");
+            if (mode == af::Compilation::jit && !accelerator.compiled()) {
+                std::cout << backend << " JIT skipped (no native code generated)\n";
+                continue;
+            }
+            const auto name = backend + (accelerator.compiled() ? " JIT" : " interpreted");
+            measure(name, accelerator.codeBytes(), setup, [&](Buffer* gradient) {
+                accelerator.evaluate(scratch, inputs, rows, values, gradient);
+            });
+        }
     }
 }
 } // namespace
@@ -107,17 +128,20 @@ int main(int argc, char** argv) {
             return 2;
         }
     }
-    std::cout << rows << " scenarios per batch, " << runs << " batches per timing, "
+    std::cout << rows << " scenarios per batch, " << runs << (runs == 1 ? " batch" : " batches")
+              << " per timing, "
               << sizeof(void*) * 8 << "-bit\n";
-    Buffer variables, markets;
+    Buffer variables, bonds, markets;
     for (std::size_t i = 0; i < rows; ++i) {
         const double t = static_cast<double>(i) / rows;
         variables.insert(variables.end(), {0.15 + 0.76 * t, 0.85 - 0.75 * t});
+        bonds.insert(bonds.end(), {2.0 + 4.0 * t, 0.1 * t - 0.01});
         markets.insert(markets.end(), {80 + 40 * t, 100, 0.3 - 0.2 * t, 0.07 * t - 0.02, 0.25 + 2 * t});
     }
     af::Recorder r;
     auto x = r.input();
     auto y = r.input();
     benchmark("Polynomial", r.finalize(polynomial(x, y)), variables, runs);
+    benchmark("Coupon bond", r.finalize(bond(x, y)), bonds, runs);
     benchmark("Black-Scholes", option::record(), markets, runs);
 }

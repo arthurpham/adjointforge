@@ -1,6 +1,6 @@
 #pragma once
 
-#include <adjointforge/detail/graph.hpp>
+#include "native.hpp"
 
 namespace adjointforge::detail {
 
@@ -11,6 +11,7 @@ struct Block {
     double* values;
     double* adjoints;
     Index output;
+    const NativePlan* native;
 };
 
 void laneForward(const Block&, Index i, Index width);

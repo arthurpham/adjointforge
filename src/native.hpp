@@ -1,0 +1,29 @@
+#pragma once
+
+#include <adjointforge/detail/graph.hpp>
+#include <memory>
+
+namespace adjointforge::detail {
+
+#if defined(_WIN32) && (defined(_M_IX86) || defined(__i386__))
+using Region = void (__cdecl *)(double*, double*);
+#else
+using Region = void (*)(double*, double*);
+#endif
+
+struct Span {
+    Index begin, end; // half-open node range
+    Index offset;
+    Region run;
+};
+
+class CodeMemory;
+struct NativePlan {
+    std::shared_ptr<const CodeMemory> storage;
+    std::vector<Span> forward, reverse;
+    Index bytes = 0;
+};
+
+std::shared_ptr<const NativePlan> compileNative(const Program& p, Index lanes);
+
+} // namespace adjointforge::detail
