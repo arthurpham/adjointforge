@@ -17,6 +17,7 @@ enum class WorkspaceMode { valuesAndGradients, valuesOnly };
 // alive and can be reused after a failed forward or reverse pass.
 class Workspace {
     friend class Function;
+    friend class SecondOrder;
     using Index = detail::Index;
     enum class State { empty, inputs, values, gradients };
     State state_ = State::empty;
@@ -78,6 +79,7 @@ class Function {
     friend class Tape;
     friend class Accelerator;
     friend class AcceleratorCache;
+    friend class SecondOrder;
     friend Function optimize(const Function&);
     friend std::vector<std::uint8_t> serialize(const Function&);
     friend Function deserialize(const std::vector<std::uint8_t>&, DeserializeLimits);

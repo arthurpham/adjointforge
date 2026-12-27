@@ -10,9 +10,12 @@ namespace adjointforge::detail {
 // well-defined value but a singular derivative, e.g. sqrt(0) in an unused arm.
 // The topological sweep below replaces these marks in-place with tangents.
 inline void markPaths(const Program& p, const std::vector<double>& v,
-                      std::vector<double>& d) {
+                      std::vector<double>& d, const Index* selected = nullptr) {
     std::fill(d.begin(), d.end(), 0.0);
-    for (Index output : p.outputs) d[output] = 1.0;
+    if (selected) d[*selected] = 1.0;
+    else {
+        for (Index output : p.outputs) d[output] = 1.0;
+    }
     for (Index i = p.nodes.size(); i-- > p.inputs;) {
         const auto& n = p.nodes[i];
         if (!d[i] || !n.active || n.op == Op::compare) continue;

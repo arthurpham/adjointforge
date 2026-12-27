@@ -17,6 +17,7 @@ The API is still evolving. Pin the source revision when integrating a model.
 
 - [Unary math](docs/math.md), [binary math](docs/binary.md) and [conditional payoffs](docs/selection.md)
 - [Directional derivatives](docs/jvp.md), [Jacobians](docs/jacobian.md) and [batch evaluation](docs/batch.md)
+- [Hessian-vector products and dense Hessians](docs/second_order.md) and [curve risk benchmark](benchmarks/second_order.md)
 - [Caller-owned C++ arrays](docs/batch.md#caller-owned-arrays) and [parallel evaluation](docs/parallel.md)
 - [Streaming Monte Carlo](benchmarks/monte_carlo.md) with pathwise option sensitivities
 - [Portfolio sensitivities](docs/batch.md#portfolio-gradients-with-one-reverse-sweep-per-row) and [multi-output benchmarks](benchmarks/portfolio.md)
