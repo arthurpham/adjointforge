@@ -70,8 +70,21 @@ inline void packedTangents(const Block& block, double* d, Index column, bool nat
                 }
                 laneTangent(block, i, width, d);
                 continue;
-            case Op::binary:
             case Op::fused:
+                if constexpr (width > 2) {
+                    if (Ops::hasFma()) {
+                        // Match the nested rounding order of tangentNode.
+                        if (a == n.c && b == n.c)
+                            value = Ops::mul(t(a), Ops::add(Ops::add(v(a), v(a)), Ops::splat(1.0)));
+                        else if (a == n.c)
+                            value = Ops::fused(t(b), v(a), Ops::fused(t(a), v(b), t(a)));
+                        else
+                            value = Ops::fused(t(a), v(b), Ops::fused(t(b), v(a), t(n.c)));
+                        break;
+                    }
+                }
+                [[fallthrough]];
+            case Op::binary:
                 laneTangent(block, i, width, d);
                 continue;
             }
