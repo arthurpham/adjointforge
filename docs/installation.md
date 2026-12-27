@@ -104,8 +104,10 @@ runtime to deploy. Rebuild consumers when you change the headers. CMake
 reports the development version as 0.1.0. Pin a commit or archive checksum
 to distinguish development snapshots with the same version.
 
-On each supported target CI builds the ZIP, extracts and moves the package,
-then builds and runs a separate consumer against the relocated installation.
+CI tests the header-only ZIP with a standalone Linux consumer. It also
+builds a compiled ZIP on each supported target, relocates the installation,
+then builds and runs a separate consumer against it. The [verified
+bundle](releases.md) contains the four tested ZIPs and their checksums.
 
 ## Use a tested acceleration package
 
