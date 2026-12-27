@@ -30,6 +30,9 @@ jobs:
       - run: ctest --test-dir build -C Release --output-on-failure --no-tests=error
       - name: Log available SIMD and JIT results
         run: ctest --test-dir build -C Release --verbose -R "^(jit|acceleration_validation|curve_validation)$"
+      - name: Measure and verify the acceleration benchmarks
+        if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+        run: cmake --build build --config Release --target adjointforge_measure
       - name: Create the compiled package
         working-directory: build
         run: cpack -C Release -G ZIP
