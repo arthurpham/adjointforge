@@ -75,7 +75,19 @@ inline void runPacked(const Block& block) {
     if (!adj) return;
     const Vec zero = Ops::splat(0.0);
     for (Index k = 0; k < p.nodes.size(); ++k) Ops::store(adj + k * width, zero);
-    Ops::store(adj + p.outputs[block.output] * width, Ops::splat(1.0));
+    if (block.seeds) {
+        // Several output indices may refer to a single graph node. Accumulate
+        // in declaration order, checking intermediate sums just like reverse().
+        for (Index k = 0; k < p.outputs.size(); ++k) {
+            auto* slot = adj + p.outputs[k] * width;
+            for (Index j = 0; j < width; ++j) {
+                const auto seed = inputValue(block.seeds[j * p.outputs.size() + k]);
+                slot[j] = checked(slot[j] + seed);
+            }
+        }
+    } else {
+        Ops::store(adj + p.outputs[block.output] * width, Ops::splat(1.0));
+    }
     auto add = [&](Index k, Vec delta) {
         if (nodes[k].active) {
             double* ptr = adj + k * width;

@@ -57,3 +57,51 @@ On successful nonempty calls the workspace contains the final row.
 The helper starts no threads. To process independent batches in parallel,
 share the immutable function and give each worker its own workspace and
 output buffers.
+
+## Portfolio gradients with one reverse sweep per row
+
+When a model returns several prices, pass their positions as output weights
+(seeds) to obtain the gradient of the weighted sum. For each row the result
+is the vector–Jacobian product `seedsᵀ J`. Positions are held constant and
+can differ across scenarios. This avoids forming the entire Jacobian.
+
+```cpp
+#include <adjointforge/batch.hpp>
+
+int main() {
+    namespace af = adjointforge;
+    af::Recorder r;
+    auto x = r.input();
+    auto f = r.finalize({x * x, x + 1.0});
+    auto workspace = f.createWorkspace();
+    std::vector<double> inputs{3.0, 4.0};
+    std::vector<double> weights{2.0, -1.0, 0.5, 3.0};
+    std::vector<double> values(4), gradients(2);
+    af::evaluateBatchVjp(f, workspace, inputs, 2, values, weights, gradients);
+    return gradients[0] == 11.0 && gradients[1] == 7.0 ? 0 : 1;
+}
+```
+
+All buffers are row-major. Use `rows * f.outputCount()` elements for both
+weights and values, and `rows * f.inputCount()` for inputs and gradients.
+Values still contain all individual prices. The first example row returns
+9 and 4, with combined derivative `2 * (2 * 3) - 1 = 11`. Duplicate outputs
+accumulate weights in output order. Zero weights can suppress singular
+derivatives, but every forward value must be valid.
+
+With the [compiled extension](acceleration.md), the two equivalent calls are
+
+```cpp
+model.evaluateVjp(scratch, inputs, rows, values, weights, gradients);
+pool.evaluateVjp(inputs, rows, values, weights, gradients);
+```
+
+Use a derivative-capable workspace or [worker pool](parallel.md). Weights
+and inputs are read-only and may share storage. Neither destination may
+alias any other buffer. Shape and alias errors leave destinations untouched.
+Nonfinite weights and overflowing accumulated weights use the same failed-row
+and NaN suffix rules as other numerical errors. Differentiate a product
+inside the recorded model if the weights themselves depend on the inputs.
+
+See the [portfolio benchmark](../benchmarks/portfolio.md) for a 12-bond
+example with an independent check of each sensitivity.

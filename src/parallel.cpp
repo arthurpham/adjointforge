@@ -11,12 +11,7 @@ namespace detail {
 
 struct ParallelState {
     using Buffer = std::vector<double>;
-    struct Job {
-        const Buffer& inputs;
-        Buffer& values;
-        Buffer* gradients;
-        Index output;
-    };
+    using Job = BatchRequest;
     struct Worker {
         BatchWorkspace scratch;
         Index begin = 0, end = 0;
@@ -67,8 +62,7 @@ struct ParallelState {
     void execute(Worker& worker, const Job& job) noexcept {
         worker.error = nullptr;
         try {
-            model.evaluateRange(worker.scratch, job.inputs, worker.begin, worker.end,
-                                job.values, job.gradients, job.output);
+            model.evaluateRange(worker.scratch, job, worker.begin, worker.end);
         } catch (...) {
             worker.error = std::current_exception();
         }
@@ -90,8 +84,7 @@ struct ParallelState {
 
     void evaluate(const Job& job, Index rows) {
         std::lock_guard<std::mutex> call(calls);
-        model.validate(workers.front().scratch, job.inputs, rows, job.values,
-                       job.gradients, job.output);
+        model.validate(workers.front().scratch, job, rows);
         const auto width = model.width();
         const auto blocks = rows / width;
         // Round the requested grain up to a whole vector without adding
@@ -99,8 +92,7 @@ struct ParallelState {
         const auto blocksPerWorker = 1 + (grain - 1) / width;
         const auto active = (std::min)(workers.size(), blocks / blocksPerWorker);
         if (active <= 1) {
-            model.evaluateRange(workers.front().scratch, job.inputs, 0, rows,
-                                job.values, job.gradients, job.output);
+            model.evaluateRange(workers.front().scratch, job, 0, rows);
             return;
         }
 
@@ -164,6 +156,13 @@ void ParallelEvaluator::evaluate(const std::vector<double>& inputs, std::size_t 
                                  std::size_t output) {
     if (!state_) throw std::logic_error("Moved parallel evaluator");
     state_->evaluate({inputs, values, gradients, output}, rows);
+}
+
+void ParallelEvaluator::evaluateVjp(const std::vector<double>& inputs, std::size_t rows,
+                                    std::vector<double>& values, const std::vector<double>& seeds,
+                                    std::vector<double>& gradients) {
+    if (!state_) throw std::logic_error("Moved parallel evaluator");
+    state_->evaluate({inputs, values, &gradients, 0, &seeds}, rows);
 }
 
 } // namespace adjointforge
