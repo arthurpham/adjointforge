@@ -1,4 +1,5 @@
 #include <adjointforge/parallel.hpp>
+#include <adjointforge/cache.hpp>
 #include <cstdint>
 #include <vector>
 #include <iostream>
@@ -7,12 +8,16 @@
 int main() try {
     adjointforge::Recorder recorder;
     auto x = recorder.input();
-    const adjointforge::Accelerator a(recorder.finalize(x * x), adjointforge::Backend::automatic,
-                                      adjointforge::Compilation::jit);
+    const auto f = recorder.finalize(x * x);
+    adjointforge::AcceleratorCache cache(2);
+    const auto a = cache.get(f, adjointforge::Backend::automatic, adjointforge::Compilation::jit);
 #ifdef EXPECT_JIT
     if (a.compiled() != static_cast<bool>(EXPECT_JIT)) return 2;
 #endif
-    auto scratch = a.createWorkspace();
+    auto scratch = cache.get(f, adjointforge::Backend::automatic,
+                             adjointforge::Compilation::jit).createWorkspace();
+    if (cache.stats().hits != 1) return 7;
+    cache.clear();
     std::vector<double> inputs(17, 3.0), values(17), gradients(17);
     a.evaluate(scratch, inputs, 17, values, &gradients);
     if (values.front() != 9.0 || gradients.back() != 6.0) return 4;

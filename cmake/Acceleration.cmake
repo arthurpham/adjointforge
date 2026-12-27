@@ -1,7 +1,7 @@
 option(ADJOINTFORGE_ENABLE_SIMD "Build supported x86 SIMD kernels" ON)
 
 find_package(Threads REQUIRED)
-add_library(adjointforge_acceleration STATIC src/cpu.cpp src/acceleration.cpp src/parallel.cpp)
+add_library(adjointforge_acceleration STATIC src/cpu.cpp src/acceleration.cpp src/parallel.cpp src/cache.cpp)
 add_library(AdjointForge::Acceleration ALIAS adjointforge_acceleration)
 target_link_libraries(adjointforge_acceleration PUBLIC adjointforge Threads::Threads)
 # Do not merge the baseline and specialized translation units.

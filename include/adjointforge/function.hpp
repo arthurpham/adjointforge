@@ -75,6 +75,7 @@ public:
 class Function {
     friend class Tape;
     friend class Accelerator;
+    friend class AcceleratorCache;
     friend Function optimize(const Function&);
     using Index = detail::Index;
     using State = Workspace::State;
