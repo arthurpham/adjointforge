@@ -62,6 +62,7 @@ model is loaded, then store the handles with the model. The same
 | Requested result | Prepared plan and operation |
 | --- | --- |
 | Values and gradients across scenarios | `cache.get(f, backend, mode)` and `evaluate` |
+| All prices and their changes along one shock per scenario | `cache.getJvp(f, backend, mode)` and [batch evaluation](jvp.md#batch-evaluation-with-simd-and-jit) |
 | Value, gradient and curvature along one shock per scenario | `cache.getHvp(f, backend, mode)` and [`evaluate`](hvp.md) |
 | Full Hessian at one input point | The same second-order plan and [`hessian`](hvp.md#dense-hessian-at-a-single-point) |
 | Many independent second-order scenarios on spare cores | A [`ParallelHvpEvaluator`](parallel.md#second-order-scenarios) with the second-order plan |

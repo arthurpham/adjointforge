@@ -79,6 +79,7 @@ class Function {
     friend class Tape;
     friend class Accelerator;
     friend class HvpAccelerator;
+    friend class JvpAccelerator;
     friend class ValuePlan;
     friend class CheckpointPlan;
     friend class AcceleratorCache;
@@ -160,16 +161,23 @@ public:
         if (&direction == &result || direction.size() != inputCount() ||
             result.size() != outputCount())
             throw std::invalid_argument("Invalid directional derivative buffers");
-        for (double x : direction) detail::inputValue(x);
+        directional(w, direction.data(), result.data());
+    }
+
+private:
+    // The vector API and packed fallback both validate buffer shapes first.
+    void directional(Workspace& w, const double* direction, double* result) const {
+        for (Index i = 0; i < inputCount(); ++i) detail::inputValue(direction[i]);
         w.state_ = State::values;
         auto& d = w.adjoints_;
         detail::markPaths(*program_, w.values_, d);
-        std::copy(direction.begin(), direction.end(), d.begin());
+        if (inputCount()) std::copy_n(direction, inputCount(), d.data());
         for (Index i = inputCount(); i < nodeCount(); ++i)
             d[i] = detail::checked(detail::tangent(*program_, i, w.values_, d));
         for (Index i = 0; i < outputCount(); ++i) result[i] = d[program_->outputs[i]];
     }
 
+public:
     // Full Jacobian in output-major order. Do not leave a partially
     // computed matrix looking valid if any reverse sweep fails.
     void jacobian(Workspace& w, std::vector<double>& destination) const {

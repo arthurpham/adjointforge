@@ -6,10 +6,11 @@ namespace adjointforge::detail {
 
 // Inputs and outputs are transposed only at block boundaries. Every node
 // occupies one complete vector. A null adjoint buffer requests prices only.
-struct HvpRows {
+enum class DirectionMode { hvp, dense, jvp };
+struct DirectionalRows {
     const double* directions;
     double* products;
-    bool dense = false; // Lanes represent basis columns at a single point.
+    DirectionMode mode = DirectionMode::hvp;
 };
 
 struct Block {
@@ -22,7 +23,7 @@ struct Block {
     double* rowOutputs;
     double* rowGradients;
     const double* seeds; // optional row-major output weights for this block
-    const HvpRows* hvp = nullptr;
+    const DirectionalRows* directional = nullptr;
 };
 
 void laneTangent(const Block&, Index i, Index width, double* tangent);

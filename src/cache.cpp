@@ -12,7 +12,7 @@ struct AcceleratorCache::State {
         const detail::Program* program;
         Backend backend;
         Compilation mode;
-        std::variant<Accelerator, HvpAccelerator> plan;
+        std::variant<Accelerator, HvpAccelerator, JvpAccelerator> plan;
     };
 
     const std::size_t maxEntries, maxCodeBytes;
@@ -64,6 +64,10 @@ Plan AcceleratorCache::State::get(const Function& f, Backend backend, Compilatio
 
 Accelerator AcceleratorCache::get(const Function& f, Backend backend, Compilation mode) {
     return state_->get<Accelerator>(f, backend, mode);
+}
+
+JvpAccelerator AcceleratorCache::getJvp(const Function& f, Backend backend, Compilation mode) {
+    return state_->get<JvpAccelerator>(f, backend, mode);
 }
 
 HvpAccelerator AcceleratorCache::getHvp(const Function& f, Backend backend, Compilation mode) {

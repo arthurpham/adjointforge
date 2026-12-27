@@ -103,7 +103,8 @@ is retried in scalar order to identify the failing row. Both branches of a
 selection must have valid forward values.
 
 The widest backend can lose to a narrower one on some CPUs or small batches.
-Use the [benchmark](../benchmarks/acceleration.md) with representative data.
+Use [measured backend selection](tuning.md) to retain the fastest observed
+plan or run the [benchmark](../benchmarks/acceleration.md) separately.
 
 ## Optional just-in-time compilation
 

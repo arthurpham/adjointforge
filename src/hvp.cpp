@@ -65,7 +65,7 @@ HvpWorkspace::HvpWorkspace(std::shared_ptr<const detail::Execution> plan)
 }
 
 HvpAccelerator::HvpAccelerator(const Function& f, Backend backend, Compilation mode)
-    : plan_(std::make_shared<const detail::Execution>(f, *f.program_, backend, mode, true)) {}
+    : plan_(std::make_shared<const detail::Execution>(f, *f.program_, backend, mode, detail::Sweeps::hvp)) {}
 
 Backend HvpAccelerator::backend() const noexcept { return plan_->target.backend; }
 std::size_t HvpAccelerator::width() const noexcept { return plan_->target.width; }
@@ -87,7 +87,7 @@ void HvpAccelerator::hessian(HvpWorkspace& w, const std::vector<double>& inputs,
     if (!plan_->target.kernel || inputs.empty())
         return scalar.hessian(w.scalar_, inputs, matrix, output);
     scalar.checkHessian(w.scalar_, inputs, matrix, output);
-    const detail::HvpRows dense{nullptr, matrix.data(), true};
+    const detail::DirectionalRows dense{nullptr, matrix.data(), detail::DirectionMode::dense};
     const detail::Block block{plan_->program, w.values_.data(), w.adjoints_.data(),
                               output, plan_->native.get(), inputs.data(), nullptr,
                               nullptr, nullptr, &dense};
@@ -144,7 +144,7 @@ void HvpAccelerator::evaluateRange(HvpWorkspace& w, const detail::HvpRequest& jo
             auto* g = n ? gradients.data + offset : nullptr;
             auto* h = n ? products.data + offset : nullptr;
             if (row >= scalarEnd && plan_->target.kernel && end - row >= lanes) {
-                const detail::HvpRows extra{d, h};
+                const detail::DirectionalRows extra{d, h};
                 const detail::Block block{plan_->program, w.values_.data(), w.adjoints_.data(),
                                           output, plan_->native.get(), x, batch.values.data + row,
                                           g, nullptr, &extra};

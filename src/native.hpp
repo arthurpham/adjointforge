@@ -21,10 +21,12 @@ class CodeMemory;
 struct NativePlan {
     std::shared_ptr<const CodeMemory> storage;
     std::vector<Span> forward, reverse, tangent, curvature;
-    std::vector<Index> roots; // Active square roots requiring a zero check before native reverse.
+    std::vector<Index> roots; // Active square roots requiring a zero check before native derivatives.
     Index bytes = 0;
 };
 
-std::shared_ptr<const NativePlan> compileNative(const Program& p, Index lanes, bool hvp = false);
+enum class Sweeps { firstOrder, hvp, jvp };
+std::shared_ptr<const NativePlan> compileNative(const Program& p, Index lanes,
+                                                Sweeps sweeps = Sweeps::firstOrder);
 
 } // namespace adjointforge::detail

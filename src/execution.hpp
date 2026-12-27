@@ -39,13 +39,13 @@ struct Execution {
     std::shared_ptr<const NativePlan> native;
 
     Execution(const Function& f, const Program& p, Backend request, Compilation mode,
-              bool hvp = false)
+              Sweeps sweeps = Sweeps::firstOrder)
         : function(f), program(p), target(resolve(request)) {
 #ifdef AF_ENABLE_JIT
-        if (mode == Compilation::jit && target.kernel) native = compileNative(p, target.width, hvp);
+        if (mode == Compilation::jit && target.kernel) native = compileNative(p, target.width, sweeps);
 #else
         (void)mode;
-        (void)hvp;
+        (void)sweeps;
 #endif
     }
 
@@ -67,7 +67,7 @@ struct Execution {
         return static_cast<Index>(count);
     }
 
-    void initialize(std::vector<double>& values, std::vector<double>& adjoints) const {
+    void initialize(std::vector<double>& values, double* derivatives) const {
         if (!native) return;
         // Generated regions use only slot addresses. Constants are immutable
         // across evaluations and a dedicated -0.0 vector flips sign bits.
@@ -80,8 +80,12 @@ struct Execution {
         std::fill_n(values.data() + extra, lanes, -0.0);
         // The adjoint clear stops at the last graph slot. Preserve the
         // packed unit vector across calls for log1p and tan pullbacks.
-        if (!adjoints.empty())
-            std::fill_n(adjoints.data() + extra, lanes, 1.0);
+        if (derivatives)
+            std::fill_n(derivatives + extra, lanes, 1.0);
+    }
+
+    void initialize(std::vector<double>& values, std::vector<double>& adjoints) const {
+        initialize(values, adjoints.empty() ? nullptr : adjoints.data());
     }
 };
 

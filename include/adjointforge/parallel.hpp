@@ -1,6 +1,7 @@
 #pragma once
 
 #include "hvp.hpp"
+#include "jvp.hpp"
 
 namespace adjointforge {
 
@@ -56,6 +57,27 @@ public:
                   std::size_t rows, std::vector<double>& values,
                   std::vector<double>& gradients, std::vector<double>& products,
                   std::size_t output = 0);
+};
+
+namespace detail { struct ParallelJvpState; }
+
+// Split forward-mode scenarios among persistent workers, including the caller.
+class ParallelJvpEvaluator {
+    std::unique_ptr<detail::ParallelJvpState> state_;
+    void run(const detail::JvpRequest& job);
+public:
+    ParallelJvpEvaluator(const JvpAccelerator& accelerator, std::size_t workers,
+                         std::size_t minimumRowsPerWorker = 256);
+    ~ParallelJvpEvaluator();
+    ParallelJvpEvaluator(const ParallelJvpEvaluator&) = delete;
+    ParallelJvpEvaluator& operator=(const ParallelJvpEvaluator&) = delete;
+    ParallelJvpEvaluator(ParallelJvpEvaluator&&) noexcept;
+    ParallelJvpEvaluator& operator=(ParallelJvpEvaluator&&) noexcept;
+
+    std::size_t workers() const noexcept;
+    void evaluate(BatchView batch, ConstBufferView directions, BufferView tangents);
+    void evaluate(const std::vector<double>& inputs, const std::vector<double>& directions,
+                  std::size_t rows, std::vector<double>& values, std::vector<double>& tangents);
 };
 
 } // namespace adjointforge

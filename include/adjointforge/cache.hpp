@@ -1,6 +1,7 @@
 #pragma once
 
 #include "hvp.hpp"
+#include "jvp.hpp"
 
 namespace adjointforge {
 
@@ -25,6 +26,8 @@ public:
     Accelerator get(const Function& function, Backend backend = Backend::automatic,
                     Compilation mode = Compilation::interpret);
     // Distinct plans for the same program share a single LRU and code budget.
+    JvpAccelerator getJvp(const Function& function, Backend backend = Backend::automatic,
+                          Compilation mode = Compilation::interpret);
     HvpAccelerator getHvp(const Function& function, Backend backend = Backend::automatic,
                           Compilation mode = Compilation::interpret);
     AcceleratorCacheStats stats() const;
