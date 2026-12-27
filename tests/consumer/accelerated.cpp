@@ -1,4 +1,5 @@
 #include <adjointforge/parallel.hpp>
+#include <adjointforge/serialization.hpp>
 #include <adjointforge/cache.hpp>
 #include <cstdint>
 #include <vector>
@@ -8,7 +9,7 @@
 int main() try {
     adjointforge::Recorder recorder;
     auto x = recorder.input();
-    const auto f = recorder.finalize(x * x);
+    const auto f = adjointforge::deserialize(adjointforge::serialize(recorder.finalize(x * x)));
     adjointforge::AcceleratorCache cache(2);
     const auto a = cache.get(f, adjointforge::Backend::automatic, adjointforge::Compilation::jit);
 #ifdef EXPECT_JIT
