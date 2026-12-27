@@ -12,6 +12,7 @@ file(RENAME "${unpacked}/${folder}" "${CMAKE_CURRENT_BINARY_DIR}/installed")
 foreach(path IN ITEMS
         include/adjointforge/adjointforge.hpp
         include/adjointforge/acceleration.hpp
+        include/adjointforge/tuning.hpp
         include/adjointforge/parallel.hpp
         include/adjointforge/buffer.hpp
         include/adjointforge/batch.hpp

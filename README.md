@@ -18,6 +18,7 @@ The API is still evolving. Pin the source revision when integrating a model.
 
 - [Unary math](docs/math.md), [binary math](docs/binary.md) and [conditional payoffs](docs/selection.md)
 - [Directional derivatives](docs/jvp.md), [Jacobians](docs/jacobian.md) and [batch evaluation](docs/batch.md)
+- [Measured backend selection](docs/tuning.md) and [bond benchmark](benchmarks/tuning.md)
 - [Batched second derivatives](docs/hvp.md) with [portfolio, bond and volatility benchmarks](benchmarks/hvp.md)
 - [SIMD Hessian columns](docs/hvp.md#dense-hessian-at-a-single-point) and [geometric basket benchmark](benchmarks/dense.md)
 - [Hessian-vector products and dense Hessians](docs/second_order.md) and [curve risk benchmark](benchmarks/second_order.md)

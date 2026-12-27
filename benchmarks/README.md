@@ -82,3 +82,6 @@ scratch, shared mapping storage, setup cost and replay time.
 
 See the [plan cache benchmark](cache.md) to compare preparation cost
 and cache hits for both first- and second-order plans.
+
+The [tuning benchmark](tuning.md) measures five operations on one bond
+and verifies the selected plans on a second set of curves.

@@ -2,6 +2,7 @@
 #include <adjointforge/hvp.hpp>
 #include <adjointforge/serialization.hpp>
 #include <adjointforge/cache.hpp>
+#include <adjointforge/tuning.hpp>
 #include <cstdint>
 #include <vector>
 #include <iostream>
@@ -56,6 +57,10 @@ int main() try {
               << reinterpret_cast<std::uintptr_t>(risk) % 8 << std::endl;
     pool.evaluateVjp(batch, batch.inputs, {risk, 2});
     if (prices[0] != 9.0 || prices[1] != 16.0 || risk[0] != 18.0 || risk[1] != 32.0) return 5;
+    const auto tuned = adjointforge::tuneHvp(f, inputs, inputs, inputs.size());
+    auto trial = tuned.plan.createWorkspace();
+    tuned.plan.evaluate(trial, inputs, inputs, inputs.size(), values, gradients, products);
+    if (tuned.timings.empty() || products.back() != 8.0) return 12;
     return 0;
 } catch (const std::exception& e) {
     std::cerr << "Installed acceleration consumer failed with " << e.what() << '\n';
