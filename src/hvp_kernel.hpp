@@ -118,21 +118,33 @@ inline void packedCurvature(const Block& block, Index i, const double* d, double
         (n.unary == Unary::log || n.unary == Unary::log1p || n.unary == Unary::sqrt)) {
         const Vec dx = Ops::load(d + n.a * width);
         if (Ops::allZero(dx)) return;
-        const bool root = n.unary == Unary::sqrt;
         const Index slot = n.a;
-        Vec factor = Ops::load(block.values + (root ? i : slot) * width);
-        if (n.unary == Unary::log1p) factor = Ops::add(Ops::splat(1.0), factor);
+        const Vec product = Ops::mul(seed, dx);
         // Keep the scaled scalar order of products and repeated divisions.
         // Fall back before writing if a step loses range. Even a rounded
         // zero can correspond to a recoverable nonzero curvature.
-        const Vec product = Ops::mul(seed, dx);
-        Vec term = root ? Ops::mul(Ops::splat(-0.25), product) : Ops::neg(product);
-        if (!Ops::normal(term) || Ops::anyZero(factor))
-            return laneCurvature(block, i, width, d, db);
-        for (int k = 0; k < (root ? 3 : 2); ++k) {
-            term = Ops::div(term, factor);
+        Vec term;
+        if (n.unary == Unary::sqrt) {
+            // The root rule divides by y three times. Keep all three
+            // divisions explicit, including in the Win32 AVX-512 kernel.
+            const Vec y = Ops::load(block.values + i * width);
+            term = Ops::mul(Ops::splat(-0.25), product);
+            if (!Ops::normal(term) || Ops::anyZero(y)) return laneCurvature(block, i, width, d, db);
+            term = Ops::div(term, y);
             if (!Ops::normal(term)) return laneCurvature(block, i, width, d, db);
+            term = Ops::div(term, y);
+            if (!Ops::normal(term)) return laneCurvature(block, i, width, d, db);
+            term = Ops::div(term, y);
+        } else {
+            Vec x = Ops::load(block.values + slot * width);
+            if (n.unary == Unary::log1p) x = Ops::add(Ops::splat(1.0), x);
+            term = Ops::neg(product);
+            if (!Ops::normal(term) || Ops::anyZero(x)) return laneCurvature(block, i, width, d, db);
+            term = Ops::div(term, x);
+            if (!Ops::normal(term)) return laneCurvature(block, i, width, d, db);
+            term = Ops::div(term, x);
         }
+        if (!Ops::normal(term)) return laneCurvature(block, i, width, d, db);
         add(slot, term);
         return;
     }
