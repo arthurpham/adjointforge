@@ -73,3 +73,9 @@ Hessian-vector products for tracking variance and a 12-year coupon bond.
 
 The [basket option benchmark](dense.md) computes all 1,089 second spot
 derivatives and compares scalar, SIMD and native execution.
+
+## Large forward models
+
+The [projection benchmark](compact.md) compares ordinary value-only replay
+and a compact plan for a 30-year daily insurance model. It reports per-worker
+scratch, shared mapping storage, setup cost and replay time.
