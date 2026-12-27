@@ -1,4 +1,5 @@
 #include <adjointforge/second_order.hpp>
+#include <adjointforge/compact.hpp>
 #include <adjointforge/batch.hpp>
 #ifdef AF_TEST_ACCELERATION
 #include <adjointforge/hvp.hpp>
@@ -86,6 +87,8 @@ int main() {
     const adjointforge::SecondOrder model(f);
     auto second = model.createWorkspace();
     std::vector<double> point{1, 3}, product(2);
+    const adjointforge::ValuePlan compact(f);
+    auto minimal = compact.createWorkspace();
     const auto before = allocations;
     for (int i = 1; i <= 1000; ++i) {
         point[0] = i;
@@ -109,6 +112,10 @@ int main() {
     if (gradients[0] != 4 || gradients[3] != 5) return 1;
     adjointforge::evaluateBatchVjp(f, w, inputs, 2, values, seeds, gradients);
     if (gradients[0] != 4 || gradients[1] != 3 || gradients[2] != 7 || gradients[3] != 5) return 1;
+    compact.evaluate(minimal, point, derivative);
+    if (derivative[0] != 3000 || derivative[1] != 1003) return 1;
+    compact.evaluateBatch(minimal, batch);
+    if (values[0] != 2 || values[2] != 12) return 1;
     adjointforge::evaluateBatch(f, lean, inputs, 2, values);
     adjointforge::evaluateBatch(f, w, inputs, 2, values, &gradients);
     if (values[2] != 12 || gradients[0] != 2 || gradients[3] != 3) return 1;

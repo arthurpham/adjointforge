@@ -27,6 +27,7 @@ The API is still evolving. Pin the source revision when integrating a model.
 - [C++17 pricing library example](examples/portfolio/README.md) with a standard-library public header
 - [Portfolio sensitivities](docs/batch.md#portfolio-gradients-with-one-reverse-sweep-per-row) and [multi-output benchmarks](benchmarks/portfolio.md)
 - [Saving and loading models](docs/serialization.md) and [reusing compiled plans](docs/cache.md)
+- [Compact value-only replay](docs/compact.md) and [large projection benchmark](benchmarks/compact.md)
 - [Graph optimization](docs/optimization.md) and [performance measurement](benchmarks/README.md)
 
 ## Use one calculation for pricing and risk

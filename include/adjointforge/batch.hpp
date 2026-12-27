@@ -62,10 +62,7 @@ inline BufferRange bufferRange(const double* data, Index size) {
     return {first, first + size * sizeof(double)};
 }
 
-inline void validateBatch(const Function& f, const Workspace& w, const BatchRequest& job) {
-    if (!f.accepts(w)) throw std::invalid_argument("Incompatible batch workspace");
-    if (job.gradients && !w.supportsDerivatives())
-        throw std::invalid_argument("Value-only workspace");
+inline void validateBuffers(const Function& f, const BatchRequest& job) {
     if (job.output >= f.outputCount()) throw std::out_of_range("Batch output index");
 
     const auto n = f.inputCount(), m = f.outputCount();
@@ -85,6 +82,13 @@ inline void validateBatch(const Function& f, const Workspace& w, const BatchRequ
     const auto s = job.seeds ? bufferRange(job.seeds->data, job.seeds->size) : BufferRange{};
     if (y.overlaps(x) || g.overlaps(x) || g.overlaps(y) || y.overlaps(s) || g.overlaps(s))
         throw std::invalid_argument("Batch buffers overlap a destination");
+}
+
+inline void validateBatch(const Function& f, const Workspace& w, const BatchRequest& job) {
+    if (!f.accepts(w)) throw std::invalid_argument("Incompatible batch workspace");
+    if (job.gradients && !w.supportsDerivatives())
+        throw std::invalid_argument("Value-only workspace");
+    validateBuffers(f, job);
 }
 
 inline void invalidateRows(const Function& f, Index row, Index end, const BatchRequest& job) {

@@ -1,6 +1,7 @@
 #include "model.hpp"
 #include <adjointforge/optimize.hpp>
 #include <adjointforge/second_order.hpp>
+#include <adjointforge/compact.hpp>
 #include <pricing.hpp>
 
 namespace pricing {
@@ -18,5 +19,13 @@ double rateCurvature(double cash, double rate) {
     std::vector<double> gradient(2), product(2);
     model.evaluate(workspace, {cash, rate}, {0, 1}, gradient, product);
     return product[1];
+}
+double compactPrice(double cash, double rate) {
+    static const adjointforge::ValuePlan plan(recordPrice());
+    thread_local auto workspace = plan.createWorkspace();
+    double x[] = {cash, rate};
+    double value = 0.0;
+    plan.evaluateBatch(workspace, {1, {x, 2}, {&value, 1}});
+    return value;
 }
 } // namespace pricing

@@ -9,6 +9,7 @@ bool check(double cash, double rate) {
     const auto value = pricing::price(cash, rate);
     const auto quote = pricing::priceWithRisk(cash, rate);
     return std::abs(quote.value - value) < 1e-12 &&
+           std::abs(pricing::compactPrice(cash, rate) - value) < 1e-12 &&
            std::abs(pricing::rateCurvature(cash, rate) - 4.0 * value) < 1e-12 &&
            std::abs(quote.dCash - std::exp(-2.0 * rate)) < 1e-12 &&
            std::abs(quote.dRate + 2.0 * value) < 1e-12;
