@@ -7,7 +7,8 @@ at new inputs. The double-precision core is header-only. An optional
 AVX2 or AVX-512 at runtime with scalar fallback. It also offers opt-in
 just-in-time compilation of arithmetic in the forward and reverse sweeps.
 A [reusable worker pool](docs/parallel.md) can split large batches across
-CPU cores while sharing a single compiled model.
+CPU cores while sharing a single compiled model. A [bounded cache](docs/cache.md)
+can retain plans across requests for different models.
 
 [Installation and CMake](docs/installation.md) · [Integration guide](docs/integration.md) · [MIT license](LICENSE)
 
