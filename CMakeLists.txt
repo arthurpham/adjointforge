@@ -55,6 +55,8 @@ if(BUILD_TESTING)
     adjointforge_add_test(option_risk tests/black_scholes.cpp)
     adjointforge_add_test(binary_math tests/binary.cpp)
     adjointforge_add_test(selection tests/selection.cpp)
+    adjointforge_add_test(batch tests/batch.cpp)
+    adjointforge_add_test(randomized tests/randomized.cpp)
 endif()
 
 option(ADJOINTFORGE_BUILD_EXAMPLES "Build the option pricing example" OFF)

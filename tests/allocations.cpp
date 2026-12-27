@@ -1,4 +1,4 @@
-#include <adjointforge/adjointforge.hpp>
+#include <adjointforge/batch.hpp>
 #include <cstddef>
 #include <cstdlib>
 #include <iostream>
@@ -57,6 +57,8 @@ int main() {
     const auto f = recorder.finalize({x * y, x + y});
     auto w = f.createWorkspace();
 
+    const std::vector<double> inputs{1, 2, 3, 4};
+    std::vector<double> values(4), gradients(4);
     const auto before = allocations;
     for (int i = 1; i <= 1000; ++i) {
         w.setInputs({double(i), 3.0});
@@ -67,6 +69,8 @@ int main() {
         f.reverse(w, {1.0, 2.0});
         if (w.gradient(0) != 5.0 || w.gradient(1) != i + 2.0) return 1;
     }
+    adjointforge::evaluateBatch(f, w, inputs, 2, values, &gradients);
+    if (values[2] != 12 || gradients[0] != 2 || gradients[3] != 3) return 1;
     const auto extra = allocations - before;
     if (extra != 0) {
         std::cerr << "Prepared replay allocated " << extra << " times\n";
