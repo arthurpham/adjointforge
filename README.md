@@ -1,7 +1,7 @@
 # AdjointForge
 
 A C++17 library for forward- and reverse-mode automatic differentiation.
-Record a numerical model once, then evaluate its values and first derivatives
+Record a numerical model once, then evaluate values and first and second derivatives
 at new inputs. The double-precision core is header-only. An optional
 [compiled extension](docs/acceleration.md) dispatches batches to SSE2,
 AVX2 or AVX-512 at runtime with scalar fallback. It also offers opt-in
@@ -17,6 +17,7 @@ The API is still evolving. Pin the source revision when integrating a model.
 
 - [Unary math](docs/math.md), [binary math](docs/binary.md) and [conditional payoffs](docs/selection.md)
 - [Directional derivatives](docs/jvp.md), [Jacobians](docs/jacobian.md) and [batch evaluation](docs/batch.md)
+- [Batched second derivatives](docs/hvp.md) with [portfolio and bond benchmarks](benchmarks/hvp.md)
 - [Hessian-vector products and dense Hessians](docs/second_order.md) and [curve risk benchmark](benchmarks/second_order.md)
 - [Caller-owned C++ arrays](docs/batch.md#caller-owned-arrays) and [parallel evaluation](docs/parallel.md)
 - [Streaming Monte Carlo](benchmarks/monte_carlo.md) with pathwise option sensitivities

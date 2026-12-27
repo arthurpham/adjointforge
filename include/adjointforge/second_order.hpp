@@ -27,6 +27,7 @@ public:
 
 // Forward differentiation of a reverse sweep for one selected output.
 class SecondOrder {
+    friend class HvpAccelerator;
     using Scratch = SecondOrderWorkspace;
     using Vector = std::vector<double>;
     using Index = detail::Index;
@@ -39,14 +40,14 @@ class SecondOrder {
         for (double x : inputs) detail::inputValue(x);
     }
 
-    void prepare(Scratch& w, const Vector& inputs, Index output) const {
-        w.first_.setInputs(inputs);
+    void prepare(Scratch& w, const double* inputs, Index output) const {
+        w.first_.setInputs(inputs, f_.inputCount());
         f_.forward(w.first_);
         f_.reverse(w.first_, output);
     }
 
     // A null direction selects a basis vector without allocating a temporary.
-    void sweep(Scratch& w, Index output, const Vector* direction, Index column = 0) const {
+    void sweep(Scratch& w, Index output, const double* direction, Index column = 0) const {
         const auto& p = *f_.program_;
         const auto& v = w.first_.values_;
         const auto& bar = w.first_.adjoints_;
@@ -54,8 +55,8 @@ class SecondOrder {
         auto& db = w.curvature_;
         detail::markPaths(p, v, d, &p.outputs[output]);
         if (direction) {
-            std::copy(direction->begin(), direction->end(), d.begin());
-        } else {
+            std::copy_n(direction, p.inputs, d.begin());
+        } else if (p.inputs) {
             std::fill_n(d.begin(), p.inputs, 0.0);
             d[column] = 1.0;
         }
@@ -72,6 +73,19 @@ class SecondOrder {
             if (db[i] != 0.0) detail::pullback(p.nodes, i, v, db[i], add);
             if (bar[i] != 0.0) detail::addCurvature(p.nodes, i, v, d, bar[i], add);
         }
+    }
+
+    double evaluateRow(Scratch& w, const double* inputs, const double* direction,
+                       double* gradient, double* product, Index output) const {
+        const auto n = f_.inputCount();
+        for (Index j = 0; j < n; ++j) detail::inputValue(direction[j]);
+        prepare(w, inputs, output);
+        sweep(w, output, direction);
+        if (n) {
+            std::copy_n(w.first_.adjoints_.begin(), n, gradient);
+            std::copy_n(w.curvature_.begin(), n, product);
+        }
+        return w.first_.value(output);
     }
 
     static void invalidate(Vector& v) {
@@ -94,11 +108,7 @@ public:
             throw std::invalid_argument("Invalid second-order buffers");
         for (double x : direction) detail::inputValue(x);
         try {
-            prepare(w, inputs, output);
-            sweep(w, output, &direction);
-            std::copy_n(w.first_.adjoints_.begin(), n, gradient.begin());
-            std::copy_n(w.curvature_.begin(), n, product.begin());
-            return w.first_.value(output);
+            return evaluateRow(w, inputs.data(), direction.data(), gradient.data(), product.data(), output);
         } catch (...) {
             invalidate(gradient);
             invalidate(product);
@@ -115,7 +125,7 @@ public:
         if (&inputs == &matrix || matrix.size() != n * n)
             throw std::invalid_argument("Invalid Hessian destination");
         try {
-            prepare(w, inputs, output);
+            prepare(w, inputs.data(), output);
             for (Index col = 0; col < n; ++col) {
                 sweep(w, output, nullptr, col);
                 for (Index row = 0; row < n; ++row)

@@ -21,7 +21,7 @@ if(ADJOINTFORGE_ENABLE_JIT)
     if(ADJOINTFORGE_ENABLE_SIMD AND ADJOINTFORGE_CAN_BUILD_SSE2)
         # Reuse the per-source ISA option from cmake/Acceleration.cmake.
         # Keep the mock isolated from the real allocator and installed target.
-        add_executable(jit_denied tests/jit_denied.cpp src/acceleration.cpp
+        add_executable(jit_denied tests/jit_denied.cpp src/acceleration.cpp src/hvp.cpp
                        src/cpu.cpp src/native.cpp src/sse2.cpp)
         set_target_properties(jit_denied PROPERTIES UNITY_BUILD OFF INTERPROCEDURAL_OPTIMIZATION OFF)
         target_include_directories(jit_denied PRIVATE src)

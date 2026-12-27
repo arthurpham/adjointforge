@@ -35,10 +35,9 @@ inline void markPaths(const Program& p, const std::vector<double>& v,
     }
 }
 
-inline double tangent(const Program& p, Index i, const std::vector<double>& v,
-                      const std::vector<double>& d) {
+template<class Values>
+inline double tangentNode(const Program& p, Index i, const Values& v, const Values& d) {
     const auto& n = p.nodes[i];
-    if (!d[i] || !n.active) return 0.0;
     const Index a = n.a, b = n.b;
     switch (n.op) {
     case Op::input: return d[i];
@@ -72,6 +71,12 @@ inline double tangent(const Program& p, Index i, const std::vector<double>& v,
     }
     }
     throw std::logic_error("Unknown tangent operation");
+}
+
+inline double tangent(const Program& p, Index i, const std::vector<double>& v,
+                      const std::vector<double>& d) {
+    if (!d[i] || !p.nodes[i].active) return 0.0;
+    return tangentNode(p, i, v, d);
 }
 
 } // namespace adjointforge::detail

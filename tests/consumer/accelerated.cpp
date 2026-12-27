@@ -1,4 +1,5 @@
 #include <adjointforge/parallel.hpp>
+#include <adjointforge/hvp.hpp>
 #include <adjointforge/serialization.hpp>
 #include <adjointforge/cache.hpp>
 #include <cstdint>
@@ -20,6 +21,12 @@ int main() try {
     if (cache.stats().hits != 1) return 7;
     cache.clear();
     std::vector<double> inputs(17, 3.0), values(17), gradients(17);
+    adjointforge::HvpAccelerator hvp(f, adjointforge::Backend::automatic,
+                                      adjointforge::Compilation::jit);
+    auto hw = hvp.createWorkspace();
+    std::vector<double> products(17);
+    hvp.evaluate(hw, inputs, inputs, 17, values, gradients, products);
+    if (products.front() != 6 || products.back() != 6 || hvp.compiled() != a.compiled()) return 8;
     a.evaluate(scratch, inputs, 17, values, &gradients);
     if (values.front() != 9.0 || gradients.back() != 6.0) return 4;
     adjointforge::ParallelEvaluator pool(a, 2, adjointforge::WorkspaceMode::valuesAndGradients, 1);

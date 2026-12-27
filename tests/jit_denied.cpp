@@ -1,5 +1,5 @@
 #include "jit_memory.hpp"
-#include <adjointforge/acceleration.hpp>
+#include <adjointforge/hvp.hpp>
 #include <iostream>
 
 namespace {
@@ -41,6 +41,14 @@ int main() {
     auto scratch = engine.createWorkspace();
     std::vector<double> input{2.0, -3.0, 0.0, 1.5, 4.0};
     std::vector<double> price(input.size()), gradient(input.size());
+    const af::HvpAccelerator second(f, af::Backend::sse2, af::Compilation::jit);
+    if (second.compiled() || second.backend() != af::Backend::sse2 || releases != requests)
+        return 2;
+    auto work = second.createWorkspace();
+    std::vector<double> product(input.size());
+    second.evaluate(work, input, input, input.size(), price, gradient, product);
+    for (std::size_t i = 0; i < input.size(); ++i)
+        if (product[i] != 2 * input[i]) return 3;
     engine.evaluate(scratch, input, input.size(), price, &gradient);
     for (std::size_t i = 0; i < input.size(); ++i) {
         if (price[i] != input[i] * input[i] + 1.0 || gradient[i] != 2.0 * input[i]) {

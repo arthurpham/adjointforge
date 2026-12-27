@@ -1,7 +1,7 @@
 #include <adjointforge/second_order.hpp>
 #include <adjointforge/batch.hpp>
 #ifdef AF_TEST_ACCELERATION
-#include <adjointforge/acceleration.hpp>
+#include <adjointforge/hvp.hpp>
 #endif
 #include <cstddef>
 #include <cstdlib>
@@ -72,6 +72,10 @@ int main() {
     auto scratch = accelerated.createWorkspace();
     const adjointforge::Accelerator native(f, adjointforge::Backend::automatic,
                                           adjointforge::Compilation::jit);
+    const adjointforge::HvpAccelerator hvp(f, adjointforge::Backend::automatic,
+                                          adjointforge::Compilation::jit);
+    auto hwork = hvp.createWorkspace();
+    std::vector<double> selected(17), products(34);
     auto prepared = native.createWorkspace();
     auto forward = native.createWorkspace(adjointforge::WorkspaceMode::valuesOnly);
     std::vector<double> scenarios(34, 3.0), prices(34), deltas(34);
@@ -109,6 +113,8 @@ int main() {
     adjointforge::evaluateBatch(f, w, inputs, 2, values, &gradients);
     if (values[2] != 12 || gradients[0] != 2 || gradients[3] != 3) return 1;
 #ifdef AF_TEST_ACCELERATION
+    hvp.evaluate(hwork, scenarios, scenarios, 17, selected, deltas, products);
+    if (selected[0] != 9 || products[0] != 3 || products[33] != 3) return 1;
     accelerated.evaluate(scratch, scenarios, 17, prices, &deltas);
     if (prices[0] != 9 || deltas[33] != 3) return 1;
     const adjointforge::BatchView packed{17, {scenarios.data(), 34}, {prices.data(), 34}};
