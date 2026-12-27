@@ -158,3 +158,33 @@ batch with NaNs and rethrows the exception from the earliest failed row.
 The next batch can reuse the pool. If creating a background thread fails,
 already started threads are joined before construction propagates the
 exception.
+
+## Concurrency tests
+
+A build with acceleration and testing enabled includes a 16-round check
+with four simultaneous callers. Set `ADJOINTFORGE_EXTENDED_TESTS=ON` to
+add a 512-round run. The [stress test](../tests/concurrency_stress.cpp)
+varies batch sizes and directions from fixed seeds, rotates the caller
+that triggers a singular derivative, then checks the result of a successful
+replay on the same pool. It also holds private workspaces while other
+callers evict plans and clear the cache. Thread scheduling varies between
+runs. Checks use exact analytic values and never depend on which thread
+finishes first.
+
+To reproduce the race checks on a Linux x86-64 host with Clang and its
+ThreadSanitizer runtime, use a fresh build directory.
+
+```sh
+CXX=clang++ CXXFLAGS="-O1 -fsanitize=thread -fno-omit-frame-pointer" \
+  cmake -S . -B build-tsan -DCMAKE_BUILD_TYPE=Debug \
+    -DADJOINTFORGE_BUILD_ACCELERATION=ON -DADJOINTFORGE_ENABLE_JIT=ON \
+    -DADJOINTFORGE_REQUIRE_JIT_TEST=ON -DADJOINTFORGE_EXTENDED_TESTS=ON
+cmake --build build-tsan --parallel 2 --target adjointforge_concurrency_tests
+TSAN_OPTIONS=halt_on_error=1 ctest --test-dir build-tsan -L concurrency --output-on-failure --no-tests=error
+```
+
+ThreadSanitizer instruments the C++ library and callers. The machine code
+emitted at runtime runs without compiler instrumentation. The numerical
+checks also run on Windows x86, Windows x64 and Linux x64 in Release mode.
+To repeat just the long test, add `-L stress --repeat until-fail:10` in
+place of `-L concurrency`. Use a separate build for AddressSanitizer.
