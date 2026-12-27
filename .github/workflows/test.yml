@@ -24,6 +24,7 @@ jobs:
       - run: >-
           cmake -S . -B build ${{ matrix.platform }} -DADJOINTFORGE_BUILD_EXAMPLES=ON
           -DADJOINTFORGE_BUILD_BENCHMARKS=ON -DADJOINTFORGE_BUILD_ACCELERATION=ON
+          -DADJOINTFORGE_EXTENDED_TESTS=ON
           -DADJOINTFORGE_ENABLE_JIT=ON -DADJOINTFORGE_REQUIRE_JIT_TEST=ON
           -DEXPECTED_BITS=${{ matrix.bits }} ${{ runner.os == 'Linux' && '-DCMAKE_BUILD_TYPE=Release' || '' }}
           -DADJOINTFORGE_SOURCE_REVISION=${{ github.sha }}
@@ -141,6 +142,22 @@ jobs:
       - run: cmake --build build --parallel 2
       - run: ctest --test-dir build --output-on-failure --no-tests=error
 
+  thread_sanitizer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CXX: clang++
+      CXXFLAGS: -O1 -fsanitize=thread -fno-omit-frame-pointer
+      TSAN_OPTIONS: halt_on_error=1
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - run: >-
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DEXPECTED_BITS=64
+          -DADJOINTFORGE_BUILD_ACCELERATION=ON -DADJOINTFORGE_ENABLE_JIT=ON
+          -DADJOINTFORGE_REQUIRE_JIT_TEST=ON -DADJOINTFORGE_EXTENDED_TESTS=ON
+      - run: cmake --build build --parallel 2 --target adjointforge_concurrency_tests
+      - run: ctest --test-dir build -L concurrency --output-on-failure --no-tests=error
+
   publish:
     needs: assemble
     if: >-
@@ -213,7 +230,7 @@ jobs:
         run: bash tests/test_publish.sh
 
   assemble:
-    needs: [test, portable, sanitizers, release_checks]
+    needs: [test, portable, sanitizers, thread_sanitizer, release_checks]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
