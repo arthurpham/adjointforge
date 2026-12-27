@@ -1,0 +1,75 @@
+#include <adjointforge/adjointforge.hpp>
+#include <cstddef>
+#include <cstdlib>
+#include <iostream>
+#include <new>
+#ifdef _WIN32
+#include <malloc.h>
+#endif
+
+// Keep the replacement operators isolated in this single-threaded test.
+namespace {
+volatile std::size_t allocations = 0;
+}
+
+void* operator new(std::size_t size) {
+    ++allocations;
+    if (void* p = std::malloc(size ? size : 1)) return p;
+    throw std::bad_alloc();
+}
+
+void* operator new[](std::size_t size) { return ::operator new(size); }
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete[](void* p) noexcept { ::operator delete(p); }
+void operator delete(void* p, std::size_t) noexcept { ::operator delete(p); }
+void operator delete[](void* p, std::size_t) noexcept { ::operator delete(p); }
+
+void* operator new(std::size_t size, std::align_val_t align) {
+    ++allocations;
+    const auto alignment = static_cast<std::size_t>(align);
+#ifdef _WIN32
+    if (void* p = _aligned_malloc(size ? size : 1, alignment)) return p;
+#else
+    void* p = nullptr;
+    if (posix_memalign(&p, alignment, size ? size : 1) == 0) return p;
+#endif
+    throw std::bad_alloc();
+}
+
+void* operator new[](std::size_t size, std::align_val_t align) {
+    return ::operator new(size, align);
+}
+void operator delete(void* p, std::align_val_t) noexcept {
+#ifdef _WIN32
+    _aligned_free(p);
+#else
+    std::free(p);
+#endif
+}
+void operator delete[](void* p, std::align_val_t align) noexcept { ::operator delete(p, align); }
+void operator delete(void* p, std::size_t, std::align_val_t align) noexcept { ::operator delete(p, align); }
+void operator delete[](void* p, std::size_t, std::align_val_t align) noexcept { ::operator delete(p, align); }
+
+int main() {
+    adjointforge::Recorder recorder;
+    auto x = recorder.input();
+    auto y = recorder.input();
+    const auto f = recorder.finalize({x * y, x + y});
+    auto w = f.createWorkspace();
+
+    const auto before = allocations;
+    for (int i = 1; i <= 1000; ++i) {
+        w.setInputs({double(i), 3.0});
+        f.forward(w);
+        if (w.value() != i * 3.0) return 1;
+        f.reverse(w);
+        if (w.gradient(1) != i) return 1;
+        f.reverse(w, {1.0, 2.0});
+        if (w.gradient(0) != 5.0 || w.gradient(1) != i + 2.0) return 1;
+    }
+    const auto extra = allocations - before;
+    if (extra != 0) {
+        std::cerr << "Prepared replay allocated " << extra << " times\n";
+        return 1;
+    }
+}

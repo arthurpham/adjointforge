@@ -1,60 +1,109 @@
 # AdjointForge
 
-AdjointForge is a header-only C++17 library for reverse-mode automatic differentiation.
-Record a scalar expression once, then evaluate its value and gradient at different inputs.
+A header-only C++17 library for reverse-mode automatic differentiation.
+Record a numerical model once, then evaluate its values and first derivatives
+at new inputs. The interpreter uses double precision and the C++ standard library.
 
-## Discount a cash flow
+[Installation and CMake](docs/installation.md) · [Math functions](docs/math.md) · [MIT license](LICENSE)
+
+## Use one calculation for pricing and risk
 
 ```cpp
 #include <adjointforge/adjointforge.hpp>
+#include <cmath>
 #include <iostream>
 
-int main() {
-    adjointforge::Tape tape;
-    auto cash = tape.input();
-    auto rate = tape.input();
-    auto years = tape.constant(2.0);
-    auto pv = cash * (tape.constant(0.0) - rate * years).exp();
+namespace af = adjointforge;
 
-    auto result = tape.evaluate(pv, {100.0, 0.05});
-    std::cout << result.value << " " << result.gradient[1] << '\n';
+template<class T>
+T payment(T cash, T rate) {
+    using std::exp;
+    return cash * exp(-rate * 2.0);
+}
+
+int main() {
+    af::Recorder recorder;
+    auto cash = recorder.input();
+    auto rate = recorder.input();
+    auto pv = payment(cash, rate);
+    const auto model = recorder.finalize(pv);
+    auto w = model.createWorkspace();
+
+    for (double r : {0.05, 0.01}) {
+        w.setInputs({100.0, r});
+        model.forward(w);
+        model.reverse(w);
+        std::cout << payment(100.0, r) << " " << w.value()
+                  << " " << w.gradient(1) << '\n';
+    }
 }
 ```
 
-This prints approximately `90.4837 -180.967`. The second number is the derivative
-with respect to the annual rate expressed as a decimal. Inputs and gradients
-follow the order of calls to `input()`. Keep the tape alive while using its variables.
+At 5%, both prices are about 90.4837. The derivative with respect to the
+annual rate is about -180.967 per unit of decimal rate. A one basis point
+increase changes the price by approximately -0.0181.
 
-See [Installation](docs/installation.md) for a relocatable CMake package,
-the `AdjointForge::AdjointForge` target and direct header integration.
+## Integrate with a C++ library
 
-## Build and test
+Link the installed package privately if your public API uses ordinary C++ types.
 
-Use CMake 3.20 or newer for the commands below. Choose one configuration.
-
-| Target | Configure |
-| --- | --- |
-| Windows x86 | `cmake -S . -B build -G "Visual Studio 17 2022" -A Win32 -DEXPECTED_BITS=32` |
-| Windows x64 | `cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DEXPECTED_BITS=64` |
-| Linux x86-64 | `cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DEXPECTED_BITS=64` |
-
-Use separate build directories when switching architectures.
-
-```sh
-cmake --build build --config Release
-ctest --test-dir build -C Release --output-on-failure
+```cmake
+find_package(AdjointForge 0.1 CONFIG REQUIRED)
+target_link_libraries(pricing PRIVATE AdjointForge::AdjointForge)
 ```
 
-GitHub Actions runs all three configurations. The Windows x86 job runs a 32-bit
-executable on a 64-bit Windows host.
+- **Record** with `Recorder::input()`, doubles and `Scalar` arithmetic. Use
+  `using std::exp;` and call `exp(x)` so overload resolution works with both
+  doubles and active scalars. Each scalar keeps its recording alive. Use one
+  thread per recorder. Mixing recordings throws `std::invalid_argument`.
+- **Finalize** a nonempty output list. The resulting `Function` owns an immutable
+  snapshot. It remains valid when the recorder is extended or destroyed. Unused
+  operations are discarded. All inputs retain declaration order, including
+  unused inputs whose gradients are zero.
+- **Replay** on one `Workspace` per worker. Copies of the function share the
+  program. Never mutate a workspace concurrently. Each workspace reserves two
+  buffers of `nodeCount()` doubles. Successful prepared passes use no heap
+  allocation. The arrays can be large on 32-bit hosts.
+- **Compatibility** with the original API is retained through `Tape`,
+  `Tape::Var`, member `exp()` and `log()`, and `tape.evaluate(output, inputs)`.
+  This convenience call builds a snapshot and workspace on each invocation.
 
-## Scope
+## Several outputs from one forward pass
 
-The initial interpreter supports double-precision addition, subtraction,
-multiplication, division, exponential and natural logarithm. Supply finite inputs
-and keep intermediate values and derivatives in range. Use positive logarithm
-arguments and nonzero divisors. Domain errors are unchecked.
+With the same recorder and variables as above, use the following to differentiate
+a single output or a weighted sum. Every reverse pass resets the adjoints.
 
-Evaluation allocates two arrays of doubles for intermediate values and adjoints.
-Large graphs can exhaust a 32-bit process's address space. There is no JIT or
-explicit SIMD backend in this version.
+```cpp
+const auto f = recorder.finalize({pv, cash - pv});
+auto workspace = f.createWorkspace();
+workspace.setInputs({100.0, 0.05});
+f.forward(workspace);
+f.reverse(workspace, 1);          // gradient of the second output
+f.reverse(workspace, {2.0, 1.0}); // gradient of 2 * pv + (cash - pv)
+```
+
+Indices are zero-based. `reverse(w)` selects output zero. Braces specify
+one seed per output. Inputs and seeds can also be supplied as a
+`std::vector<double>` or a pointer plus count. The caller retains the buffers.
+A successful forward pass makes `value(i)` available. A successful reverse pass
+makes `gradient(j)` available. Setting inputs invalidates both. A failed
+reverse pass leaves forward values available for a retry with valid seeds.
+
+## Numerical contract
+
+This is a development version. Validate the model on representative data
+before deployment. Use ordinary IEEE floating-point semantics. Avoid
+`-ffast-math` and `/fp:fast`, which can invalidate finite checks.
+
+| Condition | Exception |
+| --- | --- |
+| Wrong buffer size, missing outputs or incompatible workspace | `std::invalid_argument` |
+| Operation out of sequence or stale result | `std::logic_error` |
+| Invalid output or input index | `std::out_of_range` |
+| Nonfinite input, seed or constant, invalid math domain, division by zero | `std::domain_error` |
+| Infinite computed value or adjoint | `std::overflow_error` |
+
+Only selected outputs and their dependencies are evaluated. All selected outputs
+must be in domain, even if a reverse seed is zero. Underflow and cancellation can
+still lose precision. Fixed C++ loops are unrolled during recording. Changing
+the calculation structure requires recording a new function.
