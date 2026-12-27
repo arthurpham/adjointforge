@@ -1,7 +1,6 @@
 #pragma once
 
-#include "detail/division.hpp"
-#include "detail/graph.hpp"
+#include "detail/tangent.hpp"
 #include <algorithm>
 #include <initializer_list>
 #include <limits>
@@ -166,6 +165,24 @@ public:
         for (Index i = inputCount(); i < nodeCount(); ++i)
             w.values_[i] = detail::checked(detail::evaluateNode(program_->nodes, i, w.values_));
         w.state_ = State::values;
+    }
+
+    // Directional derivative for every output in one tangent sweep. Share
+    // reverse scratch storage and keep the original forward values intact.
+    void jvp(Workspace& w, const std::vector<double>& direction,
+             std::vector<double>& result) const {
+        require(w, State::values);
+        if (&direction == &result || direction.size() != inputCount() ||
+            result.size() != outputCount())
+            throw std::invalid_argument("Invalid directional derivative buffers");
+        for (double x : direction) detail::inputValue(x);
+        w.state_ = State::values;
+        auto& d = w.adjoints_;
+        detail::markPaths(*program_, w.values_, d);
+        std::copy(direction.begin(), direction.end(), d.begin());
+        for (Index i = inputCount(); i < nodeCount(); ++i)
+            d[i] = detail::checked(detail::tangent(*program_, i, w.values_, d));
+        for (Index i = 0; i < outputCount(); ++i) result[i] = d[program_->outputs[i]];
     }
 
     // Full Jacobian in output-major order. Do not leave a partially
