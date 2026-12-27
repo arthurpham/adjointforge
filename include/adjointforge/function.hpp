@@ -108,6 +108,21 @@ class Function {
             case Op::unary:
                 add(a, detail::unaryPullback(n.unary, v[a], v[i], d));
                 break;
+            case Op::compare: break;
+            case Op::choose: add(v[a] != 0.0 ? b : n.c, d); break;
+            case Op::fused:
+                add(a, d * v[b]);
+                add(b, d * v[a]);
+                add(n.c, d);
+                break;
+            case Op::binary: {
+                if (a == b && n.binary == detail::Binary::angle) break;
+                const auto partials = detail::binaryPullback(n.binary, v[a], v[b], v[i], d,
+                                                             nodes[b].active);
+                add(a, partials.first);
+                add(b, partials.second);
+                break;
+            }
             case Op::add: add(a, d); add(b, d); break;
             case Op::sub: add(a, d); add(b, -d); break;
             case Op::mul: add(a, d * v[b]); add(b, d * v[a]); break;
@@ -142,6 +157,12 @@ public:
             case Op::input: break;
             case Op::constant: v[i] = n.literal; break;
             case Op::unary: v[i] = detail::unaryValue(n.unary, v[a]); break;
+            case Op::compare: v[i] = detail::compare(n.comparison, v[a], v[b]); break;
+            case Op::choose: v[i] = v[a] != 0.0 ? v[b] : v[n.c]; break;
+            case Op::fused: v[i] = std::fma(v[a], v[b], v[n.c]); break;
+            case Op::binary:
+                v[i] = detail::binaryValue(n.binary, v[a], v[b], program_->nodes[b].active);
+                break;
             case Op::add: v[i] = v[a] + v[b]; break;
             case Op::sub: v[i] = v[a] - v[b]; break;
             case Op::mul: v[i] = v[a] * v[b]; break;
