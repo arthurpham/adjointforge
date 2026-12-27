@@ -1,0 +1,51 @@
+#include "jit_memory.hpp"
+#include <adjointforge/acceleration.hpp>
+#include <iostream>
+
+namespace {
+std::size_t requests = 0;
+std::size_t releases = 0;
+std::size_t requestedBytes = 0;
+} // namespace
+
+// This executable links the real compiler and dispatcher with this test double
+// in place of the OS allocator. The default null address signals denial.
+namespace adjointforge::detail {
+CodeMemory::CodeMemory(const std::vector<std::uint8_t>& bytes) noexcept : size_(bytes.size()) {
+    ++requests;
+    requestedBytes = size_;
+}
+CodeMemory::~CodeMemory() noexcept { ++releases; }
+} // namespace adjointforge::detail
+
+int main() {
+    namespace af = adjointforge;
+    if (!af::isAvailable(af::Backend::sse2)) {
+        std::cerr << "SSE2 is unavailable on this host\n";
+        return 77;
+    }
+
+    af::Recorder recorder;
+    auto x = recorder.input();
+    auto f = recorder.finalize(x * x + 1.0);
+    af::Accelerator engine(f, af::Backend::sse2, af::Compilation::jit);
+    if (!requests || !requestedBytes || releases != requests) {
+        std::cerr << "Expected an attempted and discarded native allocation\n";
+        return 1;
+    }
+    if (engine.compiled() || engine.codeBytes() || engine.backend() != af::Backend::sse2) {
+        std::cerr << "Denied execution should retain the selected SIMD interpreter\n";
+        return 1;
+    }
+
+    auto scratch = engine.createWorkspace();
+    std::vector<double> input{2.0, -3.0, 0.0, 1.5, 4.0};
+    std::vector<double> price(input.size()), gradient(input.size());
+    engine.evaluate(scratch, input, input.size(), price, &gradient);
+    for (std::size_t i = 0; i < input.size(); ++i) {
+        if (price[i] != input[i] * input[i] + 1.0 || gradient[i] != 2.0 * input[i]) {
+            std::cerr << "Invalid fallback result on row " << i << '\n';
+            return 1;
+        }
+    }
+}

@@ -61,8 +61,10 @@ or inspect the resolved backend. Configure with `-DADJOINTFORGE_ENABLE_SIMD=OFF`
 for a scalar-only build of the extension. Avoid global architecture flags such
 as `-march=native` on a build intended for older processors.
 
-Each lane holds one scenario. Arithmetic, comparisons, selection and square
-root have packed implementations. Transcendentals, fused operations and
+Each lane holds one scenario. Arithmetic, comparisons, selection, absolute
+value and square root have packed implementations. The reverse sweep also
+vectorizes min/max, logarithms, and common cases of exponentiation by base e
+and division. It retains scaled scalar formulas for extreme inputs. Transcendentals, fused operations and
 range-sensitive derivatives can use scalar math in each lane. Incomplete
 vectors use scalar replay. On a numerical error, the first unpublished block
 is retried in scalar order to identify the failing row. Both branches of a
@@ -87,7 +89,8 @@ std::cout << af::backendName(model.backend()) << " "
 
 Construction generates native code for contiguous sequences of packed
 addition, subtraction, multiplication and negation in both sweeps, plus
-division and square root in the forward sweep. The same workspace connects
+division and square root in the forward sweep. The reverse compiler also
+handles natural logarithms and division by a passive denominator. The same workspace connects
 these regions to the interpreter, including its checked math functions.
 `compiled()` means at least one region was emitted. `codeBytes()` includes
 padding and excludes workspace and page rounding. Keep the accelerator alive

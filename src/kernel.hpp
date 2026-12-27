@@ -42,6 +42,7 @@ inline void runPacked(const Block& block) {
             continue;
         case Op::unary:
             if (n.unary == Unary::neg) { Ops::store(dest, Ops::neg(read(a))); continue; }
+            if (n.unary == Unary::abs) { Ops::store(dest, Ops::magnitude(read(a))); continue; }
             if (n.unary == Unary::sqrt) { store(dest, Ops::root(read(a))); continue; }
             break;
         case Op::compare:
@@ -111,12 +112,47 @@ inline void runPacked(const Block& block) {
                 continue;
             }
             if (n.unary == Unary::log) { add(a, Ops::div(d, read(a))); continue; }
+            if (n.unary == Unary::log1p) {
+                add(a, Ops::div(d, Ops::add(Ops::splat(1.0), read(a))));
+                continue;
+            }
+            if (n.unary == Unary::exp &&
+                !Ops::anyZero(Ops::compare(Comparison::gt, read(a), Ops::splat(-700.0)))) {
+                add(a, Ops::mul(d, read(i)));
+                continue;
+            }
+            if (n.unary == Unary::abs) {
+                const auto x = read(a);
+                const auto positive = Ops::select(Ops::compare(Comparison::gt, x, zero), d, zero);
+                add(a, Ops::select(Ops::compare(Comparison::lt, x, zero), Ops::neg(d), positive));
+                continue;
+            }
             break;
         case Op::binary:
-        case Op::div:
+            if (n.binary == Binary::minimum || n.binary == Binary::maximum) {
+                const auto op = n.binary == Binary::minimum ? Comparison::le : Comparison::ge;
+                const Vec left = Ops::compare(op, read(a), read(b));
+                add(a, Ops::select(left, d, zero));
+                add(b, Ops::select(left, zero, d));
+                continue;
+            }
+            break;
+        case Op::div: {
+            if (a == b) continue;
+            if (!nodes[b].active) { add(a, Ops::div(d, read(b))); continue; }
+            // Match denominatorContribution. A tiny quotient or a product
+            // outside the normal range requires the scaled scalar formula.
+            // Check before updating either input to avoid double counting.
+            const Vec quotient = read(i);
+            const Vec product = Ops::mul(d, quotient);
+            if (!Ops::normal(quotient) || !Ops::normal(product)) break;
+            if (nodes[a].active) add(a, Ops::div(d, read(b)));
+            add(b, Ops::neg(Ops::div(product, read(b))));
+            continue;
+        }
         case Op::fused: break;
         }
-        laneReverse(block, i, width);
+        if (!Ops::allZero(d)) laneReverse(block, i, width);
     }
     // Compiled updates accumulate into input and intermediate slots. An
     // infinite intermediate need not reach any input (e.g. x - x). Once

@@ -46,18 +46,42 @@ class Encoder {
     }
 
     void memory(Byte opcode, Byte reg, Byte base, Index slot) {
-        // MOVUPD uses unaligned addresses. All addresses are base + disp32.
+        // Neither ABI uses a base that needs a SIB byte or mandatory
+        // displacement. All EVEX memory operations here use a full vector
+        // tuple, so their signed disp8 counts 64-byte slots instead of bytes.
         prefix(opcode);
-        emit(static_cast<Byte>(0x80 | (reg << 3) | base));
-        const auto displacement = static_cast<std::uint32_t>(slot * lanes_ * sizeof(double));
-        for (int shift = 0; shift < 32; shift += 8)
-            emit(static_cast<Byte>(displacement >> shift));
+        const auto address = static_cast<Byte>((reg << 3) | base);
+        const auto bytes = static_cast<std::uint32_t>(slot * lanes_ * sizeof(double));
+        const Index shortDisp = lanes_ == 8 ? slot : bytes;
+        if (slot == 0) {
+            emit(address);
+        } else if (shortDisp <= 127) {
+            emit(static_cast<Byte>(0x40 | address));
+            emit(static_cast<Byte>(shortDisp));
+        } else {
+            emit(static_cast<Byte>(0x80 | address));
+            for (int shift = 0; shift < 32; shift += 8)
+                emit(static_cast<Byte>(bytes >> shift));
+        }
     }
+
     void load(Byte reg, Byte base, Index slot) { memory(0x10, reg, base, slot); }
     void store(Byte base, Index slot) { memory(0x11, 0, base, slot); }
-    void apply(Byte opcode) {
+
+    void registers(Byte opcode, Byte rhs) {
         prefix(opcode);
-        emit(opcode == root ? 0xc0 : 0xc1);
+        emit(static_cast<Byte>(0xc0 | rhs));
+    }
+
+    void apply(Byte opcode, Byte base, Index slot) {
+        // Legacy SSE2 arithmetic requires aligned memory. Keep MOVUPD for
+        // arbitrary workspace addresses. VEX/EVEX can consume them directly.
+        if (lanes_ == 2) {
+            load(1, base, slot);
+            registers(opcode, 1);
+        } else {
+            memory(opcode, 0, base, slot);
+        }
     }
 
     void prologue() {
@@ -74,14 +98,16 @@ class Encoder {
 #endif
     }
 
-    static bool supported(const Node& n, bool reverse) noexcept {
+    bool supported(const Node& n, bool reverse) const noexcept {
         switch (n.op) {
         case Op::constant: // Preloaded during workspace preparation.
         case Op::add:
         case Op::sub:
         case Op::mul: return true;
-        case Op::div: return !reverse;
-        case Op::unary: return n.unary == Unary::neg || (!reverse && n.unary == Unary::sqrt);
+        case Op::div: return !reverse || n.a == n.b || !p_.nodes[n.b].active;
+        case Op::unary:
+            return n.unary == Unary::neg ||
+                   (reverse ? n.unary == Unary::log : n.unary == Unary::sqrt);
         default: return false;
         }
     }
@@ -89,20 +115,24 @@ class Encoder {
     void forward(Index i, Index& cached) {
         const auto& n = p_.nodes[i];
         if (n.op == Op::constant) return;
-        if (cached != n.a) load(0, values, n.a);
-        if (n.op == Op::unary) {
-            if (n.unary == Unary::sqrt) apply(root);
-            else {
-                load(1, values, p_.nodes.size()); // extra slot holds -0.0
-                apply(bitXor);
-            }
+        const bool sqrtNode = n.op == Op::unary && n.unary == Unary::sqrt;
+        if (sqrtNode && lanes_ != 2 && cached != n.a) {
+            memory(root, 0, values, n.a);
         } else {
-            load(1, values, n.b);
+            if (cached != n.a) load(0, values, n.a);
+            auto arithmetic = [&](Byte opcode) {
+                if (n.a == n.b) registers(opcode, 0);
+                else apply(opcode, values, n.b);
+            };
             switch (n.op) {
-            case Op::add: apply(plus); break;
-            case Op::sub: apply(minus); break;
-            case Op::mul: apply(times); break;
-            case Op::div: apply(divide); break;
+            case Op::unary:
+                if (sqrtNode) registers(root, 0);
+                else apply(bitXor, values, p_.nodes.size()); // extra slot holds -0.0
+                break;
+            case Op::add: arithmetic(plus); break;
+            case Op::sub: arithmetic(minus); break;
+            case Op::mul: arithmetic(times); break;
+            case Op::div: arithmetic(divide); break;
             default: throw std::logic_error("Invalid native operation");
             }
         }
@@ -112,19 +142,26 @@ class Encoder {
 
     void reverse(Index i) {
         const auto& n = p_.nodes[i];
-        if (!n.active || (n.op == Op::sub && n.a == n.b)) return;
+        if (!n.active || ((n.op == Op::sub || n.op == Op::div) && n.a == n.b)) return;
+        if (n.op == Op::div || (n.op == Op::unary && n.unary == Unary::log)) {
+            // Division by a passive operand and log both need just one
+            // update. The checked forward sweep already validated the divisor.
+            load(0, adjoints, i);
+            apply(divide, values, n.op == Op::div ? n.b : n.a);
+            apply(plus, adjoints, n.a);
+            store(adjoints, n.a);
+            return;
+        }
         auto update = [&](Index dest, Index factor, bool subtract) {
             if (!p_.nodes[dest].active) return;
             if (n.op == Op::mul) {
                 load(0, adjoints, i);
-                load(1, values, factor);
-                apply(times);
-                load(1, adjoints, dest);
+                apply(times, values, factor);
+                apply(plus, adjoints, dest);
             } else {
                 load(0, adjoints, dest);
-                load(1, adjoints, i);
+                apply(subtract ? minus : plus, adjoints, i);
             }
-            apply(subtract ? minus : plus);
             store(adjoints, dest);
         };
         update(n.a, n.b, n.op == Op::unary);
