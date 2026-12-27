@@ -23,7 +23,7 @@ af::Function model(unsigned seed) {
         const auto index = gen() % slots.size();
         auto x = slots[index == cols - 1 ? 0 : index];
         auto y = slots[gen() % (cols - 1)];
-        switch (gen() % 12) {
+        switch (gen() % 14) {
         case 0: p = -p + x * 0.25; break;
         case 1: p = (x - p) * y; break;
         case 2: p = p / 1.125; break;
@@ -35,6 +35,8 @@ af::Function model(unsigned seed) {
         case 8: p = 0.25 * (p + p) - x; break;
         case 9: p = p / (1.0 + x * x); break;
         case 10: p = af::sin(p); break;
+        case 11: p = af::log1p(x*x) - p * 0.125; break;
+        case 12: p = af::tan(y * 0.25) + p * 0.5; break;
         default: p = af::fma(x, y, p); break;
         }
         slots.push_back(p);

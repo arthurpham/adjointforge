@@ -51,3 +51,9 @@ Use `--paths 1000000` for a million paths with fixed working storage.
 The [curve risk benchmark](second_order.md) compares one Hessian-vector
 product with a dense 30-by-30 Hessian for a bond portfolio. It needs only
 the header-only core.
+
+## Volatility swaps
+
+The [six-leg volatility swap benchmark](transforms.md) exercises the
+compiled reverse sweep for `log1p` and square roots. It reports separate
+price and price-with-gradient timings for each supported vector width.

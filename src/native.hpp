@@ -21,6 +21,7 @@ class CodeMemory;
 struct NativePlan {
     std::shared_ptr<const CodeMemory> storage;
     std::vector<Span> forward, reverse;
+    std::vector<Index> roots; // Active square roots requiring a zero check before native reverse.
     Index bytes = 0;
 };
 

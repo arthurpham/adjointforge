@@ -94,6 +94,16 @@ inline void runPacked(const Block& block) {
             store(ptr, Ops::add(Ops::load(ptr), delta));
         }
     };
+    // A zero root needs a lane-wise seed check: zero adjoints are legal,
+    // other seeds must report the singularity at the first affected row.
+    if (nativeReverse) {
+        for (Index root : block.native->roots) {
+            if (Ops::anyZero(read(root))) {
+                nativeReverse = false;
+                break;
+            }
+        }
+    }
     next = nativeReverse ? block.native->reverse.data() : nullptr;
     for (Index i = p.nodes.size(); i-- > p.inputs;) {
         if (next && i + 1 == next->end) {
@@ -137,6 +147,11 @@ inline void runPacked(const Block& block) {
             if (n.unary == Unary::exp &&
                 !Ops::anyZero(Ops::compare(Comparison::gt, read(a), Ops::splat(expScaleThreshold)))) {
                 add(a, Ops::mul(d, read(i)));
+                continue;
+            }
+            if (n.unary == Unary::tan) {
+                const Vec y = read(i);
+                add(a, Ops::mul(d, Ops::add(Ops::splat(1.0), Ops::mul(y, y))));
                 continue;
             }
             if (n.unary == Unary::abs) {
