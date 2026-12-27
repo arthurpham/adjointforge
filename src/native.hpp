@@ -20,11 +20,11 @@ struct Span {
 class CodeMemory;
 struct NativePlan {
     std::shared_ptr<const CodeMemory> storage;
-    std::vector<Span> forward, reverse;
+    std::vector<Span> forward, reverse, tangent, curvature;
     std::vector<Index> roots; // Active square roots requiring a zero check before native reverse.
     Index bytes = 0;
 };
 
-std::shared_ptr<const NativePlan> compileNative(const Program& p, Index lanes);
+std::shared_ptr<const NativePlan> compileNative(const Program& p, Index lanes, bool hvp = false);
 
 } // namespace adjointforge::detail

@@ -38,12 +38,14 @@ struct Execution {
 
     std::shared_ptr<const NativePlan> native;
 
-    Execution(const Function& f, const Program& p, Backend request, Compilation mode)
+    Execution(const Function& f, const Program& p, Backend request, Compilation mode,
+              bool hvp = false)
         : function(f), program(p), target(resolve(request)) {
 #ifdef AF_ENABLE_JIT
-        if (mode == Compilation::jit && target.kernel) native = compileNative(p, target.width);
+        if (mode == Compilation::jit && target.kernel) native = compileNative(p, target.width, hvp);
 #else
         (void)mode;
+        (void)hvp;
 #endif
     }
 

@@ -228,10 +228,22 @@ inline void runBlock(const Block& block) {
         Block derivative = block;
         derivative.adjoints = db;
         for (Index i = 0; i < p.nodes.size(); ++i) Ops::store(db + i * width, Ops::splat(0.0));
+        const Span* next = block.native ? block.native->curvature.data() : nullptr;
         for (Index i = p.nodes.size(); i-- > p.inputs;) {
+            if (next && i + 1 == next->end) {
+                next->run(block.values, block.adjoints);
+                i = next->begin;
+                ++next;
+                continue;
+            }
             if (!p.nodes[i].active) continue;
-            packedPullback<Ops>(derivative, i, false);
+            packedPullback<Ops>(derivative, i, next != nullptr);
             packedCurvature<Ops>(block, i, d, db);
+        }
+        if (next) {
+            for (Index i = 0; i < p.nodes.size(); ++i)
+                if (!Ops::finite(Ops::load(db + i * width)))
+                    throw std::overflow_error("Nonfinite compiled curvature");
         }
         Ops::store(block.rowOutputs, Ops::load(block.values + p.outputs[block.output] * width));
         unpackRows<Ops>(db, p.inputs, block.hvp->products, [](Index i) { return i; });
