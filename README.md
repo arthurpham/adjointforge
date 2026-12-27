@@ -107,3 +107,20 @@ Only selected outputs and their dependencies are evaluated. All selected outputs
 must be in domain, even if a reverse seed is zero. Underflow and cancellation can
 still lose precision. Fixed C++ loops are unrolled during recording. Changing
 the calculation structure requires recording a new function.
+
+## Pricing example and benchmarks
+
+The [Black–Scholes model](examples/option_model.hpp) uses one formula for
+plain doubles and recorded inputs. The [example](examples/black_scholes.cpp)
+computes call and put prices and their sensitivities in two reverse sweeps.
+The tests compare with analytical Greeks and put–call parity.
+
+```sh
+cmake -S . -B build -DADJOINTFORGE_BUILD_EXAMPLES=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release --target adjointforge_options
+./build/adjointforge_options
+```
+
+With Visual Studio, run `.\build\Release\adjointforge_options.exe`.
+The [discounted cash flow benchmark](benchmarks/README.md) measures recording,
+replay and finite differences for a curve with 32 independent rates.

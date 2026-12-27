@@ -1,0 +1,37 @@
+# Discounted cash flow benchmark
+
+From the repository root, configure an optimized build with the optional
+benchmark enabled. It requires only a C++17 compiler and the standard library.
+
+```sh
+cmake -S . -B build-bench -DADJOINTFORGE_BUILD_BENCHMARKS=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build build-bench --config Release --target adjointforge_benchmark
+./build-bench/adjointforge_benchmark 10000
+```
+
+With Visual Studio, add `-A x64` or `-A Win32` when configuring a fresh build
+directory. Run `.\build-bench\Release\adjointforge_benchmark.exe 10000` in
+PowerShell. The optional argument sets iterations per case and defaults to 10,000.
+
+The model discounts 32 quarterly unit payments plus a final principal of 100.
+Each payment has an independent continuously compounded rate. Before timing,
+the program checks prices against native `double` evaluations and all 32
+partials against central differences on 128 deterministic curves.
+
+| Case | Work per iteration |
+| --- | --- |
+| Record + finalize | Record the model, finalize the function and destroy both. |
+| Native price | Evaluate the same formula with doubles. |
+| Prepared forward | Load a curve, run forward and read the value. |
+| Prepared forward + reverse | Run the previous case, run reverse and read all partials. |
+| Native price + differences | Price once and reprice twice per rate with a bump of 0.00001. |
+
+Both replay cases reuse one workspace. Each line reports mean wall-clock
+nanoseconds per iteration and a checksum to keep results observable. The
+gradient checksums can differ slightly due to finite-difference error.
+
+Use the same iteration count and repeat runs on an idle machine. Report
+the commit, CPU, OS, target architecture, compiler version and optimization
+flags. Timing includes loop and checksum overhead and depends on math libraries,
+CPU frequency and system load. This single-threaded workload measures one
+model and makes no prediction about other portfolios or parallel throughput.
