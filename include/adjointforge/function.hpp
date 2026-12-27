@@ -68,6 +68,7 @@ public:
 
 class Function {
     friend class Tape;
+    friend Function optimize(const Function&);
     using Index = detail::Index;
     using State = Workspace::State;
     std::shared_ptr<const detail::Program> program_;
@@ -111,9 +112,21 @@ class Function {
             case Op::compare: break;
             case Op::choose: add(v[a] != 0.0 ? b : n.c, d); break;
             case Op::fused:
-                add(a, d * v[b]);
-                add(b, d * v[a]);
-                add(n.c, d);
+                // Combine repeated operands before touching accumulated
+                // adjoints. Large opposite terms can erase a small gradient.
+                if (a == n.c && b == n.c) {
+                    add(a, d * (2.0 * v[a] + 1.0));
+                } else if (a == n.c) {
+                    add(a, std::fma(d, v[b], d));
+                    add(b, d * v[a]);
+                } else if (b == n.c) {
+                    add(a, d * v[b]);
+                    add(b, std::fma(d, v[a], d));
+                } else {
+                    add(a, d * v[b]);
+                    add(b, d * v[a]);
+                    add(n.c, d);
+                }
                 break;
             case Op::binary: {
                 if (a == b && n.binary == detail::Binary::angle) break;
@@ -147,33 +160,10 @@ public:
     Workspace createWorkspace() const { return Workspace(program_); }
 
     void forward(Workspace& w) const {
-        using detail::Op;
         require(w, State::inputs);
         w.state_ = State::inputs;
-        auto& v = w.values_;
-        for (Index i = inputCount(); i < nodeCount(); ++i) {
-            const auto& n = program_->nodes[i];
-            const auto a = n.a, b = n.b;
-            switch (n.op) {
-            case Op::input: break;
-            case Op::constant: v[i] = n.literal; break;
-            case Op::unary: v[i] = detail::unaryValue(n.unary, v[a]); break;
-            case Op::compare: v[i] = detail::compare(n.comparison, v[a], v[b]); break;
-            case Op::choose: v[i] = v[a] != 0.0 ? v[b] : v[n.c]; break;
-            case Op::fused: v[i] = std::fma(v[a], v[b], v[n.c]); break;
-            case Op::binary:
-                v[i] = detail::binaryValue(n.binary, v[a], v[b], program_->nodes[b].active);
-                break;
-            case Op::add: v[i] = v[a] + v[b]; break;
-            case Op::sub: v[i] = v[a] - v[b]; break;
-            case Op::mul: v[i] = v[a] * v[b]; break;
-            case Op::div:
-                if (v[b] == 0.0) throw std::domain_error("Division by zero");
-                v[i] = v[a] / v[b];
-                break;
-            }
-            detail::checked(v[i]);
-        }
+        for (Index i = inputCount(); i < nodeCount(); ++i)
+            w.values_[i] = detail::checked(detail::evaluateNode(program_->nodes, i, w.values_));
         w.state_ = State::values;
     }
 

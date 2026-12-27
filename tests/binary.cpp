@@ -111,6 +111,10 @@ void fused() {
     check(fma(2.0, 3.0, z), 0, 0, 1);
     const auto shared = t.evaluate(af::fma(x, x, x), {3.0, 0.0, 0.0});
     near(shared.gradient[0], 7.0, "repeated fma argument");
+    for (auto cancellation : {fma(x, -1.0, x), fma(-1.0, x, x), fma(x, x, x)}) {
+        auto expr = x + 1e20 * cancellation;
+        near(t.evaluate(expr, {-0.5, 0.0, 0.0}).gradient[0], 1.0, "FMA cancellation");
+    }
     constexpr double a = 1.0 + 0x1p-27, b = 1.0 - 0x1p-27;
     near(t.evaluate(fma(x, y, z), {a, b, -1.0}).value, std::fma(a, b, -1.0), "fused rounding");
 }

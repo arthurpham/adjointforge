@@ -1,4 +1,5 @@
 #include <adjointforge/adjointforge.hpp>
+#include <adjointforge/optimize.hpp>
 #include <array>
 #include <cmath>
 #include <iomanip>
@@ -66,7 +67,9 @@ void run(unsigned seed, int& scenario) {
     auto b = recorder.input();
     auto c = recorder.input();
     const auto f = recorder.finalize(graph(seed, a, b, c));
+    const auto fast = adjointforge::optimize(f);
     auto w = f.createWorkspace();
+    auto optimized = fast.createWorkspace();
     // Raw engine draws give the same cases across standard libraries.
     std::minstd_rand random(seed + 1000);
     auto draw = [&] { return static_cast<double>(random() % 2049) / 1024.0 - 1.0; };
@@ -76,15 +79,22 @@ void run(unsigned seed, int& scenario) {
         w.setInputs(input.data(), input.size());
         f.forward(w);
         f.reverse(w, weights.data(), weights.size());
+        optimized.setInputs(input.data(), input.size());
+        fast.forward(optimized);
+        fast.reverse(optimized, weights.data(), weights.size());
         for (std::size_t i = 0; i < input.size(); ++i) {
             const auto result = graph(seed, Dual(input[0], i == 0), Dual(input[1], i == 1),
                                       Dual(input[2], i == 2));
             double derivative = 0;
             for (std::size_t j = 0; j < weights.size(); ++j) {
-                if (i == 0) check(w.value(j), result[j].v, "output", j);
+                if (i == 0) {
+                    check(w.value(j), result[j].v, "output", j);
+                    check(optimized.value(j), result[j].v, "optimized output", j);
+                }
                 derivative += weights[j] * result[j].d;
             }
             check(w.gradient(i), derivative, "weighted gradient", i);
+            check(optimized.gradient(i), derivative, "optimized weighted gradient", i);
         }
     }
 }

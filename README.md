@@ -4,7 +4,7 @@ A header-only C++17 library for reverse-mode automatic differentiation.
 Record a numerical model once, then evaluate its values and first derivatives
 at new inputs. The interpreter uses double precision and the C++ standard library.
 
-[Installation and CMake](docs/installation.md) · [Unary math](docs/math.md) · [Binary math](docs/binary.md) · [Conditions](docs/selection.md) · [Batches](docs/batch.md) · [MIT license](LICENSE)
+[Installation and CMake](docs/installation.md) · [Unary math](docs/math.md) · [Binary math](docs/binary.md) · [Conditions](docs/selection.md) · [Batches](docs/batch.md) · [Optimization](docs/optimization.md) · [MIT license](LICENSE)
 
 ## Use one calculation for pricing and risk
 
