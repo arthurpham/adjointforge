@@ -1,12 +1,18 @@
-#include "model.hpp"
+#include <pricing.hpp>
+#include <cmath>
 
 #ifdef EXPECTED_BITS
 static_assert(sizeof(void*) * 8 == EXPECTED_BITS, "Unexpected consumer target width");
 #endif
 
+bool check(double cash, double rate) {
+    const auto value = pricing::price(cash, rate);
+    const auto quote = pricing::priceWithRisk(cash, rate);
+    return std::abs(quote.value - value) < 1e-12 &&
+           std::abs(quote.dCash - std::exp(-2.0 * rate)) < 1e-12 &&
+           std::abs(quote.dRate + 2.0 * value) < 1e-12;
+}
+
 int main() {
-    adjointforge::Tape tape;
-    auto output = square(tape.input());
-    auto result = tape.evaluate(output, {3.0});
-    return result.value == 9.0 && result.gradient.at(0) == 6.0 ? 0 : 1;
+    return check(100.0, 0.05) && check(75.0, -0.01) ? 0 : 1;
 }

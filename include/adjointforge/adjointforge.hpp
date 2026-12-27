@@ -12,11 +12,18 @@ class Tape {
         if (!count) throw std::invalid_argument("Select at least one output");
         std::vector<detail::Index> ids;
         ids.reserve(count);
+        // Materialize passive outputs in a private copy only when needed.
+        // Taking a snapshot must never grow the original recording.
+        std::unique_ptr<detail::Graph> copy;
         for (detail::Index i = 0; i < count; ++i) {
-            if (outputs[i].graph_ != graph_) throw std::invalid_argument("Different recordings");
-            ids.push_back(outputs[i].id_);
+            const auto& output = outputs[i];
+            if (output.graph_ && output.graph_ != graph_)
+                throw std::invalid_argument("Different recordings");
+            if (!output.graph_ && !copy) copy = std::make_unique<detail::Graph>(*graph_);
+            ids.push_back(output.slot(copy ? *copy : *graph_));
         }
-        return Function(std::make_shared<const detail::Program>(*graph_, std::move(ids)));
+        return Function(std::make_shared<const detail::Program>(copy ? *copy : *graph_,
+                                                                std::move(ids)));
     }
 
 public:

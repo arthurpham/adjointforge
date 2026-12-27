@@ -1,0 +1,12 @@
+#pragma once
+
+namespace pricing {
+struct Quote {
+    double value;
+    double dCash;
+    double dRate;
+};
+
+double price(double cash, double rate);
+Quote priceWithRisk(double cash, double rate);
+} // namespace pricing

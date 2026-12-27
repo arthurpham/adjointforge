@@ -42,28 +42,33 @@ struct Node {
         : a(first), b(second), literal(value), unary(function), op(kind) {}
 };
 
-// Shared by the interpreter and optional constant folding. Input slots
-// already contain their values before either pass.
+// The same arithmetic applies to recorded nodes and passive scalars.
+inline double compute(const Node& n, double a, double b, double c, bool exponentActive) {
+    switch (n.op) {
+    case Op::input: break;
+    case Op::constant: return n.literal;
+    case Op::unary: return unaryValue(n.unary, a);
+    case Op::compare: return compare(n.comparison, a, b);
+    case Op::choose: return a != 0.0 ? b : c;
+    case Op::fused: return std::fma(a, b, c);
+    case Op::binary: return binaryValue(n.binary, a, b, exponentActive);
+    case Op::add: return a + b;
+    case Op::sub: return a - b;
+    case Op::mul: return a * b;
+    case Op::div:
+        if (b == 0.0) throw std::domain_error("Division by zero");
+        return a / b;
+    }
+    throw std::logic_error("Expected a computed operation");
+}
+
+// Input slots already contain their values before either pass.
 inline double evaluateNode(const std::vector<Node>& nodes, Index i,
                            const std::vector<double>& v) {
     const auto& n = nodes[i];
-    const auto a = n.a, b = n.b;
-    switch (n.op) {
-    case Op::input: return v[i];
-    case Op::constant: return n.literal;
-    case Op::unary: return unaryValue(n.unary, v[a]);
-    case Op::compare: return compare(n.comparison, v[a], v[b]);
-    case Op::choose: return v[a] != 0.0 ? v[b] : v[n.c];
-    case Op::fused: return std::fma(v[a], v[b], v[n.c]);
-    case Op::binary: return binaryValue(n.binary, v[a], v[b], nodes[b].active);
-    case Op::add: return v[a] + v[b];
-    case Op::sub: return v[a] - v[b];
-    case Op::mul: return v[a] * v[b];
-    case Op::div:
-        if (v[b] == 0.0) throw std::domain_error("Division by zero");
-        return v[a] / v[b];
-    }
-    throw std::logic_error("Unknown operation");
+    if (n.op == Op::input) return v[i];
+    if (n.op == Op::constant) return n.literal;
+    return compute(n, v[n.a], v[n.b], v[n.c], nodes[n.b].active);
 }
 
 struct Graph {
