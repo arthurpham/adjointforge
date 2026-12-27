@@ -88,7 +88,7 @@ TuningResult<Plan> tune(const Function& f, Dimensions dimensions, Index rows, Wo
     };
     const auto limit = (std::min)(options.maxWorkspaceBytes,
         static_cast<std::uint64_t>((std::numeric_limits<Index>::max)()));
-    TuningResult<Plan> result{Plan(f, Backend::scalar), {}};
+    TuningResult<Plan> result{Plan(f, Backend::scalar, Compilation::interpret, options.mathMode), {}};
     if (bytes(result.plan) > limit)
         throw std::length_error("Scalar workspace exceeds tuning budget");
     Results reference(dimensions), actual(dimensions);
@@ -118,13 +118,13 @@ TuningResult<Plan> tune(const Function& f, Dimensions dimensions, Index rows, Wo
     compare(result.plan);
     for (const auto backend : {Backend::sse2, Backend::avx2, Backend::avx512}) {
         if (!isAvailable(backend)) continue;
-        const Plan interpreted(f, backend);
+        const Plan interpreted(f, backend, Compilation::interpret, options.mathMode);
         // Dense Hessians can use a partial SIMD group. Ordinary batches
         // smaller than a vector would spend the whole call in scalar replay.
         if (interpreted.width() > rows || bytes(interpreted) > limit) continue;
         compare(interpreted);
         if (options.compilation == Compilation::jit) {
-            const Plan native(f, backend, Compilation::jit);
+            const Plan native(f, backend, Compilation::jit, options.mathMode);
             if (native.compiled() && bytes(native) <= limit) compare(native);
         }
     }

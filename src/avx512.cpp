@@ -42,6 +42,11 @@ struct Avx512Ops {
     }
     static constexpr bool hasFma() { return true; } // Part of AVX-512F.
     static Vec fused(Vec x, Vec y, Vec z) { return _mm512_fmadd_pd(x, y, z); }
+    static Vec expScale(Vec rounded) {
+        const auto bits = _mm512_castpd_si512(rounded);
+        const auto biased = _mm512_add_epi64(bits, _mm512_set1_epi64(1023));
+        return _mm512_castsi512_pd(_mm512_maskz_slli_epi64(0xff, biased, 52));
+    }
     static Vec root(Vec x) { return _mm512_maskz_sqrt_pd(0xff, x); }
 
     static __mmask8 mask(Comparison op, Vec x, Vec y) {

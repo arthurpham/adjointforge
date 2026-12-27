@@ -22,6 +22,11 @@ struct Sse2Ops {
     static Vec mul(Vec x, Vec y) { return _mm_mul_pd(x, y); }
     static Vec div(Vec x, Vec y) { return _mm_div_pd(x, y); }
     static Vec neg(Vec x) { return _mm_xor_pd(x, splat(-0.0)); }
+    static Vec expScale(Vec rounded) {
+        const auto bits = _mm_castpd_si128(rounded);
+        const auto biased = _mm_add_epi64(bits, _mm_set1_epi64x(1023));
+        return _mm_castsi128_pd(_mm_slli_epi64(biased, 52));
+    }
     static Vec root(Vec x) { return _mm_sqrt_pd(x); }
 
     static Vec mask(Comparison op, Vec x, Vec y) {

@@ -25,11 +25,14 @@ public:
 
     Accelerator get(const Function& function, Backend backend = Backend::automatic,
                     Compilation mode = Compilation::interpret);
+    Accelerator get(const Function& function, Backend backend, Compilation mode, MathMode math);
     // Distinct plans for the same program share a single LRU and code budget.
     JvpAccelerator getJvp(const Function& function, Backend backend = Backend::automatic,
                           Compilation mode = Compilation::interpret);
+    JvpAccelerator getJvp(const Function& function, Backend backend, Compilation mode, MathMode math);
     HvpAccelerator getHvp(const Function& function, Backend backend = Backend::automatic,
                           Compilation mode = Compilation::interpret);
+    HvpAccelerator getHvp(const Function& function, Backend backend, Compilation mode, MathMode math);
     AcceleratorCacheStats stats() const;
     void clear();
 };

@@ -1,4 +1,5 @@
 #include <adjointforge/tuning.hpp>
+#include <adjointforge/cache.hpp>
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -129,6 +130,44 @@ void limits() {
     rejects<std::length_error>([&] { af::tuneValues(c, {}, largest); });
 }
 
+void mathMode() {
+    af::Recorder r;
+    const auto x = r.input();
+    const auto f = r.finalize(af::exp(x));
+    const auto backend = Backend::automatic;
+    const auto mode = Compilation::jit;
+    const auto math = af::MathMode::vectorExp;
+    af::AcceleratorCache cache(6);
+    auto normal = cache.get(f, backend, mode).createWorkspace();
+    auto forward = cache.getJvp(f, backend, mode).createWorkspace();
+    auto second = cache.getHvp(f, backend, mode).createWorkspace();
+    const auto a = cache.get(f, backend, mode, math);
+    const auto j = cache.getJvp(f, backend, mode, math);
+    const auto h = cache.getHvp(f, backend, mode, math);
+    check(cache.stats().entries == 6 && cache.stats().hits == 0);
+    check(a.mathMode() == math && j.mathMode() == math && h.mathMode() == math);
+    const Vector rates(17, 0.125);
+    Vector y(17), t(17), p(17);
+    rejects<std::invalid_argument>([&] { a.evaluate(normal, rates, 17, y); });
+    rejects<std::invalid_argument>([&] { j.evaluate(forward, rates, rates, 17, y, t); });
+    rejects<std::invalid_argument>([&] { h.evaluate(second, rates, rates, 17, y, t, p); });
+    auto w = cache.get(f, backend, mode, math).createWorkspace();
+    auto d = cache.getJvp(f, backend, mode, math).createWorkspace();
+    auto b = cache.getHvp(f, backend, mode, math).createWorkspace();
+    a.evaluate(w, rates, 17, y);
+    j.evaluate(d, rates, rates, 17, y, t);
+    h.evaluate(b, rates, rates, 17, y, t, p);
+    check(cache.stats().hits == 3 && std::abs(p[0] - 0.125*std::exp(0.125)) < 1e-14);
+
+    af::TuningOptions options = jit;
+    options.mathMode = math;
+    check(af::tuneGradient(f, rates, 17, 0, options).plan.mathMode() == math);
+    check(af::tuneJvp(f, rates, rates, 17, options).plan.mathMode() == math);
+    check(af::tuneHvp(f, rates, rates, 17, 0, options).plan.mathMode() == math);
+    options.mathMode = static_cast<af::MathMode>(99);
+    rejects<std::invalid_argument>([&] { af::tuneValues(f, rates, 17, options); });
+}
+
 void invalid() {
     af::Recorder r;
     const auto x = r.input();
@@ -154,6 +193,7 @@ void invalid() {
 
 int main() {
     scenarios();
+    mathMode();
     limits();
     invalid();
 }

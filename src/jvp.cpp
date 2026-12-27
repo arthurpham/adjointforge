@@ -30,8 +30,13 @@ JvpWorkspace::JvpWorkspace(std::shared_ptr<const detail::Execution> plan)
 }
 
 JvpAccelerator::JvpAccelerator(const Function& f, Backend backend, Compilation mode)
+    : JvpAccelerator(f, backend, mode, MathMode::standard) {}
+
+JvpAccelerator::JvpAccelerator(const Function& f, Backend backend, Compilation mode, MathMode math)
     : plan_(std::make_shared<const detail::Execution>(f, *f.program_, backend, mode,
-                                                     detail::Sweeps::jvp)) {}
+                                                     detail::Sweeps::jvp, math)) {}
+
+MathMode JvpAccelerator::mathMode() const noexcept { return plan_->math; }
 
 Backend JvpAccelerator::backend() const noexcept { return plan_->target.backend; }
 std::size_t JvpAccelerator::width() const noexcept { return plan_->target.width; }
@@ -76,7 +81,7 @@ void JvpAccelerator::evaluateRange(JvpWorkspace& w, const detail::JvpRequest& jo
                 const detail::DirectionalRows extra{d, t, detail::DirectionMode::jvp};
                 const detail::Block block{plan_->program, w.packed_.data(),
                                           w.packed_.data() + w.packed_.size()/2, 0,
-                                          plan_->native.get(), x, y, nullptr, nullptr, &extra};
+                                          plan_->native.get(), x, y, nullptr, nullptr, &extra, plan_->math == MathMode::vectorExp};
                 try {
                     plan_->target.kernel(block);
                     row += lanes;

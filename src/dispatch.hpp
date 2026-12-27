@@ -24,6 +24,7 @@ struct Block {
     double* rowGradients;
     const double* seeds; // optional row-major output weights for this block
     const DirectionalRows* directional = nullptr;
+    bool vectorExp = false;
 };
 
 void laneTangent(const Block&, Index i, Index width, double* tangent);

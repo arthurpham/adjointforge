@@ -10,6 +10,10 @@ enum class Backend { automatic, scalar, sse2, avx2, avx512 };
 
 enum class Compilation { interpret, jit };
 
+// Explicitly opt in to an approximation for packed exponentials. Other
+// operations and scalar replay retain the standard math library rules.
+enum class MathMode { standard, vectorExp };
+
 bool isAvailable(Backend target) noexcept;
 const char* backendName(Backend target) noexcept;
 
@@ -41,12 +45,14 @@ class Accelerator {
 public:
     explicit Accelerator(const Function& function, Backend requested = Backend::automatic,
                          Compilation mode = Compilation::interpret);
+    Accelerator(const Function& function, Backend requested, Compilation mode, MathMode math);
     Accelerator(const Accelerator&) = default;
     Accelerator& operator=(const Accelerator&) = default;
 
     bool compiled() const noexcept;
     std::size_t codeBytes() const noexcept;
     Backend backend() const noexcept;
+    MathMode mathMode() const noexcept;
     std::size_t width() const noexcept;
     std::uint64_t workspaceBytes(WorkspaceMode mode = WorkspaceMode::valuesAndGradients) const noexcept;
     BatchWorkspace createWorkspace(WorkspaceMode mode = WorkspaceMode::valuesAndGradients) const;

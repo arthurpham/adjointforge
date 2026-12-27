@@ -28,10 +28,12 @@ class JvpAccelerator {
 public:
     explicit JvpAccelerator(const Function& function, Backend backend = Backend::automatic,
                             Compilation mode = Compilation::interpret);
+    JvpAccelerator(const Function& function, Backend requested, Compilation mode, MathMode math);
     JvpAccelerator(const JvpAccelerator&) = default;
     JvpAccelerator& operator=(const JvpAccelerator&) = default;
 
     Backend backend() const noexcept;
+    MathMode mathMode() const noexcept;
     std::size_t width() const noexcept;
     bool compiled() const noexcept;
     bool compiledJvp() const noexcept;

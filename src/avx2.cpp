@@ -35,6 +35,11 @@ struct Avx2Ops {
     __attribute__((target("avx2,fma")))
 #endif
     static Vec fused(Vec x, Vec y, Vec z) { return _mm256_fmadd_pd(x, y, z); }
+    static Vec expScale(Vec rounded) {
+        const auto bits = _mm256_castpd_si256(rounded);
+        const auto biased = _mm256_add_epi64(bits, _mm256_set1_epi64x(1023));
+        return _mm256_castsi256_pd(_mm256_slli_epi64(biased, 52));
+    }
     static Vec root(Vec x) { return _mm256_sqrt_pd(x); }
 
     static Vec mask(Comparison op, Vec x, Vec y) {
