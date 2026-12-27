@@ -63,13 +63,24 @@ struct Execution {
     Function function;
     Target target;
 
-    Execution(const Function& f, Backend request) : function(f), target(resolve(request)) {}
+    std::shared_ptr<const NativePlan> native;
+
+    Execution(const Function& f, const Program& p, Backend request, Compilation mode)
+        : function(f), target(resolve(request)) {
+#ifdef AF_ENABLE_JIT
+        if (mode == Compilation::jit && target.kernel) native = compileNative(p, target.width);
+#else
+        (void)p;
+        (void)mode;
+#endif
+    }
 
     Index slots() const {
         if (!target.kernel) return 0;
-        if (function.nodeCount() > std::vector<double>().max_size() / target.width)
+        const Index slots = function.nodeCount() + (native ? 1 : 0);
+        if (slots > std::vector<double>().max_size() / target.width)
             throw std::length_error("Packed workspace too large");
-        return function.nodeCount() * target.width;
+        return slots * target.width;
     }
 };
 
@@ -90,8 +101,11 @@ const char* backendName(Backend target) noexcept {
     return "unknown";
 }
 
-Accelerator::Accelerator(const Function& f, Backend requested)
-    : plan_(std::make_shared<const detail::Execution>(f, requested)) {}
+Accelerator::Accelerator(const Function& f, Backend requested, Compilation mode)
+    : plan_(std::make_shared<const detail::Execution>(f, *f.program_, requested, mode)) {}
+
+bool Accelerator::compiled() const noexcept { return plan_->native != nullptr; }
+std::size_t Accelerator::codeBytes() const noexcept { return compiled() ? plan_->native->bytes : 0; }
 
 Backend Accelerator::backend() const noexcept { return plan_->target.backend; }
 std::size_t Accelerator::width() const noexcept { return plan_->target.width; }
@@ -100,7 +114,19 @@ BatchWorkspace::BatchWorkspace(std::shared_ptr<const detail::Execution> plan)
     : plan_(std::move(plan)), scalar_(plan_->function.createWorkspace()),
       values_(plan_->slots()), adjoints_(values_.size()) {}
 
-BatchWorkspace Accelerator::createWorkspace() const { return BatchWorkspace(plan_); }
+BatchWorkspace Accelerator::createWorkspace() const {
+    BatchWorkspace scratch(plan_);
+    if (compiled()) {
+        // Generated regions use only slot addresses. Constants are immutable
+        // across evaluations and a dedicated -0.0 vector flips sign bits.
+        const auto& nodes = plan_->function.program_->nodes;
+        for (detail::Index i = 0; i < nodes.size(); ++i)
+            if (nodes[i].op == detail::Op::constant)
+                std::fill_n(scratch.values_.data() + i * width(), width(), nodes[i].literal);
+        std::fill_n(scratch.values_.data() + nodes.size() * width(), width(), -0.0);
+    }
+    return scratch;
+}
 
 void Accelerator::evaluate(BatchWorkspace& w, const std::vector<double>& inputs,
                            std::size_t rows, std::vector<double>& values,
@@ -113,7 +139,7 @@ void Accelerator::evaluate(BatchWorkspace& w, const std::vector<double>& inputs,
     const auto m = f.outputCount();
     std::size_t row = 0;
     if (plan_->target.kernel) {
-        const detail::Block block{p, w.values_.data(), gradients ? w.adjoints_.data() : nullptr, output};
+        const detail::Block block{p, w.values_.data(), gradients ? w.adjoints_.data() : nullptr, output, plan_->native.get()};
         // Publish only complete, successful blocks. If any lane failed,
         // replay the current block in row order for the precise exception
         // and the same valid prefix / NaN suffix as evaluateBatch.

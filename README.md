@@ -4,7 +4,8 @@ A C++17 library for forward- and reverse-mode automatic differentiation.
 Record a numerical model once, then evaluate its values and first derivatives
 at new inputs. The double-precision core is header-only. An optional
 [compiled extension](docs/acceleration.md) dispatches batches to SSE2,
-AVX2 or AVX-512 at runtime with scalar fallback.
+AVX2 or AVX-512 at runtime with scalar fallback. It also offers opt-in
+just-in-time compilation of arithmetic in the forward and reverse sweeps.
 
 [Installation and CMake](docs/installation.md) · [Integration guide](docs/integration.md) · [MIT license](LICENSE)
 

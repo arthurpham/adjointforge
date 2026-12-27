@@ -24,10 +24,11 @@ jobs:
       - run: >-
           cmake -S . -B build ${{ matrix.platform }} -DADJOINTFORGE_BUILD_EXAMPLES=ON
           -DADJOINTFORGE_BUILD_BENCHMARKS=ON -DADJOINTFORGE_BUILD_ACCELERATION=ON
+          -DADJOINTFORGE_ENABLE_JIT=ON -DADJOINTFORGE_REQUIRE_JIT_TEST=ON
           -DEXPECTED_BITS=${{ matrix.bits }} -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build --config Release
       - run: ctest --test-dir build -C Release --output-on-failure --no-tests=error
-      - name: Create the header package
+      - name: Create the compiled package
         working-directory: build
         run: cpack -C Release -G ZIP
       - name: Extract and relocate the package
@@ -45,12 +46,18 @@ jobs:
     runs-on: ubuntu-24.04
     strategy:
       matrix:
-        acceleration: ["ON", "OFF"]
+        include:
+          - acceleration: "OFF"
+            simd: "OFF"
+          - acceleration: "ON"
+            simd: "OFF"
+          - acceleration: "ON"
+            simd: "ON"
     steps:
       - uses: actions/checkout@v4
       - run: >-
           cmake -S . -B build -DADJOINTFORGE_BUILD_ACCELERATION=${{ matrix.acceleration }}
-          -DADJOINTFORGE_ENABLE_SIMD=OFF -DCMAKE_BUILD_TYPE=Release
+          -DADJOINTFORGE_ENABLE_SIMD=${{ matrix.simd }} -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build --parallel 2
       - run: ctest --test-dir build --output-on-failure --no-tests=error
       - run: cmake --install build --prefix "${{ github.workspace }}/installed"
@@ -69,6 +76,9 @@ jobs:
       CXXFLAGS: -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all
     steps:
       - uses: actions/checkout@v4
-      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DEXPECTED_BITS=64 -DADJOINTFORGE_BUILD_ACCELERATION=ON
+      - run: >-
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DEXPECTED_BITS=64
+          -DADJOINTFORGE_BUILD_ACCELERATION=ON -DADJOINTFORGE_ENABLE_JIT=ON
+          -DADJOINTFORGE_REQUIRE_JIT_TEST=ON
       - run: cmake --build build
       - run: ctest --test-dir build --output-on-failure --no-tests=error
