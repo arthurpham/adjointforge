@@ -13,7 +13,6 @@ namespace adjointforge {
 struct TuningOptions {
     Compilation compilation = Compilation::interpret;
     std::uint64_t maxWorkspaceBytes = (std::numeric_limits<std::uint64_t>::max)();
-    MathMode mathMode = MathMode::standard;
 };
 
 struct BackendTiming {
@@ -49,5 +48,24 @@ TuningResult<HvpAccelerator> tuneHvp(const Function& function, const std::vector
                                     std::size_t output = 0, TuningOptions options = {});
 TuningResult<HvpAccelerator> tuneHessian(const Function& function, const std::vector<double>& point,
                                         std::size_t output = 0, TuningOptions options = {});
+
+// An explicit policy is a separate argument to preserve the layout of
+// the existing by-value TuningOptions and its standard-math entry points.
+TuningResult<Accelerator> tuneValues(const Function& function, const std::vector<double>& inputs,
+                                     std::size_t rows, TuningOptions options, MathMode math);
+TuningResult<Accelerator> tuneGradient(const Function& function, const std::vector<double>& inputs,
+                                       std::size_t rows, std::size_t output,
+                                       TuningOptions options, MathMode math);
+TuningResult<Accelerator> tuneVjp(const Function& function, const std::vector<double>& inputs,
+                                 std::size_t rows, const std::vector<double>& seeds,
+                                 TuningOptions options, MathMode math);
+TuningResult<JvpAccelerator> tuneJvp(const Function& function, const std::vector<double>& inputs,
+                                    const std::vector<double>& directions, std::size_t rows,
+                                    TuningOptions options, MathMode math);
+TuningResult<HvpAccelerator> tuneHvp(const Function& function, const std::vector<double>& inputs,
+                                    const std::vector<double>& directions, std::size_t rows,
+                                    std::size_t output, TuningOptions options, MathMode math);
+TuningResult<HvpAccelerator> tuneHessian(const Function& function, const std::vector<double>& point,
+                                        std::size_t output, TuningOptions options, MathMode math);
 
 } // namespace adjointforge

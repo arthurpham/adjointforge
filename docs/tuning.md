@@ -49,7 +49,9 @@ of the returned plan share the original code. You can also pass it to the
 corresponding [worker pool](parallel.md). The measurements use one calling
 thread and exclude pool scheduling.
 
-With `options.mathMode = af::MathMode::vectorExp`, all candidates request the
+To request a math policy, pass it after the options argument. For example,
+`af::tuneGradient(f, inputs, rows, 0, options, af::MathMode::vectorExp)`
+asks all candidates to use the
 [optional SIMD exponential](acceleration.md#optional-simd-exponential).
 The scalar reference still uses standard math. A disagreement outside
 the validation tolerance stops tuning. Default options retain standard math.

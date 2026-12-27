@@ -159,13 +159,16 @@ void mathMode() {
     h.evaluate(b, rates, rates, 17, y, t, p);
     check(cache.stats().hits == 3 && std::abs(p[0] - 0.125*std::exp(0.125)) < 1e-14);
 
-    af::TuningOptions options = jit;
-    options.mathMode = math;
-    check(af::tuneGradient(f, rates, 17, 0, options).plan.mathMode() == math);
-    check(af::tuneJvp(f, rates, rates, 17, options).plan.mathMode() == math);
-    check(af::tuneHvp(f, rates, rates, 17, 0, options).plan.mathMode() == math);
-    options.mathMode = static_cast<af::MathMode>(99);
-    rejects<std::invalid_argument>([&] { af::tuneValues(f, rates, 17, options); });
+    check(af::tuneValues(f, rates, 17, jit).plan.mathMode() == af::MathMode::standard);
+    check(af::tuneValues(f, rates, 17, jit, math).plan.mathMode() == math);
+    check(af::tuneGradient(f, rates, 17, 0, jit, math).plan.mathMode() == math);
+    check(af::tuneVjp(f, rates, 17, rates, jit, math).plan.mathMode() == math);
+    check(af::tuneJvp(f, rates, rates, 17, jit, math).plan.mathMode() == math);
+    check(af::tuneHvp(f, rates, rates, 17, 0, jit, math).plan.mathMode() == math);
+    check(af::tuneHessian(f, {0.25}, 0, jit, math).plan.mathMode() == math);
+    rejects<std::invalid_argument>([&] {
+        af::tuneValues(f, rates, 17, jit, static_cast<af::MathMode>(99));
+    });
 }
 
 void invalid() {

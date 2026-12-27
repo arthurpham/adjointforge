@@ -90,6 +90,18 @@ void isolated(const af::Function& f, af::Backend target, af::Compilation mode, c
     auto w = a.createWorkspace();
     auto jw = j.createWorkspace();
     auto hw = h.createWorkspace();
+    if (a.width() > 1) {
+        // At 1/16 the even/odd polynomial has a known rounding fingerprint.
+        // Tolerance checks alone would also pass if dispatch skipped SIMD.
+        const Buffer probe(a.width() + 1, 0.0625);
+        Buffer result(probe.size());
+        a.evaluate(lean, probe, probe.size(), result);
+        for (Index i = 0; i < a.width(); ++i)
+            check(result[i] == 0x1.1082b577d34eep+0, "Packed exponential was bypassed");
+        const auto last = result.back();
+        baseline.evaluate(ref, probe, probe.size(), result);
+        check(last == result.back(), "Exponential tail skipped standard math");
+    }
     const auto n = x.size();
     Buffer d(n), plain(n), reference(n), v(n), g(n), jv(n), t(n, missing), hv(n), hg(n), product(n, missing);
     for (Index i = 0; i < n; ++i) d[i] = (static_cast<double>(i%9)-4.0)/4.0;
