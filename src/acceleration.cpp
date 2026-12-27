@@ -1,6 +1,4 @@
-#include <adjointforge/acceleration.hpp>
-#include "cpu.hpp"
-#include "dispatch.hpp"
+#include "execution.hpp"
 
 namespace adjointforge {
 namespace detail {
@@ -33,61 +31,6 @@ void laneForward(const Block& block, Index i, Index width) {
         v[i * width + j] = checked(compute(n, v[n.a * width + j], v[n.b * width + j],
                                            v[n.c * width + j], nodes[n.b].active));
 }
-
-struct Target {
-    Backend backend;
-    Index width;
-    Kernel kernel;
-};
-
-static Target resolve(Backend requested) noexcept {
-    [[maybe_unused]] const auto cpu = cpuFeatures();
-    const bool automatic = requested == Backend::automatic;
-#ifdef AF_HAVE_AVX512
-    if ((automatic || requested == Backend::avx512) && cpu.avx512)
-        return {Backend::avx512, 8, runAvx512};
-#endif
-#ifdef AF_HAVE_AVX2
-    if ((automatic || requested == Backend::avx2) && cpu.avx2)
-        return {Backend::avx2, 4, runAvx2};
-#endif
-#ifdef AF_HAVE_SSE2
-    if ((automatic || requested == Backend::sse2) && cpu.sse2)
-        return {Backend::sse2, 2, runSse2};
-#endif
-    (void)automatic;
-    return {Backend::scalar, 1, nullptr};
-}
-
-struct Execution {
-    Function function;
-    Target target;
-
-    std::shared_ptr<const NativePlan> native;
-
-    Execution(const Function& f, const Program& p, Backend request, Compilation mode)
-        : function(f), target(resolve(request)) {
-#ifdef AF_ENABLE_JIT
-        if (mode == Compilation::jit && target.kernel) native = compileNative(p, target.width);
-#else
-        (void)p;
-        (void)mode;
-#endif
-    }
-
-    std::uint64_t packedSlots() const noexcept {
-        if (!target.kernel) return 0;
-        const auto nodes = static_cast<std::uint64_t>(function.nodeCount());
-        return (nodes + (native ? 1u : 0u)) * target.width;
-    }
-
-    Index slots() const {
-        const auto count = packedSlots();
-        if (count > std::vector<double>().max_size())
-            throw std::length_error("Packed workspace too large");
-        return static_cast<Index>(count);
-    }
-};
 
 } // namespace detail
 
@@ -127,20 +70,7 @@ BatchWorkspace::BatchWorkspace(std::shared_ptr<const detail::Execution> plan, Wo
 
 BatchWorkspace Accelerator::createWorkspace(WorkspaceMode mode) const {
     BatchWorkspace scratch(plan_, mode);
-    if (compiled()) {
-        // Generated regions use only slot addresses. Constants are immutable
-        // across evaluations and a dedicated -0.0 vector flips sign bits.
-        const auto& nodes = plan_->function.program_->nodes;
-        for (detail::Index i = 0; i < nodes.size(); ++i)
-            if (nodes[i].op == detail::Op::constant)
-                std::fill_n(scratch.values_.data() + i * width(), width(), nodes[i].literal);
-        const auto extra = nodes.size() * width();
-        std::fill_n(scratch.values_.data() + extra, width(), -0.0);
-        // The adjoint clear stops at the last graph slot. Preserve the
-        // packed unit vector across calls for log1p and tan pullbacks.
-        if (!scratch.adjoints_.empty())
-            std::fill_n(scratch.adjoints_.data() + extra, width(), 1.0);
-    }
+    plan_->initialize(scratch.values_, scratch.adjoints_);
     return scratch;
 }
 

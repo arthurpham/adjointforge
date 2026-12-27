@@ -130,9 +130,9 @@ inline std::pair<double, double> powerCurvature(double x, double y, double z, do
 
 // Directional derivative of the local pullback with the incoming seed
 // held fixed. Linear operations and selected branches have no such term.
-template<class Add>
+template<class Values, class Add>
 inline void addCurvature(const std::vector<Node>& nodes, Index i,
-                         const std::vector<double>& v, const std::vector<double>& d,
+                         const Values& v, const Values& d,
                          double seed, Add add) {
     const auto& n = nodes[i];
     const Index a = n.a, b = n.b;

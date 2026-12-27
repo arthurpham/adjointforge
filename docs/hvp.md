@@ -1,0 +1,79 @@
+# Batched Hessian-vector products
+
+Use `HvpAccelerator` to compute the value, gradient and Hessian-vector product
+of one selected output for each scenario. Each row has its own point and
+direction. A direction can represent a market shock or a unit vector
+selecting a Hessian column. The algorithm differentiates the reverse sweep
+analytically with linear work and scratch per row.
+
+Link `AdjointForge::Acceleration` and include `<adjointforge/hvp.hpp>`.
+The optional [native compiler](acceleration.md) uses the same build and
+per-model opt-in as first-order acceleration.
+
+```cpp
+#include <adjointforge/hvp.hpp>
+
+int main() {
+    namespace af = adjointforge;
+    af::Recorder r;
+    auto x = r.input(), y = r.input();
+    const auto f = r.finalize({x + y, x*x + x*y});
+    const af::HvpAccelerator model(f, af::Backend::automatic, af::Compilation::jit);
+    auto scratch = model.createWorkspace();
+
+    constexpr std::size_t rows = 17;
+    std::vector<double> points(2*rows, 3.0), directions(2*rows, 0.0);
+    for (std::size_t i = 0; i < rows; ++i) directions[2*i] = 1.0;
+    std::vector<double> prices(rows), gradients(2*rows), products(2*rows);
+    model.evaluate(scratch, points, directions, rows, prices, gradients, products, 1);
+    return prices[0] == 18 && gradients[0] == 9 && gradients[1] == 3 &&
+           products[0] == 2 && products[1] == 1 ? 0 : 1;
+}
+```
+
+## Layout and lifetime
+
+For `n` inputs and `r` rows, supply contiguous row-major doubles. The last
+argument selects a zero-based output for the whole call and defaults to zero.
+
+| Buffer | Number of doubles |
+| --- | ---: |
+| Input points | r × n |
+| Directions | r × n |
+| Selected values | r |
+| Gradients | r × n |
+| Hessian-vector products | r × n |
+
+The raw overload takes a `BatchView`, a `ConstBufferView` of directions
+and two `BufferView` destinations. Its value buffer also holds just one
+column. Inputs and directions are read-only and can share storage.
+Destinations must be disjoint from all other buffers. All dimensions,
+buffer sizes, addresses, output index and workspace compatibility are checked
+before writing. The caller guarantees memory lifetime and allocation extent.
+
+Prepare the plan and scratch once. Copies of the model share the plan.
+Each concurrent call needs separate scratch created by that plan.
+The ordinary evaluation path reuses its buffers. `workspaceBytes()` reports
+logical storage, including scalar recovery, in 64-bit bytes. With N nodes
+and SIMD width W the four sweeps require `32 * N * (1 + W)` bytes plus
+`16 * W` if native code is available. Scalar execution uses `32 * N`.
+Plan data, allocation overhead and caller buffers are separate.
+
+## Execution and numerical behavior
+
+SSE2, AVX2 and AVX-512 evaluate independent rows in parallel. The two
+first-order sweeps can use compiled code. The directional and differentiated
+reverse sweeps use packed arithmetic with lane-wise scalar rules for
+range-sensitive derivatives. The scalar backend and final partial group
+use the [single-scenario implementation](second_order.md).
+
+Inputs and directions must be finite. All forward values must be valid.
+The same branch and tie conventions as scalar replay apply. A packed
+failure retries the affected group in row order, including for singular
+derivatives on an unused branch. If a row really fails, earlier rows remain
+valid and all three destinations are filled with quiet NaNs from that row
+to the end. Exceptions can allocate during error handling. Scratch is
+reusable after failure.
+
+The [tracking variance and coupon bond benchmark](../benchmarks/hvp.md)
+checks every component against direct pricing and risk formulas.

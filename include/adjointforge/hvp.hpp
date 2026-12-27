@@ -1,0 +1,46 @@
+#pragma once
+
+#include "acceleration.hpp"
+#include "second_order.hpp"
+
+namespace adjointforge {
+
+// Prepared storage for one batch stream. Each caller needs its own workspace.
+class HvpWorkspace {
+    friend class HvpAccelerator;
+    std::shared_ptr<const detail::Execution> plan_;
+    SecondOrderWorkspace scalar_;
+    std::vector<double> values_, adjoints_;
+    explicit HvpWorkspace(std::shared_ptr<const detail::Execution> plan);
+public:
+    HvpWorkspace(HvpWorkspace&&) noexcept = default;
+    HvpWorkspace& operator=(HvpWorkspace&&) = delete;
+};
+
+// One selected value, gradient and Hessian-vector product per scenario.
+// Inputs, directions, gradients and products have inputCount() columns.
+// The destination for values has just one column, even for multiple outputs.
+class HvpAccelerator {
+    std::shared_ptr<const detail::Execution> plan_;
+public:
+    explicit HvpAccelerator(const Function& function, Backend requested = Backend::automatic,
+                            Compilation mode = Compilation::interpret);
+    HvpAccelerator(const HvpAccelerator&) = default;
+    HvpAccelerator& operator=(const HvpAccelerator&) = default;
+
+    Backend backend() const noexcept;
+    std::size_t width() const noexcept;
+    bool compiled() const noexcept;
+    std::size_t codeBytes() const noexcept;
+    std::uint64_t workspaceBytes() const noexcept;
+    HvpWorkspace createWorkspace() const;
+
+    void evaluate(HvpWorkspace& w, BatchView batch, ConstBufferView directions,
+                  BufferView gradients, BufferView products, std::size_t output = 0) const;
+    void evaluate(HvpWorkspace& w, const std::vector<double>& inputs,
+                  const std::vector<double>& directions, std::size_t rows,
+                  std::vector<double>& values, std::vector<double>& gradients,
+                  std::vector<double>& products, std::size_t output = 0) const;
+};
+
+} // namespace adjointforge

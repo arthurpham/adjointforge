@@ -1,0 +1,103 @@
+#pragma once
+
+#include "rows.hpp"
+
+namespace adjointforge::detail {
+
+template<class Ops>
+inline void packedTangents(const Block& block, double* d) {
+    using Vec = typename Ops::Vec;
+    constexpr Index width = Ops::width;
+    const auto& p = block.program;
+    readRows<Ops>(block.hvp->directions, p.inputs, [&](Index k, Vec x) {
+        Ops::store(d + k * width, x);
+    });
+    const auto v = [&](Index slot) { return Ops::load(block.values + slot * width); };
+    const auto t = [&](Index slot) { return Ops::load(d + slot * width); };
+    const Vec zero = Ops::splat(0.0);
+    for (Index i = p.inputs; i < p.nodes.size(); ++i) {
+        const auto& n = p.nodes[i];
+        const Index a = n.a, b = n.b;
+        Vec value = zero;
+        if (n.active) {
+            switch (n.op) {
+            case Op::input:
+            case Op::constant:
+            case Op::compare: break;
+            case Op::add: value = Ops::add(t(a), t(b)); break;
+            case Op::sub: value = Ops::sub(t(a), t(b)); break;
+            case Op::mul:
+                value = Ops::add(Ops::mul(t(a), v(b)), Ops::mul(t(b), v(a)));
+                break;
+            case Op::choose: value = Ops::select(v(a), t(b), t(n.c)); break;
+            case Op::div:
+                if (a == b) break;
+                if (!p.nodes[b].active) { value = Ops::div(t(a), v(b)); break; }
+                laneTangent(block, i, width, d);
+                continue;
+            case Op::unary:
+                if (n.unary == Unary::neg) { value = Ops::neg(t(a)); break; }
+                if (n.unary == Unary::log) { value = Ops::div(t(a), v(a)); break; }
+                if (n.unary == Unary::log1p) {
+                    value = Ops::div(t(a), Ops::add(Ops::splat(1.0), v(a)));
+                    break;
+                }
+                if (n.unary == Unary::sqrt && !Ops::anyZero(v(i))) {
+                    value = Ops::div(t(a), Ops::add(v(i), v(i)));
+                    break;
+                }
+                if (n.unary == Unary::exp &&
+                    !Ops::anyZero(Ops::compare(Comparison::gt, v(a), Ops::splat(expScaleThreshold)))) {
+                    value = Ops::mul(t(a), v(i));
+                    break;
+                }
+                laneTangent(block, i, width, d);
+                continue;
+            case Op::binary:
+            case Op::fused:
+                laneTangent(block, i, width, d);
+                continue;
+            }
+        }
+        if (!Ops::finite(value)) throw std::overflow_error("Nonfinite packed tangent");
+        Ops::store(d + i * width, value);
+    }
+}
+
+// Add bar[i] times the directional derivative of the local partial.
+// The derivative of the incoming adjoint is propagated separately.
+template<class Ops>
+inline void packedCurvature(const Block& block, Index i, const double* d, double* db) {
+    using Vec = typename Ops::Vec;
+    constexpr Index width = Ops::width;
+    const auto& nodes = block.program.nodes;
+    const auto& n = nodes[i];
+    if (n.op != Op::mul && n.op != Op::fused && n.op != Op::unary &&
+        n.op != Op::binary && n.op != Op::div) return;
+    if (n.op == Op::unary && (n.unary == Unary::neg || n.unary == Unary::abs)) return;
+    const Vec seed = Ops::load(block.adjoints + i * width);
+    if (Ops::allZero(seed)) return;
+    const auto add = [&](Index slot, Vec delta) {
+        if (!nodes[slot].active) return;
+        auto* dest = db + slot * width;
+        const Vec sum = Ops::add(Ops::load(dest), delta);
+        if (!Ops::finite(sum)) throw std::overflow_error("Nonfinite packed curvature");
+        Ops::store(dest, sum);
+    };
+    if (n.op == Op::mul || n.op == Op::fused) {
+        add(n.a, Ops::mul(seed, Ops::load(d + n.b * width)));
+        add(n.b, Ops::mul(seed, Ops::load(d + n.a * width)));
+        return;
+    }
+    if (n.op == Op::unary && n.unary == Unary::exp) {
+        const Vec factor = Ops::load(block.values + i * width);
+        const Vec product = Ops::mul(seed, Ops::load(d + n.a * width));
+        if (Ops::normal(factor) && Ops::normal(product)) {
+            add(n.a, Ops::mul(product, factor));
+            return;
+        }
+    }
+    laneCurvature(block, i, width, d, db);
+}
+
+} // namespace adjointforge::detail

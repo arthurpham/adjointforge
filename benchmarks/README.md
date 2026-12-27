@@ -63,3 +63,8 @@ price and price-with-gradient timings for each supported vector width.
 The [wide portfolio benchmark](tiles.md) reports throughput for a model
 with 128 inputs, 129 outputs and repeated report columns. It measures
 the cost of reading and writing caller buffers alongside the arithmetic.
+
+## Batched second derivatives
+
+The [HVP benchmark](hvp.md) validates and times values, gradients and
+Hessian-vector products for tracking variance and a 12-year coupon bond.

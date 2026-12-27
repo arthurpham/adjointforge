@@ -1,9 +1,105 @@
 #pragma once
 
 #include "dispatch.hpp"
-#include "rows.hpp"
+#include "hvp_kernel.hpp"
 
 namespace adjointforge::detail {
+
+template<class Ops>
+inline void packedPullback(const Block& block, Index i, bool native) {
+    using Vec = typename Ops::Vec;
+    constexpr Index width = Ops::width;
+    const auto& p = block.program;
+    const auto* nodes = p.nodes.data();
+    double* v = block.values;
+    auto read = [&](Index slot) { return Ops::load(v + width * slot); };
+    auto store = [](double* dest, Vec x) {
+        if (!Ops::finite(x)) throw std::overflow_error("Nonfinite SIMD result");
+        Ops::store(dest, x);
+    };
+    auto* adj = block.adjoints;
+    const Vec zero = Ops::splat(0.0);
+    auto add = [&](Index k, Vec delta) {
+        if (nodes[k].active) {
+            double* ptr = adj + k * width;
+            store(ptr, Ops::add(Ops::load(ptr), delta));
+        }
+    };
+    const auto& n = nodes[i];
+    if (!n.active) return;
+    const Vec d = Ops::load(adj + i * width);
+    if (native && !Ops::finite(d)) throw std::overflow_error("Nonfinite compiled derivative");
+    const Index a = n.a, b = n.b;
+    switch (n.op) {
+    case Op::input:
+    case Op::constant:
+    case Op::compare: return;
+    case Op::add: add(a, d); add(b, d); return;
+    case Op::sub:
+        if (a != b) { add(a, d); add(b, Ops::neg(d)); }
+        return;
+    case Op::mul:
+        add(a, Ops::mul(d, read(b)));
+        add(b, Ops::mul(d, read(a)));
+        return;
+    case Op::choose:
+        add(b, Ops::select(read(a), d, zero));
+        add(n.c, Ops::select(read(a), zero, d));
+        return;
+    case Op::unary:
+        if (n.unary == Unary::neg) { add(a, Ops::neg(d)); return; }
+        if (n.unary == Unary::sqrt && !Ops::anyZero(read(i))) {
+            add(a, Ops::div(d, Ops::add(read(i), read(i))));
+            return;
+        }
+        if (n.unary == Unary::log) { add(a, Ops::div(d, read(a))); return; }
+        if (n.unary == Unary::log1p) {
+            add(a, Ops::div(d, Ops::add(Ops::splat(1.0), read(a))));
+            return;
+        }
+        if (n.unary == Unary::exp &&
+            !Ops::anyZero(Ops::compare(Comparison::gt, read(a), Ops::splat(expScaleThreshold)))) {
+            add(a, Ops::mul(d, read(i)));
+            return;
+        }
+        if (n.unary == Unary::tan) {
+            const Vec y = read(i);
+            add(a, Ops::mul(d, Ops::add(Ops::splat(1.0), Ops::mul(y, y))));
+            return;
+        }
+        if (n.unary == Unary::abs) {
+            const auto x = read(a);
+            const auto positive = Ops::select(Ops::compare(Comparison::gt, x, zero), d, zero);
+            add(a, Ops::select(Ops::compare(Comparison::lt, x, zero), Ops::neg(d), positive));
+            return;
+        }
+        break;
+    case Op::binary:
+        if (n.binary == Binary::minimum || n.binary == Binary::maximum) {
+            const auto op = n.binary == Binary::minimum ? Comparison::le : Comparison::ge;
+            const Vec left = Ops::compare(op, read(a), read(b));
+            add(a, Ops::select(left, d, zero));
+            add(b, Ops::select(left, zero, d));
+            return;
+        }
+        break;
+    case Op::div: {
+        if (a == b) return;
+        if (!nodes[b].active) { add(a, Ops::div(d, read(b))); return; }
+        // Match denominatorContribution. A tiny quotient or a product
+        // outside the normal range requires the scaled scalar formula.
+        // Check before updating either input to avoid double counting.
+        const Vec quotient = read(i);
+        const Vec product = Ops::mul(d, quotient);
+        if (!Ops::normal(quotient) || !Ops::normal(product)) break;
+        if (nodes[a].active) add(a, Ops::div(d, read(b)));
+        add(b, Ops::neg(Ops::div(product, read(b))));
+        return;
+    }
+    case Op::fused: break;
+    }
+    if (!Ops::allZero(d)) laneReverse(block, i, width);
+}
 
 template<class Ops>
 inline void runPacked(const Block& block) {
@@ -86,12 +182,6 @@ inline void runPacked(const Block& block) {
     } else {
         Ops::store(adj + p.outputs[block.output] * width, Ops::splat(1.0));
     }
-    auto add = [&](Index k, Vec delta) {
-        if (nodes[k].active) {
-            double* ptr = adj + k * width;
-            store(ptr, Ops::add(Ops::load(ptr), delta));
-        }
-    };
     // A zero root needs a lane-wise seed check: zero adjoints are legal,
     // other seeds must report the singularity at the first affected row.
     if (nativeReverse) {
@@ -110,80 +200,7 @@ inline void runPacked(const Block& block) {
             ++next;
             continue;
         }
-        const auto& n = nodes[i];
-        if (!n.active) continue;
-        const Vec d = Ops::load(adj + i * width);
-        if (next && !Ops::finite(d)) throw std::overflow_error("Nonfinite compiled derivative");
-        const Index a = n.a, b = n.b;
-        switch (n.op) {
-        case Op::input:
-        case Op::constant:
-        case Op::compare: continue;
-        case Op::add: add(a, d); add(b, d); continue;
-        case Op::sub:
-            if (a != b) { add(a, d); add(b, Ops::neg(d)); }
-            continue;
-        case Op::mul:
-            add(a, Ops::mul(d, read(b)));
-            add(b, Ops::mul(d, read(a)));
-            continue;
-        case Op::choose:
-            add(b, Ops::select(read(a), d, zero));
-            add(n.c, Ops::select(read(a), zero, d));
-            continue;
-        case Op::unary:
-            if (n.unary == Unary::neg) { add(a, Ops::neg(d)); continue; }
-            if (n.unary == Unary::sqrt && !Ops::anyZero(read(i))) {
-                add(a, Ops::div(d, Ops::add(read(i), read(i))));
-                continue;
-            }
-            if (n.unary == Unary::log) { add(a, Ops::div(d, read(a))); continue; }
-            if (n.unary == Unary::log1p) {
-                add(a, Ops::div(d, Ops::add(Ops::splat(1.0), read(a))));
-                continue;
-            }
-            if (n.unary == Unary::exp &&
-                !Ops::anyZero(Ops::compare(Comparison::gt, read(a), Ops::splat(expScaleThreshold)))) {
-                add(a, Ops::mul(d, read(i)));
-                continue;
-            }
-            if (n.unary == Unary::tan) {
-                const Vec y = read(i);
-                add(a, Ops::mul(d, Ops::add(Ops::splat(1.0), Ops::mul(y, y))));
-                continue;
-            }
-            if (n.unary == Unary::abs) {
-                const auto x = read(a);
-                const auto positive = Ops::select(Ops::compare(Comparison::gt, x, zero), d, zero);
-                add(a, Ops::select(Ops::compare(Comparison::lt, x, zero), Ops::neg(d), positive));
-                continue;
-            }
-            break;
-        case Op::binary:
-            if (n.binary == Binary::minimum || n.binary == Binary::maximum) {
-                const auto op = n.binary == Binary::minimum ? Comparison::le : Comparison::ge;
-                const Vec left = Ops::compare(op, read(a), read(b));
-                add(a, Ops::select(left, d, zero));
-                add(b, Ops::select(left, zero, d));
-                continue;
-            }
-            break;
-        case Op::div: {
-            if (a == b) continue;
-            if (!nodes[b].active) { add(a, Ops::div(d, read(b))); continue; }
-            // Match denominatorContribution. A tiny quotient or a product
-            // outside the normal range requires the scaled scalar formula.
-            // Check before updating either input to avoid double counting.
-            const Vec quotient = read(i);
-            const Vec product = Ops::mul(d, quotient);
-            if (!Ops::normal(quotient) || !Ops::normal(product)) break;
-            if (nodes[a].active) add(a, Ops::div(d, read(b)));
-            add(b, Ops::neg(Ops::div(product, read(b))));
-            continue;
-        }
-        case Op::fused: break;
-        }
-        if (!Ops::allZero(d)) laneReverse(block, i, width);
+        packedPullback<Ops>(block, i, next != nullptr);
     }
     // Compiled updates accumulate into input and intermediate slots. An
     // infinite intermediate need not reach any input (e.g. x - x). Once
@@ -201,9 +218,27 @@ inline void runBlock(const Block& block) {
         Ops::store(block.values + k * Ops::width, input);
     });
     runPacked<Ops>(block);
-    // Publish only after all numerical checks for this block succeeded.
-    unpackRows<Ops>(block.values, p.outputs.size(), block.rowOutputs,
-                    [&](Index i) { return p.outputs[i]; });
+    // Delay publication until all requested sweeps have succeeded.
+    if (block.hvp) {
+        constexpr Index width = Ops::width;
+        const Index offset = (p.nodes.size() + (block.native ? 1u : 0u)) * width;
+        auto* d = block.values + offset;
+        auto* db = block.adjoints + offset;
+        packedTangents<Ops>(block, d);
+        Block derivative = block;
+        derivative.adjoints = db;
+        for (Index i = 0; i < p.nodes.size(); ++i) Ops::store(db + i * width, Ops::splat(0.0));
+        for (Index i = p.nodes.size(); i-- > p.inputs;) {
+            if (!p.nodes[i].active) continue;
+            packedPullback<Ops>(derivative, i, false);
+            packedCurvature<Ops>(block, i, d, db);
+        }
+        Ops::store(block.rowOutputs, Ops::load(block.values + p.outputs[block.output] * width));
+        unpackRows<Ops>(db, p.inputs, block.hvp->products, [](Index i) { return i; });
+    } else {
+        unpackRows<Ops>(block.values, p.outputs.size(), block.rowOutputs,
+                        [&](Index i) { return p.outputs[i]; });
+    }
     if (block.rowGradients)
         unpackRows<Ops>(block.adjoints, p.inputs, block.rowGradients, [](Index i) { return i; });
 }
