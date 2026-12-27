@@ -75,12 +75,17 @@ struct Execution {
 #endif
     }
 
-    Index slots() const {
+    std::uint64_t packedSlots() const noexcept {
         if (!target.kernel) return 0;
-        const Index slots = function.nodeCount() + (native ? 1 : 0);
-        if (slots > std::vector<double>().max_size() / target.width)
+        const auto nodes = static_cast<std::uint64_t>(function.nodeCount());
+        return (nodes + (native ? 1u : 0u)) * target.width;
+    }
+
+    Index slots() const {
+        const auto count = packedSlots();
+        if (count > std::vector<double>().max_size())
             throw std::length_error("Packed workspace too large");
-        return slots * target.width;
+        return static_cast<Index>(count);
     }
 };
 
@@ -110,12 +115,18 @@ std::size_t Accelerator::codeBytes() const noexcept { return compiled() ? plan_-
 Backend Accelerator::backend() const noexcept { return plan_->target.backend; }
 std::size_t Accelerator::width() const noexcept { return plan_->target.width; }
 
-BatchWorkspace::BatchWorkspace(std::shared_ptr<const detail::Execution> plan)
-    : plan_(std::move(plan)), scalar_(plan_->function.createWorkspace()),
-      values_(plan_->slots()), adjoints_(values_.size()) {}
+std::uint64_t Accelerator::workspaceBytes(WorkspaceMode mode) const noexcept {
+    const auto packed = plan_->packedSlots() * sizeof(double);
+    return plan_->function.workspaceBytes(mode) +
+           (mode == WorkspaceMode::valuesOnly ? packed : packed * 2);
+}
 
-BatchWorkspace Accelerator::createWorkspace() const {
-    BatchWorkspace scratch(plan_);
+BatchWorkspace::BatchWorkspace(std::shared_ptr<const detail::Execution> plan, WorkspaceMode mode)
+    : plan_(std::move(plan)), scalar_(plan_->function.createWorkspace(mode)),
+      values_(plan_->slots()), adjoints_(scalar_.supportsDerivatives() ? values_.size() : 0) {}
+
+BatchWorkspace Accelerator::createWorkspace(WorkspaceMode mode) const {
+    BatchWorkspace scratch(plan_, mode);
     if (compiled()) {
         // Generated regions use only slot addresses. Constants are immutable
         // across evaluations and a dedicated -0.0 vector flips sign bits.

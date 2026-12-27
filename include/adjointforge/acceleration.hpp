@@ -20,8 +20,9 @@ class BatchWorkspace {
     std::shared_ptr<const detail::Execution> plan_;
     Workspace scalar_;
     std::vector<double> values_, adjoints_;
-    explicit BatchWorkspace(std::shared_ptr<const detail::Execution> plan);
+    BatchWorkspace(std::shared_ptr<const detail::Execution> plan, WorkspaceMode mode);
 public:
+    bool supportsDerivatives() const noexcept { return scalar_.supportsDerivatives(); }
     BatchWorkspace(BatchWorkspace&&) noexcept = default;
     BatchWorkspace& operator=(BatchWorkspace&&) = delete;
 };
@@ -38,7 +39,8 @@ public:
     std::size_t codeBytes() const noexcept;
     Backend backend() const noexcept;
     std::size_t width() const noexcept;
-    BatchWorkspace createWorkspace() const;
+    std::uint64_t workspaceBytes(WorkspaceMode mode = WorkspaceMode::valuesAndGradients) const noexcept;
+    BatchWorkspace createWorkspace(WorkspaceMode mode = WorkspaceMode::valuesAndGradients) const;
 
     void evaluate(BatchWorkspace& scratch, const std::vector<double>& inputs,
                   std::size_t rows, std::vector<double>& values,

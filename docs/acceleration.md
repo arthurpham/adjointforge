@@ -50,6 +50,28 @@ Successful calls reuse prepared storage. The scalar workspace and two packed
 buffers use about `16 * (1 + width) * nodeCount()` bytes for SIMD. Budget for
 all workers, particularly in 32-bit processes.
 
+## Budgeting for price-only workloads
+
+Both `Function` and `Accelerator` accept `WorkspaceMode::valuesOnly`. This
+halves numeric scratch storage by omitting the adjoint buffers, including
+the scalar scratch used for tails and errors. The default still supports
+both prices and derivatives.
+
+```cpp
+const auto mode = af::WorkspaceMode::valuesOnly;
+const auto bytesPerWorker = model.workspaceBytes(mode);
+auto pricesOnly = model.createWorkspace(mode);
+model.evaluate(pricesOnly, inputs, rows, values);
+```
+
+`workspaceBytes()` and `workspaceBytes(mode)` return the logical buffer
+sizes as 64-bit byte counts even on Win32. Add the shared graph, any native
+code pages, allocation overhead and caller buffers to estimate total memory.
+The estimate does not guarantee that the host can allocate it. Check
+`supportsDerivatives()` on the workspace when integrating generic code.
+Requests for reverse, JVP, Jacobian or batch gradients with value-only
+storage throw `std::invalid_argument` before writing derivative results.
+
 ## Choosing the instruction set
 
 By default the extension selects the widest supported backend among AVX-512

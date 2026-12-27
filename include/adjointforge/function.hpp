@@ -10,6 +10,9 @@
 
 namespace adjointforge {
 
+// Prepared storage never grows during evaluation.
+enum class WorkspaceMode { valuesAndGradients, valuesOnly };
+
 // Scratch memory for one evaluation stream. The workspace holds its program
 // alive and can be reused after a failed forward or reverse pass.
 class Workspace {
@@ -21,9 +24,9 @@ class Workspace {
     std::vector<double> values_;
     std::vector<double> adjoints_;
 
-    explicit Workspace(std::shared_ptr<const detail::Program> program)
+    Workspace(std::shared_ptr<const detail::Program> program, WorkspaceMode mode)
         : program_(std::move(program)), values_(program_->nodes.size()),
-          adjoints_(values_.size()) {}
+          adjoints_(mode == WorkspaceMode::valuesOnly ? 0 : values_.size()) {}
 
 public:
     Workspace(const Workspace&) = default;
@@ -37,6 +40,8 @@ public:
         adjoints_.swap(other.adjoints_);
         return *this;
     }
+
+    bool supportsDerivatives() const noexcept { return !adjoints_.empty(); }
 
     void setInputs(const double* data, Index count) {
         state_ = State::empty;
@@ -83,8 +88,13 @@ class Function {
         if (w.state_ < minimum) throw std::logic_error("Missing inputs or forward values");
     }
 
-    void resetAdjoints(Workspace& w) const {
+    void requireDerivatives(const Workspace& w) const {
         require(w, State::values);
+        if (!w.supportsDerivatives()) throw std::invalid_argument("Value-only workspace");
+    }
+
+    void resetAdjoints(Workspace& w) const {
+        requireDerivatives(w);
         w.state_ = State::values;
         std::fill(w.adjoints_.begin(), w.adjoints_.end(), 0.0);
     }
@@ -114,7 +124,15 @@ public:
     Index nodeCount() const noexcept { return program_->nodes.size(); }
     bool accepts(const Workspace& w) const noexcept { return program_ == w.program_; }
 
-    Workspace createWorkspace() const { return Workspace(program_); }
+    // Logical buffer bytes. Use wide arithmetic even on a 32-bit host.
+    std::uint64_t workspaceBytes(WorkspaceMode mode = WorkspaceMode::valuesAndGradients) const noexcept {
+        const auto bytes = static_cast<std::uint64_t>(nodeCount()) * sizeof(double);
+        return mode == WorkspaceMode::valuesOnly ? bytes : bytes * 2;
+    }
+
+    Workspace createWorkspace(WorkspaceMode mode = WorkspaceMode::valuesAndGradients) const {
+        return Workspace(program_, mode);
+    }
 
     void forward(Workspace& w) const {
         require(w, State::inputs);
@@ -128,7 +146,7 @@ public:
     // reverse scratch storage and keep the original forward values intact.
     void jvp(Workspace& w, const std::vector<double>& direction,
              std::vector<double>& result) const {
-        require(w, State::values);
+        requireDerivatives(w);
         if (&direction == &result || direction.size() != inputCount() ||
             result.size() != outputCount())
             throw std::invalid_argument("Invalid directional derivative buffers");
@@ -145,7 +163,7 @@ public:
     // Full Jacobian in output-major order. Do not leave a partially
     // computed matrix looking valid if any reverse sweep fails.
     void jacobian(Workspace& w, std::vector<double>& destination) const {
-        require(w, State::values);
+        requireDerivatives(w);
         if (inputCount() > destination.max_size() / outputCount())
             throw std::length_error("Jacobian exceeds vector capacity");
         if (destination.size() != outputCount() * inputCount())

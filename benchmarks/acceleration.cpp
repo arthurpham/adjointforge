@@ -75,9 +75,10 @@ void benchmark(const char* label, const af::Function& f, const Buffer& inputs, s
     auto reference = f.createWorkspace();
     af::evaluateBatch(f, reference, inputs, rows, expected, &derivatives);
     std::cout << '\n' << label << " (" << f.nodeCount() << " nodes)\n"
-              << "Backend / mode      Code bytes    Setup us   Forward ns   Forward+reverse ns    Checksum\n";
+              << "Backend / mode         Full B    Price B   Code bytes    Setup us   Forward ns   Forward+reverse ns    Checksum\n";
 
-    auto measure = [&](const std::string& name, std::size_t bytes, Clock::duration setup, auto evaluate) {
+    auto measure = [&](const std::string& name, const auto& model, std::size_t bytes,
+                       Clock::duration setup, auto evaluate) {
         const auto missing = std::numeric_limits<double>::quiet_NaN();
         std::fill(values.begin(), values.end(), missing);
         evaluate(nullptr);
@@ -101,7 +102,10 @@ void benchmark(const char* label, const af::Function& f, const Buffer& inputs, s
         };
         const auto forward = time(nullptr);
         const auto both = time(&gradients);
-        std::cout << std::left << std::setw(19) << name << std::right << std::setw(11) << bytes
+        std::cout << std::left << std::setw(19) << name << std::right
+                  << std::setw(10) << model.workspaceBytes()
+                  << std::setw(11) << model.workspaceBytes(af::WorkspaceMode::valuesOnly)
+                  << std::setw(13) << bytes
                   << std::fixed << std::setprecision(2) << std::setw(12)
                   << std::chrono::duration<double, std::micro>(setup).count()
                   << std::setw(13) << forward << std::setw(21) << both
@@ -111,8 +115,9 @@ void benchmark(const char* label, const af::Function& f, const Buffer& inputs, s
     const auto start = Clock::now();
     auto workspace = f.createWorkspace();
     const auto scalarSetup = Clock::now() - start;
-    measure("scalar", 0, scalarSetup, [&](Buffer* gradient) {
-        af::evaluateBatch(f, workspace, inputs, rows, values, gradient);
+    auto pricesOnly = f.createWorkspace(af::WorkspaceMode::valuesOnly);
+    measure("scalar", f, 0, scalarSetup, [&](Buffer* gradient) {
+        af::evaluateBatch(f, gradient ? workspace : pricesOnly, inputs, rows, values, gradient);
     });
     for (auto target : {af::Backend::sse2, af::Backend::avx2, af::Backend::avx512}) {
         const std::string backend = af::backendName(target);
@@ -131,8 +136,9 @@ void benchmark(const char* label, const af::Function& f, const Buffer& inputs, s
                 continue;
             }
             const auto name = backend + (accelerator.compiled() ? " JIT" : " interpreted");
-            measure(name, accelerator.codeBytes(), setup, [&](Buffer* gradient) {
-                accelerator.evaluate(scratch, inputs, rows, values, gradient);
+            auto forwardOnly = accelerator.createWorkspace(af::WorkspaceMode::valuesOnly);
+            measure(name, accelerator, accelerator.codeBytes(), setup, [&](Buffer* gradient) {
+                accelerator.evaluate(gradient ? scratch : forwardOnly, inputs, rows, values, gradient);
             });
         }
     }

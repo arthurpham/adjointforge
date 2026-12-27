@@ -64,8 +64,10 @@ single-threaded. The models exercise different parts of the evaluator.
 
 | Column | Units and scope |
 | --- | --- |
+| Full B | Numeric workspace bytes for values and derivatives, including scalar fallback. |
+| Price B | Numeric workspace bytes for the value-only timing. |
 | Code bytes | Native instructions reported by `codeBytes()`. Interpreted runs report zero. This excludes the graph and workspace. |
-| Setup | Microseconds for one workspace creation plus accelerator construction and any code generation. Recording, input generation and output allocation are excluded. |
+| Setup | Microseconds for one full workspace creation plus accelerator construction and any code generation. Recording, input generation and output allocation are excluded. |
 | Forward | Mean nanoseconds per scenario to read the inputs and write all prices or polynomial values. |
 | Forward+reverse | Mean nanoseconds per scenario to compute all values and write the full gradient of the first output. |
 | Checksum | A sample of values and derivatives accumulated during both timings to keep results observable. |
