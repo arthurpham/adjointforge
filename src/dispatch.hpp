@@ -12,6 +12,7 @@ struct Block {
     double* adjoints;
     Index output;
     const NativePlan* native;
+    const double* seeds; // optional row-major output weights for this block
 };
 
 void laneForward(const Block&, Index i, Index width);

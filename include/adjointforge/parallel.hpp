@@ -23,6 +23,9 @@ public:
     void evaluate(const std::vector<double>& inputs, std::size_t rows,
                   std::vector<double>& values, std::vector<double>* gradients = nullptr,
                   std::size_t output = 0);
+    void evaluateVjp(const std::vector<double>& inputs, std::size_t rows,
+                     std::vector<double>& values, const std::vector<double>& seeds,
+                     std::vector<double>& gradients);
 };
 
 } // namespace adjointforge

@@ -17,4 +17,7 @@ int main() {
     pool.evaluate(inputs, inputs.size(), values, &gradients);
     for (std::size_t i = 0; i < inputs.size(); ++i)
         if (values[i] != 16.0 || gradients[i] != 8.0) return 1;
+    const std::vector<double> weights(inputs.size(), -2.0);
+    pool.evaluateVjp(inputs, inputs.size(), values, weights, gradients);
+    if (gradients.front() != -16.0 || gradients.back() != -16.0) return 3;
 }

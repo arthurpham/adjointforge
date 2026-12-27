@@ -37,3 +37,4 @@ CPU frequency and system load. This single-threaded workload measures one
 model and makes no prediction about other portfolios or parallel throughput.
 
 See also the [parallel worker benchmark](parallel.md) for batch scaling.
+The [portfolio benchmark](portfolio.md) compares separate gradients with a single weighted reverse sweep.

@@ -30,12 +30,10 @@ public:
 class Accelerator {
     friend struct detail::ParallelState;
     std::shared_ptr<const detail::Execution> plan_;
-    void validate(const BatchWorkspace& scratch, const std::vector<double>& inputs,
-                  std::size_t rows, const std::vector<double>& values,
-                  const std::vector<double>* gradients, std::size_t output) const;
-    void evaluateRange(BatchWorkspace& scratch, const std::vector<double>& inputs,
-                       std::size_t begin, std::size_t end, std::vector<double>& values,
-                       std::vector<double>* gradients, std::size_t output) const;
+    void validate(const BatchWorkspace& scratch, const detail::BatchRequest& job,
+                  std::size_t rows) const;
+    void evaluateRange(BatchWorkspace& scratch, const detail::BatchRequest& job,
+                       std::size_t begin, std::size_t end) const;
 public:
     explicit Accelerator(const Function& function, Backend requested = Backend::automatic,
                          Compilation mode = Compilation::interpret);
@@ -52,6 +50,9 @@ public:
     void evaluate(BatchWorkspace& scratch, const std::vector<double>& inputs,
                   std::size_t rows, std::vector<double>& values,
                   std::vector<double>* gradients = nullptr, std::size_t output = 0) const;
+    void evaluateVjp(BatchWorkspace& scratch, const std::vector<double>& inputs,
+                     std::size_t rows, std::vector<double>& values,
+                     const std::vector<double>& seeds, std::vector<double>& gradients) const;
 };
 
 } // namespace adjointforge
