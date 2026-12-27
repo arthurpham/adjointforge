@@ -151,9 +151,11 @@ if(BUILD_TESTING)
         include(tests/jit_memory.cmake)
         adjointforge_add_test(parallel_batch tests/parallel.cpp)
         target_link_libraries(parallel_batch PRIVATE AdjointForge::Acceleration)
+        adjointforge_add_test(parallel_sparse tests/parallel_sparse.cpp)
+        target_link_libraries(parallel_sparse PRIVATE AdjointForge::Acceleration)
         adjointforge_add_test(parallel_hvp tests/parallel_hvp.cpp)
         target_link_libraries(parallel_hvp PRIVATE AdjointForge::Acceleration)
-        set_tests_properties(parallel_batch parallel_hvp jvp_batch PROPERTIES TIMEOUT 90)
+        set_tests_properties(parallel_batch parallel_hvp parallel_sparse jvp_batch PROPERTIES TIMEOUT 90)
         adjointforge_add_test(accelerated_batch tests/acceleration.cpp)
         target_link_libraries(accelerated_batch PRIVATE AdjointForge::Acceleration)
     endif()
@@ -174,6 +176,8 @@ endif()
 option(ADJOINTFORGE_BUILD_BENCHMARKS "Build performance benchmarks" OFF)
 if(ADJOINTFORGE_BUILD_BENCHMARKS)
     if(ADJOINTFORGE_BUILD_ACCELERATION)
+        add_executable(adjointforge_parallel_sparse_benchmark benchmarks/parallel_sparse.cpp)
+        target_link_libraries(adjointforge_parallel_sparse_benchmark PRIVATE AdjointForge::Acceleration)
         add_executable(adjointforge_vector_math_benchmark benchmarks/vector_math.cpp)
         add_executable(adjointforge_vector_exp_benchmark benchmarks/vector_exp.cpp)
         target_link_libraries(adjointforge_vector_math_benchmark PRIVATE AdjointForge::Acceleration)
@@ -203,6 +207,7 @@ if(ADJOINTFORGE_BUILD_BENCHMARKS)
         add_executable(adjointforge_acceleration_benchmark benchmarks/acceleration.cpp)
         target_link_libraries(adjointforge_acceleration_benchmark PRIVATE AdjointForge::Acceleration)
         if(BUILD_TESTING)
+            add_test(NAME parallel_sparse_validation COMMAND adjointforge_parallel_sparse_benchmark --smoke)
             add_test(NAME vector_math_validation COMMAND adjointforge_vector_math_benchmark --smoke)
             add_test(NAME vector_exp_validation COMMAND adjointforge_vector_exp_benchmark --smoke)
             add_test(NAME fused_validation COMMAND adjointforge_fused_benchmark --smoke)
@@ -240,13 +245,15 @@ if(ADJOINTFORGE_BUILD_BENCHMARKS)
             COMMAND adjointforge_hvp_benchmark
             COMMAND adjointforge_dense_benchmark
             COMMAND adjointforge_sparse_benchmark
+            COMMAND adjointforge_parallel_sparse_benchmark
             COMMAND adjointforge_compact_benchmark
             COMMAND adjointforge_cache_benchmark
             DEPENDS adjointforge_vector_math_benchmark
                     adjointforge_fused_benchmark adjointforge_vector_exp_benchmark
                     adjointforge_tuning_benchmark adjointforge_jvp_benchmark
                     adjointforge_hvp_benchmark adjointforge_dense_benchmark
-                    adjointforge_sparse_benchmark adjointforge_compact_benchmark
+                    adjointforge_sparse_benchmark adjointforge_parallel_sparse_benchmark
+                    adjointforge_compact_benchmark
                     adjointforge_cache_benchmark
             USES_TERMINAL VERBATIM)
     endif()

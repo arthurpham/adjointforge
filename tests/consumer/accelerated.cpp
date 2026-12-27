@@ -73,6 +73,12 @@ int main() try {
                                    adjointforge::Compilation::jit, opt);
     if (packed.mathMode() != opt || directional.mathMode() != adjointforge::MathMode::standard)
         return 15;
+    const adjointforge::SparseJacobian sparse(recorder.finalize({x, x*x, 2.0*x}));
+    adjointforge::ParallelSparseJacobian parallel(sparse, 2);
+    std::vector<double> levels(3), entries(sparse.nonzeros());
+    parallel.evaluate({3.0}, levels, entries);
+    if (parallel.workers() != 2 || levels != std::vector<double>{3,9,6} ||
+        entries != std::vector<double>{1,6,2}) return 16;
     return 0;
 } catch (const std::exception& e) {
     std::cerr << "Installed acceleration consumer failed with " << e.what() << '\n';

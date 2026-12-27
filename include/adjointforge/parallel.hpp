@@ -2,6 +2,7 @@
 
 #include "hvp.hpp"
 #include "jvp.hpp"
+#include "sparse.hpp"
 
 namespace adjointforge {
 
@@ -78,6 +79,25 @@ public:
     void evaluate(BatchView batch, ConstBufferView directions, BufferView tangents);
     void evaluate(const std::vector<double>& inputs, const std::vector<double>& directions,
                   std::size_t rows, std::vector<double>& values, std::vector<double>& tangents);
+};
+
+// Split the reverse sweeps of one sparse Jacobian across persistent workers.
+// One forward pass supplies shared read-only values for all sweeps.
+class ParallelSparseJacobian {
+    std::unique_ptr<detail::ParallelSparseState> state_;
+public:
+    ParallelSparseJacobian(const SparseJacobian& plan, std::size_t workers,
+                           std::size_t minimumSweepsPerWorker = 1);
+    ~ParallelSparseJacobian();
+    ParallelSparseJacobian(const ParallelSparseJacobian&) = delete;
+    ParallelSparseJacobian& operator=(const ParallelSparseJacobian&) = delete;
+    ParallelSparseJacobian(ParallelSparseJacobian&&) noexcept;
+    ParallelSparseJacobian& operator=(ParallelSparseJacobian&&) noexcept;
+
+    std::size_t workers() const noexcept;
+    std::uint64_t workspaceBytes() const noexcept;
+    void evaluate(const std::vector<double>& inputs, std::vector<double>& values,
+                  std::vector<double>& entries);
 };
 
 } // namespace adjointforge

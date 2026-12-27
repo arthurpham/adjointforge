@@ -5,7 +5,9 @@
 #include <adjointforge/batch.hpp>
 #ifdef AF_TEST_ACCELERATION
 #include <adjointforge/cache.hpp>
+#include <adjointforge/parallel.hpp>
 #endif
+#include <atomic>
 #include <cstddef>
 #include <cstdlib>
 #include <iostream>
@@ -14,9 +16,9 @@
 #include <malloc.h>
 #endif
 
-// Keep the replacement operators isolated in this single-threaded test.
+// Count allocations on both the caller and the persistent worker.
 namespace {
-volatile std::size_t allocations = 0;
+std::atomic<std::size_t> allocations{0};
 }
 
 void* operator new(std::size_t size) {
@@ -100,7 +102,11 @@ int main() {
     const adjointforge::SparseJacobian sparse(f);
     auto sparseScratch = sparse.createWorkspace();
     std::vector<double> entries(sparse.nonzeros()), totals(f.outputCount());
-    const auto before = allocations;
+#ifdef AF_TEST_ACCELERATION
+    adjointforge::ParallelSparseJacobian parallelSparse(sparse, 2);
+    parallelSparse.evaluate(point, totals, entries);
+#endif
+    const auto before = allocations.load();
     for (int i = 1; i <= 1000; ++i) {
         point[0] = i;
         model.evaluate(second, point, direction, derivative, product);
@@ -116,6 +122,12 @@ int main() {
         sparse.evaluate(sparseScratch, point, totals, entries);
         if (entries != matrix || totals[0] != i*3.0 || totals[1] != i+3.0) return 1;
         if (matrix[0] != 3 || matrix[1] != i || matrix[2] != 1 || matrix[3] != 1) return 1;
+#ifdef AF_TEST_ACCELERATION
+        if (i <= 32) {
+            parallelSparse.evaluate(point, totals, entries);
+            if (entries != matrix || totals[0] != i*3.0 || totals[1] != i+3.0) return 1;
+        }
+#endif
         f.reverse(w);
         if (w.gradient(1) != i) return 1;
         f.reverse(w, {1.0, 2.0});
@@ -158,7 +170,7 @@ int main() {
     native.evaluate(prepared, scenarios, 17, prices, &deltas);
     if (prices[0] != 9 || deltas[33] != 3) return 1;
 #endif
-    const auto extra = allocations - before;
+    const auto extra = allocations.load() - before;
     if (extra != 0) {
         std::cerr << "Prepared replay allocated " << extra << " times\n";
         return 1;

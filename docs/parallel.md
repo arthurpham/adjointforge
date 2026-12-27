@@ -1,4 +1,4 @@
-# Parallel batch evaluation
+# Parallel evaluation
 
 Use a `ParallelEvaluator` when one model processes many independent rows and
 your host application has spare CPU capacity. It uses the same
@@ -93,18 +93,68 @@ For a dense Hessian at one point use `HvpAccelerator::hessian` directly.
 The [second-order benchmark](../benchmarks/hvp.md) measures one and four
 workers on the same plan.
 
+## Sparse Jacobians at one point
+
+Use `ParallelSparseJacobian` when a [sparse Jacobian](sparse.md) has
+enough reverse sweeps to keep several cores busy at a single input point.
+Link `AdjointForge::Acceleration`. The caller computes all forward values
+once. Workers read these values and run separate groups of reverse sweeps,
+each writing its own CSR rows directly into the result.
+
+```cpp
+#include <adjointforge/parallel.hpp>
+#include <vector>
+
+int main() {
+    namespace af = adjointforge;
+    af::Recorder r;
+    auto x = r.input(), y = r.input();
+    const auto f = r.finalize({x*x, y*y, x*y, x+y});
+    const af::SparseJacobian plan(f);
+    af::ParallelSparseJacobian pool(plan, 2);
+    std::vector<double> inputs{2, 3}, values(f.outputCount()), entries(plan.nonzeros());
+    pool.evaluate(inputs, values, entries);
+    return entries == std::vector<double>{4, 6, 3, 2, 1, 1} ? 0 : 1;
+}
+```
+
+The required worker count includes the caller. The optional third
+argument, `minimumSweepsPerWorker`, defaults to 1. Both must be positive.
+The pool uses at most `plan.sweeps() / minimumSweepsPerWorker` streams,
+falling back to the caller when fewer than two can participate. Increase
+the minimum if the cost of waking workers dominates. For a diagonal
+Jacobian just use the header-only plan, since it needs only one sweep.
+
+The pool retains the plan. Successful replays reuse the prepared buffers.
+`pool.workspaceBytes()` covers one shared array of forward values and an
+adjoint array for each configured worker, including idle workers. Each
+array stores `f.nodeCount()` doubles. Budget separately for caller buffers,
+the plan, thread stacks and synchronization. A moved-from pool reports
+zero workers and bytes and throws `std::logic_error` on evaluation.
+
+Supply three distinct vectors sized to the input count, output count and
+`plan.nonzeros()`. A size or alias error leaves destinations unchanged.
+If evaluation fails numerically, the pool waits for all writes to stop and
+fills both destinations with NaNs. After a reverse error the caller checks
+outputs in declaration order to find the first failure, just as in serial
+replay. Reuse the pool for the next point.
+
+See the [issuer curve benchmark](../benchmarks/parallel_sparse.md) for a
+comparison of serial evaluation and one, two and four workers.
+
 ## Ownership and failures
 
 All pools evaluate synchronously. Keep buffers alive and free of external writes
 for the whole call. Calls on the same pool are serialized. Independent
-pools can run concurrently and share the same accelerator. The pool is
+pools can run concurrently and share the same prepared plan. The pool is
 movable. Finish all requests before moving or destroying it. Destruction
 joins all background threads. Prepare and run the pool in the default
 floating-point environment described in the acceleration guide.
 
-Validation precedes dispatch. If several partitions encounter numerical
-errors, the evaluator waits for workers to finish, preserves all rows before
-the first failing row, fills that row and the rest of the batch with NaNs
-and rethrows the exception from the earliest failed row. The next batch can
-reuse the pool. If creating a background thread fails, already started
-threads are joined before construction propagates the exception.
+Validation precedes dispatch. If several batch partitions encounter
+numerical errors, the evaluator waits for workers to finish, preserves
+all rows before the first failing row, fills that row and the rest of the
+batch with NaNs and rethrows the exception from the earliest failed row.
+The next batch can reuse the pool. If creating a background thread fails,
+already started threads are joined before construction propagates the
+exception.
