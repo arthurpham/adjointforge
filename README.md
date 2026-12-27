@@ -18,6 +18,7 @@ The API is still evolving. Pin the source revision when integrating a model.
 
 - [Unary math](docs/math.md), [binary math](docs/binary.md) and [conditional payoffs](docs/selection.md)
 - [Directional derivatives](docs/jvp.md), [Jacobians](docs/jacobian.md) and [batch evaluation](docs/batch.md)
+- [Parallel sparse Jacobians](docs/parallel.md#sparse-jacobians-at-one-point) and [issuer curve benchmark](benchmarks/parallel_sparse.md)
 - [Sparse Jacobians](docs/sparse.md) and [weekly curve benchmark](benchmarks/sparse.md)
 - [Batched directional derivatives](docs/jvp.md#batch-evaluation-with-simd-and-jit) and [bond strip benchmark](benchmarks/jvp.md)
 - [Measured backend selection](docs/tuning.md) and [bond benchmark](benchmarks/tuning.md)

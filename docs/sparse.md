@@ -69,10 +69,15 @@ against [the dense API](jacobian.md). For one prescribed input shock use
 
 Plan copies share the function, CSR indices and color groups. Each
 concurrent call needs its own workspace. `workspaceBytes()` covers the
-ordinary scalar value and adjoint buffers plus one seed per output. Budget
-separately for the plan, graph and caller buffers. Retain the plan while
-using references to its index arrays. Reuse the workspace and pre-sized
-vectors for allocation-free successful calls.
+ordinary scalar value and adjoint buffers. Each reverse pass seeds the
+selected nodes directly from its color group. Budget separately for the
+plan, graph and caller buffers. Retain the plan while using references
+to its index arrays. Reuse the workspace and pre-sized vectors for
+allocation-free successful calls.
+
+When one point needs many reverse passes, the optional
+[parallel sparse evaluator](parallel.md#sparse-jacobians-at-one-point)
+can distribute colors across threads sharing one set of forward values.
 
 ## Validation and recovery
 

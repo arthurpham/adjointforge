@@ -17,6 +17,7 @@ enum class WorkspaceMode { valuesAndGradients, valuesOnly };
 // alive and can be reused after a failed forward or reverse pass.
 class Workspace {
     friend class Function;
+    friend class SparseJacobian;
     friend class SecondOrder;
     using Index = detail::Index;
     enum class State { empty, inputs, values, gradients };
@@ -111,10 +112,9 @@ class Function {
         std::fill(w.adjoints_.begin(), w.adjoints_.end(), 0.0);
     }
 
-    void propagate(Workspace& w) const {
+    // Concurrent reverse sweeps can share the same read-only primal values.
+    void propagate(const std::vector<double>& v, std::vector<double>& adj) const {
         const auto& nodes = program_->nodes;
-        const auto& v = w.values_;
-        auto& adj = w.adjoints_;
         auto add = [&](Index slot, double delta) {
             if (nodes[slot].active) adj[slot] = detail::checked(adj[slot] + delta);
         };
@@ -124,6 +124,10 @@ class Function {
             if (d == 0.0 || !n.active) continue;
             detail::pullback(nodes, i, v, d, add);
         }
+    }
+
+    void propagate(Workspace& w) const {
+        propagate(w.values_, w.adjoints_);
         w.state_ = State::gradients;
     }
 

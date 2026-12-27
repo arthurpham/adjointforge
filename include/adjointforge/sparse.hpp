@@ -15,6 +15,8 @@
 namespace adjointforge {
 namespace detail {
 
+struct ParallelSparseState;
+
 struct SparseSchedule {
     Function function;
     std::vector<Index> offsets, columns;
@@ -122,11 +124,9 @@ class SparseJacobianWorkspace {
     friend class SparseJacobian;
     std::shared_ptr<const detail::SparseSchedule> plan_;
     Workspace scalar_;
-    std::vector<double> seeds_;
 
     explicit SparseJacobianWorkspace(std::shared_ptr<const detail::SparseSchedule> plan)
-        : plan_(std::move(plan)), scalar_(plan_->function.createWorkspace()),
-          seeds_(plan_->function.outputCount()) {}
+        : plan_(std::move(plan)), scalar_(plan_->function.createWorkspace()) {}
 public:
     SparseJacobianWorkspace(SparseJacobianWorkspace&&) noexcept = default;
     SparseJacobianWorkspace& operator=(SparseJacobianWorkspace&&) noexcept = default;
@@ -135,24 +135,55 @@ public:
 // Fixed zero-based CSR pattern. Each color groups structurally disjoint
 // rows so a single weighted reverse sweep recovers all their entries.
 class SparseJacobian {
+    friend struct detail::ParallelSparseState;
     using Index = detail::Index;
     std::shared_ptr<const detail::SparseSchedule> plan_;
 
-    void reverse(SparseJacobianWorkspace& w, std::vector<double>& entries) const {
+    void reverseRange(const std::vector<double>& primal, std::vector<double>& adjoints,
+                      std::vector<double>& entries, Index begin, Index end) const {
         const auto& p = *plan_;
-        const Index rows = p.function.outputCount();
-        for (Index first : p.first) {
-            if (p.next[first] == rows) {
-                p.function.reverse(w.scalar_, first);
-            } else {
-                std::fill(w.seeds_.begin(), w.seeds_.end(), 0.0);
-                for (Index i = first; i != rows; i = p.next[i]) w.seeds_[i] = 1.0;
-                p.function.reverse(w.scalar_, w.seeds_);
-            }
+        const auto& outputs = p.function.program_->outputs;
+        const Index rows = outputs.size();
+        for (Index color = begin; color < end; ++color) {
+            const Index first = p.first[color];
+            // Seed only this color's output nodes. Accumulate repeated
+            // slots just as in a weighted reverse pass with unit seeds.
+            std::fill(adjoints.begin(), adjoints.end(), 0.0);
+            for (Index i = first; i != rows; i = p.next[i]) adjoints[outputs[i]] += 1.0;
+            p.function.propagate(primal, adjoints);
             for (Index i = first; i != rows; i = p.next[i]) {
                 for (Index k = p.offsets[i]; k < p.offsets[i+1]; ++k)
-                    entries[k] = w.scalar_.gradient(p.columns[k]);
+                    entries[k] = adjoints[p.columns[k]];
             }
+        }
+    }
+
+    template<class Reverse>
+    void replay(SparseJacobianWorkspace& w, const std::vector<double>& inputs,
+                std::vector<double>& values, std::vector<double>& entries, Reverse reverse) const {
+        const auto& f = plan_->function;
+        if (w.plan_ != plan_) throw std::invalid_argument("Incompatible sparse Jacobian workspace");
+        if (&inputs == &values || &inputs == &entries || &values == &entries ||
+            inputs.size() != f.inputCount() || values.size() != f.outputCount() ||
+            entries.size() != nonzeros())
+            throw std::invalid_argument("Invalid sparse Jacobian buffers");
+        try {
+            w.scalar_.setInputs(inputs);
+            f.forward(w.scalar_);
+            try {
+                reverse(w.scalar_.values_, w.scalar_.adjoints_);
+            } catch (...) {
+                // Coloring changes the order in which errors surface.
+                // Recover the dense Jacobian's first failing output.
+                for (Index i = 0; i < values.size(); ++i) f.reverse(w.scalar_, i);
+                throw;
+            }
+            for (Index i = 0; i < values.size(); ++i) values[i] = w.scalar_.value(i);
+        } catch (...) {
+            const auto missing = std::numeric_limits<double>::quiet_NaN();
+            std::fill(values.begin(), values.end(), missing);
+            std::fill(entries.begin(), entries.end(), missing);
+            throw;
         }
     }
 
@@ -167,37 +198,15 @@ public:
     Index nonzeros() const noexcept { return plan_->columns.size(); }
     Index sweeps() const noexcept { return plan_->first.size(); }
     std::uint64_t workspaceBytes() const noexcept {
-        return plan_->function.workspaceBytes() +
-               static_cast<std::uint64_t>(plan_->function.outputCount()) * sizeof(double);
+        return plan_->function.workspaceBytes();
     }
     SparseJacobianWorkspace createWorkspace() const { return SparseJacobianWorkspace(plan_); }
 
     void evaluate(SparseJacobianWorkspace& w, const std::vector<double>& inputs,
                   std::vector<double>& values, std::vector<double>& entries) const {
-        const auto& f = plan_->function;
-        if (w.plan_ != plan_) throw std::invalid_argument("Incompatible sparse Jacobian workspace");
-        if (&inputs == &values || &inputs == &entries || &values == &entries ||
-            inputs.size() != f.inputCount() || values.size() != f.outputCount() ||
-            entries.size() != nonzeros())
-            throw std::invalid_argument("Invalid sparse Jacobian buffers");
-        try {
-            w.scalar_.setInputs(inputs);
-            f.forward(w.scalar_);
-            try {
-                reverse(w, entries);
-            } catch (...) {
-                // Coloring changes the order in which errors surface.
-                // Recover the dense Jacobian's first failing output.
-                for (Index i = 0; i < values.size(); ++i) f.reverse(w.scalar_, i);
-                throw;
-            }
-            for (Index i = 0; i < values.size(); ++i) values[i] = w.scalar_.value(i);
-        } catch (...) {
-            const auto missing = std::numeric_limits<double>::quiet_NaN();
-            std::fill(values.begin(), values.end(), missing);
-            std::fill(entries.begin(), entries.end(), missing);
-            throw;
-        }
+        replay(w, inputs, values, entries, [&](const auto& primal, auto& adjoints) {
+            reverseRange(primal, adjoints, entries, 0, sweeps());
+        });
     }
 };
 

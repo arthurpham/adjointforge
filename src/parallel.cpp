@@ -41,7 +41,7 @@ struct WorkerPool {
         // addresses stable, including while unwinding partial construction.
         workers.reserve(count);
         threads.reserve(count - 1);
-        for (Index i = 0; i < count; ++i) workers.emplace_back(create());
+        for (Index i = 0; i < count; ++i) workers.emplace_back(create(i));
         try {
             for (Index i = 1; i < count; ++i)
                 threads.emplace_back([this, i] { loop(workers[i]); });
@@ -85,11 +85,9 @@ struct WorkerPool {
         }
     }
 
-    void evaluate(const Job& job) {
-        std::lock_guard<std::mutex> call(calls);
-        model.validate(workers.front().scratch, job);
-        const auto rows = job.batch.rows;
-        const auto width = model.width();
+    // Callers hold the calls mutex through validation and result handling.
+    // Wait for every partition before reporting any worker's error.
+    const Worker* dispatch(const Job& job, Index rows, Index width) {
         const auto blocks = rows / width;
         // Round the requested grain up to a whole vector without adding
         // width - 1 to an arbitrary size_t supplied by the caller.
@@ -97,7 +95,7 @@ struct WorkerPool {
         const auto active = (std::min)(workers.size(), blocks / blocksPerWorker);
         if (active <= 1) {
             model.evaluateRange(workers.front().scratch, job, 0, rows);
-            return;
+            return nullptr;
         }
 
         // Divide whole SIMD blocks, leaving at most one scalar tail. Avoid
@@ -124,44 +122,100 @@ struct WorkerPool {
             current = nullptr;
         }
 
-        // All writes have stopped. The failing partition already invalidated
-        // its own suffix. Clear all later partitions, even those that succeeded.
-        for (Index i = 0; i < active; ++i) {
-            const auto& w = workers[i];
-            if (!w.error) continue;
-            const auto invalidate = [&](BufferView buffer) {
-                const auto offset = w.end * (buffer.size / rows);
-                if (offset < buffer.size)
-                    std::fill_n(buffer.data + offset, buffer.size - offset,
-                                std::numeric_limits<double>::quiet_NaN());
-            };
-            invalidate(job.batch.values);
-            if constexpr (std::is_same_v<Job, BatchRequest>) {
-                if (job.gradients) invalidate(*job.gradients);
-            } else if constexpr (std::is_same_v<Job, JvpRequest>) {
-                invalidate(job.tangents);
-            } else {
-                invalidate(job.gradients);
-                invalidate(job.products);
-            }
-            std::rethrow_exception(w.error);
+        for (Index i = 0; i < active; ++i)
+            if (workers[i].error) return &workers[i];
+        return nullptr;
+    }
+
+    void evaluate(const Job& job) {
+        std::lock_guard<std::mutex> call(calls);
+        model.validate(workers.front().scratch, job);
+        const auto rows = job.batch.rows;
+        const auto* failed = dispatch(job, rows, model.width());
+        if (!failed) return;
+
+        // The failing partition already invalidated its own suffix. Clear
+        // all later partitions, even those that succeeded.
+        const auto invalidate = [&](BufferView buffer) {
+            const auto offset = failed->end * (buffer.size / rows);
+            if (offset < buffer.size)
+                std::fill_n(buffer.data + offset, buffer.size - offset,
+                            std::numeric_limits<double>::quiet_NaN());
+        };
+        invalidate(job.batch.values);
+        if constexpr (std::is_same_v<Job, BatchRequest>) {
+            if (job.gradients) invalidate(*job.gradients);
+        } else if constexpr (std::is_same_v<Job, JvpRequest>) {
+            invalidate(job.tangents);
+        } else {
+            invalidate(job.gradients);
+            invalidate(job.products);
         }
+        std::rethrow_exception(failed->error);
     }
 };
 
 struct ParallelState : WorkerPool<Accelerator, BatchWorkspace, BatchRequest> {
     ParallelState(const Accelerator& a, Index count, WorkspaceMode mode, Index minimumRows)
-        : WorkerPool(a, count, minimumRows, [&] { return a.createWorkspace(mode); }) {}
+        : WorkerPool(a, count, minimumRows, [&](Index) { return a.createWorkspace(mode); }) {}
 };
 
 struct ParallelHvpState : WorkerPool<HvpAccelerator, HvpWorkspace, HvpRequest> {
     ParallelHvpState(const HvpAccelerator& a, Index count, Index minimumRows)
-        : WorkerPool(a, count, minimumRows, [&] { return a.createWorkspace(); }) {}
+        : WorkerPool(a, count, minimumRows, [&](Index) { return a.createWorkspace(); }) {}
 };
 
 struct ParallelJvpState : WorkerPool<JvpAccelerator, JvpWorkspace, JvpRequest> {
     ParallelJvpState(const JvpAccelerator& a, Index count, Index minimumRows)
-        : WorkerPool(a, count, minimumRows, [&] { return a.createWorkspace(); }) {}
+        : WorkerPool(a, count, minimumRows, [&](Index) { return a.createWorkspace(); }) {}
+};
+
+struct ParallelSparseState {
+    using Buffer = std::vector<double>;
+    struct Request {
+        const Buffer& primal;
+        Buffer& callerAdjoints;
+        Buffer& entries;
+    };
+
+    struct Sweeps {
+        SparseJacobian plan;
+
+        void evaluateRange(Buffer& scratch, const Request& job, Index begin, Index end) const {
+            // The first partition runs on the caller in its scalar workspace.
+            auto& adjoints = begin == 0 ? job.callerAdjoints : scratch;
+            plan.reverseRange(job.primal, adjoints, job.entries, begin, end);
+        }
+    };
+
+    // Keep the caller's workspace alive until all threads have joined.
+    const std::uint64_t bytes;
+    SparseJacobianWorkspace workspace;
+    WorkerPool<Sweeps, Buffer, Request> pool;
+
+    static std::uint64_t checkedBytes(const SparseJacobian& plan, Index count, Index grain) {
+        if (!count || !grain) throw std::invalid_argument("Workers and sweeps must be positive");
+        const auto perArray = plan.plan_->function.workspaceBytes(WorkspaceMode::valuesOnly);
+        if (perArray && count >= (std::numeric_limits<std::uint64_t>::max)() / perArray)
+            throw std::length_error("Sparse pool workspace exceeds capacity");
+        return perArray * (static_cast<std::uint64_t>(count) + 1);
+    }
+
+    ParallelSparseState(const SparseJacobian& plan, Index count, Index grain)
+        : bytes(checkedBytes(plan, count, grain)), workspace(plan.createWorkspace()),
+          pool(Sweeps{plan}, count, grain, [&](Index i) {
+              return Buffer(i == 0 ? 0 : plan.plan_->function.nodeCount());
+          }) {}
+
+    void evaluate(const Buffer& inputs, Buffer& values, Buffer& entries) {
+        std::lock_guard<std::mutex> call(pool.calls);
+        const auto& plan = pool.model.plan;
+        plan.replay(workspace, inputs, values, entries, [&](const Buffer& primal, Buffer& adjoints) {
+            const Request job{primal, adjoints, entries};
+            if (const auto* failed = pool.dispatch(job, plan.sweeps(), 1))
+                std::rethrow_exception(failed->error);
+        });
+    }
 };
 
 } // namespace detail
@@ -258,6 +312,27 @@ void ParallelJvpEvaluator::evaluate(BatchView batch, ConstBufferView directions,
 void ParallelJvpEvaluator::run(const detail::JvpRequest& job) {
     if (!state_) throw std::logic_error("Moved parallel JVP evaluator");
     state_->evaluate(job);
+}
+
+ParallelSparseJacobian::ParallelSparseJacobian(const SparseJacobian& plan, std::size_t workers,
+                                               std::size_t minimumSweepsPerWorker)
+    : state_(std::make_unique<detail::ParallelSparseState>(plan, workers, minimumSweepsPerWorker)) {}
+ParallelSparseJacobian::~ParallelSparseJacobian() = default;
+ParallelSparseJacobian::ParallelSparseJacobian(ParallelSparseJacobian&&) noexcept = default;
+ParallelSparseJacobian& ParallelSparseJacobian::operator=(ParallelSparseJacobian&&) noexcept = default;
+
+std::size_t ParallelSparseJacobian::workers() const noexcept {
+    return state_ ? state_->pool.workers.size() : 0;
+}
+
+std::uint64_t ParallelSparseJacobian::workspaceBytes() const noexcept {
+    return state_ ? state_->bytes : 0;
+}
+
+void ParallelSparseJacobian::evaluate(const std::vector<double>& inputs, std::vector<double>& values,
+                                      std::vector<double>& entries) {
+    if (!state_) throw std::logic_error("Moved parallel sparse Jacobian");
+    state_->evaluate(inputs, values, entries);
 }
 
 } // namespace adjointforge
