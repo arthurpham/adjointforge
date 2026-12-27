@@ -98,7 +98,7 @@ jobs:
           -DEXPECTED_BITS=${{ matrix.bits }} ${{ runner.os == 'Linux' && '-DCMAKE_BUILD_TYPE=Release' || '' }}
           -DEXPECT_ACCELERATION=ON -DEXPECT_JIT=ON -DEXPECTED_REVISION=${{ github.sha }}
           "-DCMAKE_PREFIX_PATH=${{ github.workspace }}/build/installed"
-      - run: cmake --build consumer-build --config Release
+      - run: cmake --build consumer-build --config Release --parallel 2
       - run: ctest --test-dir consumer-build -C Release --verbose --no-tests=error
 
       - name: Save the tested Release package
@@ -160,7 +160,7 @@ jobs:
             exit 1
           fi
           grep AdjointForge_FOUND configure.log
-      - run: cmake --build consumer-build
+      - run: cmake --build consumer-build --parallel 2
       - run: ctest --test-dir consumer-build --output-on-failure --no-tests=error
       - name: Save the tested header-only ZIP
         if: matrix.acceleration == 'OFF'
