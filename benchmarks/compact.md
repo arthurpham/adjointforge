@@ -42,3 +42,18 @@ loading, replay, output collection and a checksum. The program times plan
 construction separately and excludes recording, workspace allocation and
 validation. Compare both time and memory since slot lookups add work and
 the smaller scratch buffer can improve cache locality.
+
+## Checkpointed gradients
+
+The final two rows compare ordinary and [checkpointed](../docs/checkpoint.md)
+reverse replay. Both return all five outputs and the gradient of premium
+income minus claims with respect to the initial hazard, slope, discount rate
+and premium rate. Before timing, the benchmark checks each component using
+the derivatives of integrated survival and discounted daily payments. The
+initial hazard and slope derivatives of survival at time t are respectively
+`-t × survival` and `-0.5 × t² × survival`.
+
+Compare per-worker scratch and add the shared map once for a checkpoint
+plan. The timing includes the recomputation of earlier blocks. Preparation
+time is reported separately. The value-only and gradient measurements each
+use their own plan.

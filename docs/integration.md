@@ -65,6 +65,7 @@ model is loaded, then store the handles with the model. The same
 | Value, gradient and curvature along one shock per scenario | `cache.getHvp(f, backend, mode)` and [`evaluate`](hvp.md) |
 | Full Hessian at one input point | The same second-order plan and [`hessian`](hvp.md#dense-hessian-at-a-single-point) |
 | Many independent second-order scenarios on spare cores | A [`ParallelHvpEvaluator`](parallel.md#second-order-scenarios) with the second-order plan |
+| First derivatives on long graphs with limited memory | [`CheckpointPlan`](checkpoint.md) and `evaluateBatch` or `evaluateBatchVjp` |
 | Price-only replay constrained by scratch memory | A separate [`ValuePlan`](compact.md) using the header-only core |
 
 For an input move `d`, the product is the vector `H d`. The quadratic
