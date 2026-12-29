@@ -146,6 +146,15 @@ if(BUILD_TESTING)
         adjointforge_add_test(hvp_cache tests/hvp_cache.cpp)
         target_link_libraries(hvp_cache PRIVATE AdjointForge::Acceleration)
         set_tests_properties(plan_cache hvp_cache PROPERTIES TIMEOUT 90)
+        if(ADJOINTFORGE_ENABLE_SIMD AND ADJOINTFORGE_CAN_BUILD_SSE2 AND NOT CMAKE_CROSSCOMPILING)
+            add_test(NAME simd_probe COMMAND "${CMAKE_COMMAND}"
+                -S "${CMAKE_CURRENT_SOURCE_DIR}/tests/simd_probe"
+                -B "${CMAKE_CURRENT_BINARY_DIR}/simd_probe"
+                -G "${CMAKE_GENERATOR}"
+                "-DCMAKE_GENERATOR_PLATFORM=${CMAKE_GENERATOR_PLATFORM}"
+                "-DCMAKE_GENERATOR_TOOLSET=${CMAKE_GENERATOR_TOOLSET}"
+                "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}")
+        endif()
         adjointforge_add_test(cpu_detection tests/cpu.cpp)
         target_include_directories(cpu_detection PRIVATE src)
         target_link_libraries(cpu_detection PRIVATE AdjointForge::Acceleration)
