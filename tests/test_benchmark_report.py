@@ -384,6 +384,20 @@ Interleaved 524294 2097432 5.603"""
         with self.assertRaises(ValueError):
             report(log, current)
 
+    def test_scalar_buffer_reuse(self):
+        old = "\n".join([LOG, REVERSE, REDUCTION, AGGREGATION, REPEATED])
+        changes = {262368: 131248, 1049472: 524992, 79576: 73928, 26136: 20488,
+                   80136: 57544, 171416: 102728, 44408: 41512, 51608: 48712,
+                   79208: 67624, 12864: 8576, 12896: 8608}
+        shared = old
+        for before, after in changes.items():
+            shared = shared.replace(str(before), str(after))
+        current = report(shared, report(old))
+        self.assertEqual(current["bytes"]["reverse/SSE2/JIT/pool_4_scratch"], 524992)
+        for before, after in changes.items():
+            with self.subTest(before=before), self.assertRaises(ValueError):
+                report(shared.replace(str(after), str(before)))
+
     def test_worker_dispatch(self):
         log = LOG + WORKERS
         current = report(log, report())

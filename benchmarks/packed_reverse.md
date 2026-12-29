@@ -26,8 +26,8 @@ wall-clock samples after a warm-up, alternating the pool order. Dispatch
 and result writes are timed. Allocation, planning, verification and
 printing happen outside the timer.
 
-`Workspace_bytes` is each pool's total logical numeric scratch, including
-the scalar fallback. The 8,195-node graph needs five packed adjoints with
+`Workspace_bytes` is each pool's total logical numeric scratch.
+Scalar tails reuse the packed buffers. The 8,195-node graph needs five packed adjoints with
 [slot reuse](../docs/acceleration.md#packed-reverse-storage). Three slots
 hold input gradients. Two hold the incoming seed and the next intermediate.
 The shared map occupies 32,780 bytes for this graph on a SIMD plan. Add
@@ -35,5 +35,5 @@ that once to the pool size. Scalar replay has no map.
 
 These counters exclude input and result arrays, the graph, runtime and
 thread stacks. Generated code is listed separately before page rounding.
-Use an OS memory profiler on one configuration per process for peak
-resident memory. Both pools remain alive here to exclude startup costs.
+Use the [peak memory benchmark](peak.md) to measure one configuration
+per process. Both pools remain alive here to exclude startup costs.

@@ -9,14 +9,9 @@ void JvpAccelerator::validate(const JvpWorkspace& w, const detail::JvpRequest& j
 }
 
 JvpWorkspace::JvpWorkspace(std::shared_ptr<const detail::Execution> plan)
-    : plan_(std::move(plan)), scalar_(plan_->function.createWorkspace()) {
-    const auto slots = plan_->packedSlots();
-    if (!slots) return;
-    if (slots > packed_.max_size() / 2)
-        throw std::length_error("Packed JVP workspace too large");
-    const auto offset = static_cast<std::size_t>(slots);
-    packed_.resize(2 * offset);
-    plan_->initialize(packed_, packed_.data() + offset);
+    : plan_(std::move(plan)), packed_(detail::packedBuffer(2 * plan_->batchSlots(false))) {
+    const auto offset = static_cast<std::size_t>(plan_->batchSlots(false));
+    plan_->initialize(packed_.get(), packed_.get() + offset);
 }
 
 JvpAccelerator::JvpAccelerator(const Function& f, Backend backend, Compilation mode)
@@ -36,7 +31,7 @@ bool JvpAccelerator::compiledJvp() const noexcept {
 }
 std::size_t JvpAccelerator::codeBytes() const noexcept { return compiled() ? plan_->native->bytes : 0; }
 std::uint64_t JvpAccelerator::workspaceBytes() const noexcept {
-    return plan_->function.workspaceBytes() + 2 * plan_->packedSlots() * sizeof(double);
+    return 2 * plan_->batchSlots(false) * sizeof(double);
 }
 JvpWorkspace JvpAccelerator::createWorkspace() const { return JvpWorkspace(plan_); }
 
@@ -60,6 +55,8 @@ void JvpAccelerator::evaluateRange(JvpWorkspace& w, const detail::JvpRequest& jo
     const auto& f = plan_->function;
     const auto& [batch, directions, tangents] = job;
     const auto n = f.inputCount(), m = f.outputCount(), lanes = width();
+    auto* primal = w.packed_.get();
+    const auto offset = static_cast<std::size_t>(plan_->batchSlots(false));
     std::size_t scalarEnd = 0;
     try {
         while (row < end) {
@@ -69,8 +66,11 @@ void JvpAccelerator::evaluateRange(JvpWorkspace& w, const detail::JvpRequest& jo
             auto* t = tangents.data + row*m;
             if (plan_->target.kernel && row >= scalarEnd && end - row >= lanes) {
                 const detail::DirectionalRows extra{d, t, detail::DirectionMode::jvp};
-                const detail::Block block{plan_->program, w.packed_.data(),
-                                          w.packed_.data() + w.packed_.size()/2, 0,
+                if (w.overwritten_) {
+                    plan_->constants(primal, 1 + (2*f.nodeCount()-1)/lanes);
+                    w.overwritten_ = false;
+                }
+                const detail::Block block{plan_->program, primal, primal + offset, 0,
                                           plan_->native.get(), x, y, nullptr, nullptr, &extra, plan_->math};
                 if (plan_->tryPacked(block)) {
                     row += lanes;
@@ -78,10 +78,15 @@ void JvpAccelerator::evaluateRange(JvpWorkspace& w, const detail::JvpRequest& jo
                 }
                 scalarEnd = row + lanes;
             }
-            w.scalar_.setInputs(x, n);
-            f.forward(w.scalar_);
-            f.directional(w.scalar_, d, t);
-            for (std::size_t j = 0; j < m; ++j) y[j] = w.scalar_.value(j);
+            // Keep the packed tangent area intact. Native passive
+            // tangents must still read zero when SIMD resumes.
+            w.overwritten_ = plan_->native != nullptr;
+            const auto& p = plan_->program;
+            detail::rowInputs(p, primal, x);
+            detail::rowForward(p, primal);
+            for (std::size_t j = 0; j < n; ++j) detail::inputValue(d[j]);
+            detail::rowDirectional(p, primal, primal + f.nodeCount(), d, t);
+            for (std::size_t j = 0; j < m; ++j) y[j] = primal[p.outputs[j]];
             ++row;
         }
     } catch (...) {

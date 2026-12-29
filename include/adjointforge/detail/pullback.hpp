@@ -67,4 +67,50 @@ inline void pullback(const std::vector<Node>& nodes, Index i, const Values& v,
     }
 }
 
+// Checked scalar sweeps over borrowed numeric buffers. Workspace owns
+// these arrays for ordinary replay. A SIMD retry can lend the same
+// storage it was using for the speculative block.
+inline void rowInputs(const Program& p, double* v, const double* data) {
+    for (Index i = 0; i < p.inputs; ++i) v[i] = inputValue(data[i]);
+}
+
+inline void rowForward(const Program& p, double* v) {
+    for (Index i = p.inputs; i < p.nodes.size(); ++i)
+        v[i] = checked(evaluateNode(p.nodes, i, v));
+}
+
+// Several sweeps can share the same read-only primal. Nodes after the
+// last seed cannot contribute, even when they retain old scratch values.
+inline void propagate(const Program& p, const double* v, double* adj, Index stop) {
+    const auto& nodes = p.nodes;
+    auto add = [&](Index slot, double delta) {
+        if (nodes[slot].active) adj[slot] = checked(adj[slot] + delta);
+    };
+    for (Index i = stop; i-- > p.inputs;) {
+        const double d = adj[i];
+        if (d == 0.0 || !nodes[i].active) continue;
+        pullback(nodes, i, v, d, add);
+    }
+}
+
+inline void rowReverse(const Program& p, const double* v, double* adj,
+                       Index output, const double* seeds = nullptr) {
+    Index stop = 0;
+    if (seeds) {
+        std::fill_n(adj, p.nodes.size(), 0.0);
+        for (Index i = 0; i < p.outputs.size(); ++i) {
+            const auto root = p.outputs[i];
+            const auto seed = inputValue(seeds[i]);
+            adj[root] = checked(adj[root] + seed);
+            if (seed != 0.0) stop = (std::max)(stop, root + 1);
+        }
+    } else {
+        const auto root = p.outputs.at(output);
+        stop = (std::max)(p.inputs, root + 1);
+        std::fill_n(adj, stop, 0.0);
+        adj[root] = 1.0;
+    }
+    propagate(p, v, adj, stop);
+}
+
 } // namespace adjointforge::detail

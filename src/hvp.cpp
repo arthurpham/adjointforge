@@ -38,9 +38,21 @@ void laneCurvature(const Block& block, Index i, Index width, const double* d, do
 } // namespace detail
 
 HvpWorkspace::HvpWorkspace(std::shared_ptr<const detail::Execution> plan)
-    : plan_(std::move(plan)), scalar_(SecondOrder(plan_->function).createWorkspace()),
-      values_(plan_->slots(true)), adjoints_(values_.size()) {
-    plan_->initialize(values_, adjoints_);
+    : plan_(std::move(plan)), values_(detail::packedBuffer(plan_->hvpSlots())),
+      adjoints_(detail::packedBuffer(plan_->hvpSlots())) {
+    plan_->initialize(values_.get(), adjoints_.get());
+}
+
+detail::SecondOrderRow HvpWorkspace::scalar() noexcept {
+    const auto n = plan_->function.nodeCount();
+    auto* adj = adjoints_.get();
+    if (!plan_->target.kernel) return {values_.get(), adj, values_.get() + n, adj + n};
+
+    // Both adjoint arrays are cleared on every packed sweep. Each has
+    // room for two scalar arrays without touching the unit vector between
+    // them, the immutable primal constants or the passive tangent zeros.
+    auto* curvature = adj + static_cast<std::size_t>(plan_->packedSlots());
+    return {adj, adj + n, curvature, curvature + n};
 }
 
 HvpAccelerator::HvpAccelerator(const Function& f, Backend backend, Compilation mode)
@@ -61,7 +73,7 @@ bool HvpAccelerator::compiledHvp() const noexcept {
 }
 std::size_t HvpAccelerator::codeBytes() const noexcept { return compiled() ? plan_->native->bytes : 0; }
 std::uint64_t HvpAccelerator::workspaceBytes() const noexcept {
-    return 2 * plan_->function.workspaceBytes() + 2 * plan_->hvpSlots() * sizeof(double);
+    return 2 * plan_->hvpSlots() * sizeof(double);
 }
 HvpWorkspace HvpAccelerator::createWorkspace() const { return HvpWorkspace(plan_); }
 
@@ -69,11 +81,11 @@ void HvpAccelerator::hessian(HvpWorkspace& w, const std::vector<double>& inputs,
                              std::vector<double>& matrix, std::size_t output) const {
     if (w.plan_ != plan_) throw std::invalid_argument("Incompatible HVP workspace");
     const SecondOrder scalar(plan_->function);
+    scalar.checkHessian(inputs, matrix, output);
     if (!plan_->target.kernel || inputs.empty())
-        return scalar.hessian(w.scalar_, inputs, matrix, output);
-    scalar.checkHessian(w.scalar_, inputs, matrix, output);
+        return scalar.hessianRows(w.scalar(), inputs, matrix, output);
     const detail::DirectionalRows dense{nullptr, matrix.data(), detail::DirectionMode::dense};
-    const detail::Block block{plan_->program, w.values_.data(), w.adjoints_.data(),
+    const detail::Block block{plan_->program, w.values_.get(), w.adjoints_.get(),
                               output, plan_->native.get(), inputs.data(), nullptr,
                               nullptr, nullptr, &dense, plan_->math};
     try {
@@ -82,7 +94,7 @@ void HvpAccelerator::hessian(HvpWorkspace& w, const std::vector<double>& inputs,
         SecondOrder::invalidate(matrix);
         throw;
     }
-    scalar.hessian(w.scalar_, inputs, matrix, output);
+    scalar.hessianRows(w.scalar(), inputs, matrix, output);
 }
 
 void HvpAccelerator::evaluate(HvpWorkspace& w, const std::vector<double>& inputs,
@@ -125,7 +137,7 @@ void HvpAccelerator::evaluateRange(HvpWorkspace& w, const detail::HvpRequest& jo
             auto* h = n ? products.data + offset : nullptr;
             if (row >= scalarEnd && plan_->target.kernel && end - row >= lanes) {
                 const detail::DirectionalRows extra{d, h};
-                const detail::Block block{plan_->program, w.values_.data(), w.adjoints_.data(),
+                const detail::Block block{plan_->program, w.values_.get(), w.adjoints_.get(),
                                           output, plan_->native.get(), x, batch.values.data + row,
                                           g, nullptr, &extra, plan_->math};
                 if (plan_->tryPacked(block)) {
@@ -134,7 +146,7 @@ void HvpAccelerator::evaluateRange(HvpWorkspace& w, const detail::HvpRequest& jo
                 }
                 scalarEnd = row + lanes;
             }
-            batch.values.data[row] = scalar.evaluateRow(w.scalar_, x, d, g, h, output);
+            batch.values.data[row] = scalar.evaluateRow(w.scalar(), x, d, g, h, output);
             ++row;
         }
     } catch (...) {

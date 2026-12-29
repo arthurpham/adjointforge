@@ -50,8 +50,7 @@ public:
         if (!program_) throw std::logic_error("Moved workspace");
         if (count != program_->inputs || (!data && count))
             throw std::invalid_argument("Wrong input buffer or count");
-        for (Index i = 0; i < count; ++i)
-            values_[i] = detail::inputValue(data[i]);
+        detail::rowInputs(*program_, values_.data(), data);
         state_ = State::inputs;
     }
     void setInputs(std::initializer_list<double> inputs) {
@@ -113,25 +112,8 @@ class Function {
         w.state_ = State::values;
     }
 
-    // Concurrent reverse sweeps can share the same read-only primal values.
-    // Every operand precedes its user. Nodes after the last seed cannot
-    // contribute to this sweep, even when they retain old scratch values.
     void propagate(const std::vector<double>& v, std::vector<double>& adj, Index stop) const {
-        const auto& nodes = program_->nodes;
-        auto add = [&](Index slot, double delta) {
-            if (nodes[slot].active) adj[slot] = detail::checked(adj[slot] + delta);
-        };
-        for (Index i = stop; i-- > inputCount();) {
-            const auto& n = nodes[i];
-            const double d = adj[i];
-            if (d == 0.0 || !n.active) continue;
-            detail::pullback(nodes, i, v, d, add);
-        }
-    }
-
-    void propagate(Workspace& w, Index stop) const {
-        propagate(w.values_, w.adjoints_, stop);
-        w.state_ = State::gradients;
+        detail::propagate(*program_, v.data(), adj.data(), stop);
     }
 
 public:
@@ -157,8 +139,7 @@ public:
     void forward(Workspace& w) const {
         require(w, State::inputs);
         w.state_ = State::inputs;
-        for (Index i = inputCount(); i < nodeCount(); ++i)
-            w.values_[i] = detail::checked(detail::evaluateNode(program_->nodes, i, w.values_));
+        detail::rowForward(*program_, w.values_.data());
         w.state_ = State::values;
     }
 
@@ -170,23 +151,12 @@ public:
         if (&direction == &result || direction.size() != inputCount() ||
             result.size() != outputCount())
             throw std::invalid_argument("Invalid directional derivative buffers");
-        directional(w, direction.data(), result.data());
-    }
-
-private:
-    // The vector API and packed fallback both validate buffer shapes first.
-    void directional(Workspace& w, const double* direction, double* result) const {
-        for (Index i = 0; i < inputCount(); ++i) detail::inputValue(direction[i]);
+        for (double x : direction) detail::inputValue(x);
         w.state_ = State::values;
-        auto& d = w.adjoints_;
-        detail::markPaths(*program_, w.values_, d);
-        if (inputCount()) std::copy_n(direction, inputCount(), d.data());
-        for (Index i = inputCount(); i < nodeCount(); ++i)
-            d[i] = detail::checked(detail::tangent(*program_, i, w.values_, d));
-        for (Index i = 0; i < outputCount(); ++i) result[i] = d[program_->outputs[i]];
+        detail::rowDirectional(*program_, w.values_.data(), w.adjoints_.data(),
+                               direction.data(), result.data());
     }
 
-public:
     // Full Jacobian in output-major order. Do not leave a partially
     // computed matrix looking valid if any reverse sweep fails.
     void jacobian(Workspace& w, std::vector<double>& destination) const {
@@ -210,11 +180,8 @@ public:
     // One row of the Jacobian.
     void reverse(Workspace& w, Index output = 0) const {
         beginReverse(w);
-        const auto root = program_->outputs.at(output);
-        const auto stop = (std::max)(inputCount(), root + 1);
-        std::fill_n(w.adjoints_.begin(), stop, 0.0);
-        w.adjoints_[root] = 1.0;
-        propagate(w, stop);
+        detail::rowReverse(*program_, w.values_.data(), w.adjoints_.data(), output);
+        w.state_ = State::gradients;
     }
 
     // Floating point arguments are seeds, never implicit output indices.
@@ -225,16 +192,8 @@ public:
     void reverse(Workspace& w, const double* seeds, Index count) const {
         beginReverse(w);
         if (!seeds || count != outputCount()) throw std::invalid_argument("Wrong seed buffer or count");
-        std::fill(w.adjoints_.begin(), w.adjoints_.end(), 0.0);
-        Index stop = 0;
-        for (Index i = 0; i < count; ++i) {
-            const auto root = program_->outputs[i];
-            const auto seed = detail::inputValue(seeds[i]);
-            auto& d = w.adjoints_[root];
-            d = detail::checked(d + seed);
-            if (seed != 0.0) stop = (std::max)(stop, root + 1);
-        }
-        propagate(w, stop);
+        detail::rowReverse(*program_, w.values_.data(), w.adjoints_.data(), 0, seeds);
+        w.state_ = State::gradients;
     }
     void reverse(Workspace& w, std::initializer_list<double> seeds) const {
         reverse(w, seeds.begin(), seeds.size());

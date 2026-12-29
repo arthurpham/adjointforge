@@ -77,8 +77,8 @@ int main() {
             const af::Accelerator a(f, backend, mode);
             auto scratch = a.createWorkspace(lean);
             check(!scratch.supportsDerivatives() && a.createWorkspace().supportsDerivatives());
-            const auto slots = a.width() == 1 ? 0 : (f.nodeCount() + (a.compiled() ? 1 : 0)) * a.width();
-            check(a.workspaceBytes(lean) == f.workspaceBytes(lean) + slots * sizeof(double));
+            const auto slots = a.width() == 1 ? f.nodeCount() : (f.nodeCount() + (a.compiled() ? 1 : 0)) * a.width();
+            check(a.workspaceBytes(lean) == slots * sizeof(double));
             check(a.workspaceBytes() == 2 * a.workspaceBytes(lean));
             batch([&](const Buffer& in, Buffer& out, Buffer* grad) {
                 a.evaluate(scratch, in, in.size(), out, grad);

@@ -15,6 +15,9 @@ reference before reporting success. Timings are informational. Use a
 quiet deployment host to compare backends and repeat runs to estimate
 variation.
 
+Run the [peak memory benchmark](peak.md) separately. Each process
+measures a single operation and worker count.
+
 ```sh
 cmake -S . -B build-perf -DCMAKE_BUILD_TYPE=Release -DADJOINTFORGE_BUILD_BENCHMARKS=ON -DADJOINTFORGE_BUILD_ACCELERATION=ON -DADJOINTFORGE_ENABLE_JIT=ON
 cmake --build build-perf --config Release --target adjointforge_measure

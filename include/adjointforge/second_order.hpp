@@ -5,6 +5,15 @@
 
 namespace adjointforge {
 
+namespace detail {
+struct SecondOrderRow {
+    double* values;
+    double* adjoints;
+    double* tangent;
+    double* curvature;
+};
+} // namespace detail
+
 // Scratch for one evaluation stream. The workspace owns all four sweeps.
 class SecondOrderWorkspace {
     friend class SecondOrder;
@@ -33,16 +42,19 @@ class SecondOrder {
     using Index = detail::Index;
     Function f_;
 
-    void check(const Scratch& w, const Vector& inputs, Index output) const {
+    detail::SecondOrderRow view(Scratch& w) const {
         if (!f_.accepts(w.first_)) throw std::invalid_argument("Incompatible second-order workspace");
+        return {w.first_.values_.data(), w.first_.adjoints_.data(), w.tangent_.data(), w.curvature_.data()};
+    }
+
+    void check(const Vector& inputs, Index output) const {
         if (output >= f_.outputCount()) throw std::out_of_range("Output index");
         if (inputs.size() != f_.inputCount()) throw std::invalid_argument("Wrong input size");
         for (double x : inputs) detail::inputValue(x);
     }
 
-    void checkHessian(const Scratch& w, const Vector& inputs,
-                      const Vector& matrix, Index output) const {
-        check(w, inputs, output);
+    void checkHessian(const Vector& inputs, const Vector& matrix, Index output) const {
+        check(inputs, output);
         const auto n = f_.inputCount();
         if (n && n > matrix.max_size() / n)
             throw std::length_error("Hessian exceeds vector capacity");
@@ -50,30 +62,31 @@ class SecondOrder {
             throw std::invalid_argument("Invalid Hessian destination");
     }
 
-    void prepare(Scratch& w, const double* inputs, Index output) const {
-        w.first_.setInputs(inputs, f_.inputCount());
-        f_.forward(w.first_);
-        f_.reverse(w.first_, output);
+    void prepare(detail::SecondOrderRow w, const double* inputs, Index output) const {
+        const auto& p = *f_.program_;
+        detail::rowInputs(p, w.values, inputs);
+        detail::rowForward(p, w.values);
+        detail::rowReverse(p, w.values, w.adjoints, output);
     }
 
     // A null direction selects a basis vector without allocating a temporary.
-    void sweep(Scratch& w, Index output, const double* direction, Index column = 0) const {
+    void sweep(detail::SecondOrderRow w, Index output, const double* direction, Index column = 0) const {
         const auto& p = *f_.program_;
-        const auto& v = w.first_.values_;
-        const auto& bar = w.first_.adjoints_;
-        auto& d = w.tangent_;
-        auto& db = w.curvature_;
+        auto* v = w.values;
+        const auto* bar = w.adjoints;
+        auto* d = w.tangent;
+        auto* db = w.curvature;
         const auto stop = detail::markPaths(p, v, d, &p.outputs[output]);
         if (direction) {
-            std::copy_n(direction, p.inputs, d.begin());
+            for (Index i = 0; i < p.inputs; ++i) d[i] = direction[i];
         } else if (p.inputs) {
-            std::fill_n(d.begin(), p.inputs, 0.0);
+            std::fill_n(d, p.inputs, 0.0);
             d[column] = 1.0;
         }
         for (Index i = p.inputs; i < stop; ++i)
             d[i] = detail::checked(detail::tangent(p, i, v, d));
 
-        std::fill_n(db.begin(), stop, 0.0);
+        std::fill_n(db, stop, 0.0);
         const auto add = [&](Index slot, double delta) {
             if (p.nodes[slot].active) db[slot] = detail::checked(db[slot] + delta);
         };
@@ -85,17 +98,17 @@ class SecondOrder {
         }
     }
 
-    double evaluateRow(Scratch& w, const double* inputs, const double* direction,
+    double evaluateRow(detail::SecondOrderRow w, const double* inputs, const double* direction,
                        double* gradient, double* product, Index output) const {
         const auto n = f_.inputCount();
         for (Index j = 0; j < n; ++j) detail::inputValue(direction[j]);
         prepare(w, inputs, output);
         sweep(w, output, direction);
         if (n) {
-            std::copy_n(w.first_.adjoints_.begin(), n, gradient);
-            std::copy_n(w.curvature_.begin(), n, product);
+            std::copy_n(w.adjoints, n, gradient);
+            std::copy_n(w.curvature, n, product);
         }
-        return w.first_.value(output);
+        return w.values[f_.program_->outputs[output]];
     }
 
     static void invalidate(Vector& v) {
@@ -110,7 +123,8 @@ public:
     // Return the value and write the gradient and Hessian-vector product.
     double evaluate(Scratch& w, const Vector& inputs, const Vector& direction,
                     Vector& gradient, Vector& product, Index output = 0) const {
-        check(w, inputs, output);
+        const auto row = view(w);
+        check(inputs, output);
         const auto n = f_.inputCount();
         if (direction.size() != n || gradient.size() != n || product.size() != n ||
             &gradient == &product || &inputs == &gradient || &inputs == &product ||
@@ -118,7 +132,7 @@ public:
             throw std::invalid_argument("Invalid second-order buffers");
         for (double x : direction) detail::inputValue(x);
         try {
-            return evaluateRow(w, inputs.data(), direction.data(), gradient.data(), product.data(), output);
+            return evaluateRow(row, inputs.data(), direction.data(), gradient.data(), product.data(), output);
         } catch (...) {
             invalidate(gradient);
             invalidate(product);
@@ -128,14 +142,20 @@ public:
 
     // Row-major dense Hessian. Reuse values and adjoints across columns.
     void hessian(Scratch& w, const Vector& inputs, Vector& matrix, Index output = 0) const {
-        checkHessian(w, inputs, matrix, output);
+        const auto row = view(w);
+        checkHessian(inputs, matrix, output);
+        hessianRows(row, inputs, matrix, output);
+    }
+
+private:
+    void hessianRows(detail::SecondOrderRow w, const Vector& inputs, Vector& matrix, Index output) const {
         const auto n = f_.inputCount();
         try {
             prepare(w, inputs.data(), output);
             for (Index col = 0; col < n; ++col) {
                 sweep(w, output, nullptr, col);
                 for (Index row = 0; row < n; ++row)
-                    matrix[row * n + col] = w.curvature_[row];
+                    matrix[row * n + col] = w.curvature[row];
             }
         } catch (...) {
             invalidate(matrix);

@@ -40,10 +40,9 @@ inline void tangentParents(const Node& n, First first, Mark mark) {
 // Mark only paths that contribute to a derivative. A branch may have a
 // well-defined value but a singular derivative, e.g. sqrt(0) in an unused arm.
 // The topological sweep below replaces these marks in-place with tangents.
-inline Index markPaths(const Program& p, const std::vector<double>& v,
-                       std::vector<double>& d, const Index* selected = nullptr) {
+inline Index markPaths(const Program& p, const double* v, double* d, const Index* selected = nullptr) {
     const Index stop = selected ? (std::max)(p.inputs, *selected + 1) : p.nodes.size();
-    std::fill_n(d.begin(), stop, 0.0);
+    std::fill_n(d, stop, 0.0);
     if (selected) d[*selected] = 1.0;
     else for (Index output : p.outputs) d[output] = 1.0;
     for (Index i = stop; i-- > p.inputs;) {
@@ -103,10 +102,18 @@ inline double tangentNode(const Program& p, Index i, const Values& v, const Valu
     return tangentNode(p, i, v, d, v[i]);
 }
 
-inline double tangent(const Program& p, Index i, const std::vector<double>& v,
-                      const std::vector<double>& d) {
+inline double tangent(const Program& p, Index i, const double* v, const double* d) {
     if (!d[i] || !p.nodes[i].active) return 0.0;
     return tangentNode(p, i, v, d);
+}
+
+inline void rowDirectional(const Program& p, const double* v, double* d,
+                           const double* direction, double* result) {
+    markPaths(p, v, d);
+    for (Index i = 0; i < p.inputs; ++i) d[i] = direction[i];
+    for (Index i = p.inputs; i < p.nodes.size(); ++i)
+        d[i] = checked(tangent(p, i, v, d));
+    for (Index i = 0; i < p.outputs.size(); ++i) result[i] = d[p.outputs[i]];
 }
 
 } // namespace adjointforge::detail

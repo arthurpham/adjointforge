@@ -57,10 +57,12 @@ To split a large batch across CPU cores, use a
 [ParallelHvpEvaluator](parallel.md#second-order-scenarios) with the same
 plan. It keeps one workspace per worker and shares the generated code.
 The ordinary evaluation path reuses its buffers. `workspaceBytes()` reports
-logical storage, including scalar recovery, in 64-bit bytes. With N nodes
-and SIMD width W the four sweeps require `32 * N * (1 + W)` bytes plus
-`16 * W` if native code is available. Scalar execution uses `32 * N`.
-Plan data, allocation overhead and caller buffers are separate.
+logical storage in 64-bit bytes. With N nodes and SIMD width W the four
+sweeps require `32 * N * W` bytes plus `16 * W` for native code constants
+when present. Scalar execution uses `32 * N`. Partial blocks and retries
+reuse the two packed adjoint arrays. The next SIMD block clears these
+arrays before its reverse sweeps. Plan data, allocation overhead and
+caller buffers are separate.
 
 ## Reuse the compiled sweeps
 
