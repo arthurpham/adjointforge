@@ -15,16 +15,9 @@ namespace detail {
 struct Record {
     static Scalar custom(const std::shared_ptr<const CustomRule>& rule,
                          const Scalar& x, const Scalar& y) {
-        if (x.graph_ && y.graph_ && x.graph_ != y.graph_)
-            throw std::invalid_argument("Different recordings");
-        const auto& owner = x.graph_ ? x.graph_ : y.graph_;
-        if (owner) {
-            if (owner->nodes.empty()) throw std::logic_error("Recording is closed");
-            owner->rules.try_emplace(rule.get(), rule);
-        }
         Node n{Op::custom};
         n.rule = rule.get();
-        return Scalar::apply(n, x, y);
+        return Scalar::apply(n, x, y, {}, rule);
     }
 
     static Scalar binary(Binary op, const Scalar& x, const Scalar& y) {

@@ -96,6 +96,14 @@ the graph or container limit throw `std::length_error` before conversion
 to the platform size type. An unavailable allocation may still throw
 `std::bad_alloc`. Account for captures and rule storage separately.
 
+Recording each scalar operation checks room for its literal operands and
+the operation itself before adding any nodes. If allocation or a node
+limit interrupts that operation, the node count and previously recorded
+handles stay valid. A failed operation also releases any new callback
+captures it would have held. The buffer capacity can grow. Earlier
+successful operations in the same expression stay recorded. For example,
+in `a + b*0.5` the product may already have succeeded when the sum fails.
+
 ## Snapshot memory
 
 `finalize` scans through the last selected recorded node and uses a 32-bit

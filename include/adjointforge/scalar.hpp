@@ -2,6 +2,7 @@
 
 #include "detail/graph.hpp"
 #include <memory>
+#include <type_traits>
 
 namespace adjointforge {
 
@@ -25,8 +26,27 @@ class Scalar {
         return graph.append({detail::Op::constant, 0, 0, literal_});
     }
 
+    // Check an entire operation before writing any passive arguments.
+    // At most two operands can be passive when a recording is active.
+    static void reserveOperation(detail::Graph& graph, const detail::Node& n,
+                                 const Scalar& x, const Scalar& y, const Scalar& z) {
+        auto& nodes = graph.nodes;
+        const auto size = nodes.size();
+        const auto room = (std::min)(nodes.capacity(), detail::Slot::limit) - size;
+        if (room >= 3) return;
+        const detail::Index count = 1u + !x.graph_ +
+            (n.op != detail::Op::unary && !y.graph_) + (n.ternary() && !z.graph_);
+        if (room >= count) return;
+        const auto left = (std::min)(nodes.max_size(), detail::Slot::limit) - size;
+        if (count > left) throw std::length_error("Graph node limit reached");
+        // Use smaller growth steps in a 32-bit address space.
+        const auto growth = sizeof(detail::Index) == 4 ? size / 2 : size;
+        nodes.reserve(size + (std::max)(count, (std::min)(growth, left)));
+    }
+
+    template<class Rule = std::nullptr_t>
     static Scalar apply(detail::Node n, const Scalar& x, const Scalar& y = 0.0,
-                        const Scalar& z = 0.0) {
+                        const Scalar& z = 0.0, const Rule& rule = nullptr) {
         const auto& owner = x.graph_ ? x.graph_ : (y.graph_ ? y.graph_ : z.graph_);
         if (!owner) {
             return detail::checked(detail::compute(n, x.literal_, y.literal_, z.literal_, false));
@@ -36,10 +56,16 @@ class Scalar {
         // Every live recorded handle has at least one node. An explicit
         // finalizeAndReset detaches that buffer from all existing handles.
         if (owner->nodes.empty()) throw std::logic_error("Recording is closed");
+        // Finish allocations before appending anything. A failed rule
+        // registration may increase capacity but leaves no stored nodes.
+        reserveOperation(*owner, n, x, y, z);
+        if constexpr (!std::is_same_v<Rule, std::nullptr_t>)
+            owner->rules.try_emplace(rule.get(), rule);
         n.a = x.slot(*owner);
         if (n.op != detail::Op::unary) n.b = y.slot(*owner);
         if (n.ternary()) n.c = z.slot(*owner);
-        return {owner, owner->append(n)};
+        owner->nodes.push_back(n);
+        return {owner, owner->nodes.size() - 1};
     }
 
     Scalar unary(detail::Unary op) const {
