@@ -20,7 +20,10 @@ PackedBuffer packedBuffer(std::uint64_t count) {
         throw std::length_error("Packed workspace too large");
     const auto n = static_cast<Index>(count);
     auto* data = static_cast<double*>(::operator new(n * sizeof(double), alignment));
-    std::uninitialized_value_construct_n(data, n);
+    // Start the lifetimes without touching every page from the caller.
+    // Each sweep writes its own inputs and results. The first packed
+    // request initializes native literals and any passive tangent zeros.
+    std::uninitialized_default_construct_n(data, n);
     return PackedBuffer(data);
 }
 
@@ -100,9 +103,7 @@ std::uint64_t Accelerator::mappingBytes() const noexcept {
 
 BatchWorkspace::BatchWorkspace(std::shared_ptr<const detail::Execution> plan, WorkspaceMode mode)
     : plan_(std::move(plan)), values_(detail::packedBuffer(plan_->batchSlots(false))),
-      adjoints_(detail::packedBuffer(mode == WorkspaceMode::valuesOnly ? 0 : plan_->batchSlots(true))) {
-    plan_->initialize(values_.get(), adjoints_.get());
-}
+      adjoints_(detail::packedBuffer(mode == WorkspaceMode::valuesOnly ? 0 : plan_->batchSlots(true))) {}
 
 detail::ScalarRow BatchWorkspace::scalar(bool gradients) noexcept {
     auto* v = values_.get();
@@ -118,7 +119,10 @@ detail::ScalarRow BatchWorkspace::scalar(bool gradients) noexcept {
 }
 
 void BatchWorkspace::prepare() noexcept {
-    if (overwritten_ && plan_->native) {
+    if (!prepared_) {
+        plan_->initialize(values_.get(), adjoints_.get());
+        prepared_ = true;
+    } else if (overwritten_ && plan_->native) {
         // A failed scalar retry can also have written this prefix. Restore
         // any native literals it touched before the next packed request.
         const auto end = 1 + (overwritten_-1)/plan_->target.width;

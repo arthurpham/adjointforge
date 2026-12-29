@@ -47,7 +47,10 @@ and error behavior follow [evaluateBatch](batch.md). Omit the gradient buffer
 for a value-only call. Share the immutable accelerator between workers. Each
 worker needs its own scratch object from that accelerator or a copy of it.
 The [parallel evaluator](parallel.md) manages these workspaces for you.
-Successful calls reuse prepared storage.
+Successful calls reuse prepared storage. Allocation happens during
+workspace creation. The executing thread [first touches](parallel.md#choosing-a-worker-count)
+numeric storage as needed, including native constants on the first
+full SIMD block.
 
 ## Packed reverse storage
 

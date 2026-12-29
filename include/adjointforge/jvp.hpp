@@ -11,7 +11,7 @@ class JvpWorkspace {
     friend class JvpAccelerator;
     std::shared_ptr<const detail::Execution> plan_;
     detail::PackedBuffer packed_;
-    bool overwritten_ = false;
+    bool prepared_ = false, overwritten_ = false;
     explicit JvpWorkspace(std::shared_ptr<const detail::Execution> plan);
 public:
     JvpWorkspace(JvpWorkspace&&) noexcept = default;

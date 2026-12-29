@@ -11,6 +11,8 @@ class HvpWorkspace {
     friend class HvpAccelerator;
     std::shared_ptr<const detail::Execution> plan_;
     detail::PackedBuffer values_, adjoints_;
+    bool prepared_ = false;
+    void prepare() noexcept;
     detail::SecondOrderRow scalar() noexcept;
     explicit HvpWorkspace(std::shared_ptr<const detail::Execution> plan);
 public:

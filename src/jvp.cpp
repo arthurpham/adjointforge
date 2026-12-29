@@ -9,10 +9,7 @@ void JvpAccelerator::validate(const JvpWorkspace& w, const detail::JvpRequest& j
 }
 
 JvpWorkspace::JvpWorkspace(std::shared_ptr<const detail::Execution> plan)
-    : plan_(std::move(plan)), packed_(detail::packedBuffer(2 * plan_->batchSlots(false))) {
-    const auto offset = static_cast<std::size_t>(plan_->batchSlots(false));
-    plan_->initialize(packed_.get(), packed_.get() + offset);
-}
+    : plan_(std::move(plan)), packed_(detail::packedBuffer(2 * plan_->batchSlots(false))) {}
 
 JvpAccelerator::JvpAccelerator(const Function& f, Backend backend, Compilation mode)
     : JvpAccelerator(f, backend, mode, MathMode::standard) {}
@@ -57,6 +54,11 @@ void JvpAccelerator::evaluateRange(JvpWorkspace& w, const detail::JvpRequest& jo
     const auto n = f.inputCount(), m = f.outputCount(), lanes = width();
     auto* primal = w.packed_.get();
     const auto offset = static_cast<std::size_t>(plan_->batchSlots(false));
+    if (!w.prepared_ && plan_->target.kernel && end - row >= lanes) {
+        plan_->initialize(primal, primal + offset, primal + offset);
+        w.prepared_ = true;
+        w.overwritten_ = false;
+    }
     std::size_t scalarEnd = 0;
     try {
         while (row < end) {

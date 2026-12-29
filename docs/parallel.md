@@ -34,6 +34,21 @@ for the [shared reverse map](acceleration.md#packed-reverse-storage).
 For price-only requests, construct
 the evaluator with `af::WorkspaceMode::valuesOnly` as its third argument.
 
+For SIMD batch, JVP and HVP plans, construction allocates the numeric
+buffers. Each participating worker initializes its own scratch on first
+use. This can leave pages for idle workers outside the resident set and
+lets the OS place fresh pages near the processor running the worker.
+Allocator reuse and OS policy affect both. Keep the full
+`workspaceBytes()` budget even if the first batch is small. A worker
+retains its pages for reuse.
+
+For latency-sensitive requests, warm up with the largest intended worker
+count and the full set of requested derivatives. Include at least the
+rounded minimum number of rows per worker. New workers can otherwise pay
+page faults during a later request. The
+[pool benchmark](../benchmarks/peak.md#activating-workers)
+measures pool construction, first use and steady-state calls separately.
+
 The optional fourth argument sets a positive minimum number of rows per
 worker, defaulting to 256. The evaluator rounds this up to a whole SIMD
 block and keeps small batches on the caller. It assigns contiguous chunks
