@@ -166,6 +166,73 @@ def worker_dispatch(lines, times, target):
     times.update(zip(worker_times(target, mode), observed))
 
 
+PROCESS_CASES = ("values", "reverse", "jvp", "hvp")
+PROCESS_TITLE = "Process peaks, nodes 131075, fresh processes"
+
+
+def process_peaks(lines, sizes, target):
+    """Check individual process records, leaving single-run timings in the log."""
+    rows = table(lines, "Process peaks,", PROCESS_TITLE)
+    prefix = f"process/{target}/"
+    nodes = 131075
+    width = LANES[target]
+    mapping = 4*nodes if width > 1 else 0
+    # The uncompiled reverse sweep stores the three inputs plus two
+    # intermediate seeds on SIMD. Scalar replay uses direct indexing.
+    slots = dict(values=nodes, reverse=nodes + (5 if width > 1 else nodes),
+                 jvp=2*nodes, hvp=4*nodes)
+    available = set()
+
+    def record(label, peak, *durations):
+        require(all(v > 0 for v in numbers(durations)), "Invalid process benchmark duration")
+        available.add(peak != "unavailable")
+        if peak != "unavailable":
+            sizes[prefix + label + "_peak"] = int(peak)
+
+    for op in PROCESS_CASES:
+        for workers in (1, 4):
+            row(rows, "Operation Backend Workers Rows Workspace_bytes Map_bytes Peak_process_bytes Median_ms")
+            scratch = workers * 8 * width * slots[op]
+            shared = mapping if op in ("values", "reverse") else 0
+            record(f"{op}/pool_{workers}", *row(rows,
+                   rf"{op} {target} {workers} 129 {scratch} {shared} (\d+|unavailable) (\S+)"))
+
+    setup, = numbers(row(rows, r"Pool_ms (\S+)"))
+    require(setup >= 0, "Invalid process pool setup time")
+    row(rows, "Backend Workers Active Rows Workspace_bytes Peak_process_bytes First_ms Median_ms")
+    scratch = 4 * 8 * width * slots["reverse"]
+    for active in (1, 2, 4):
+        record(f"ramp/active_{active}", *row(rows,
+               rf"{target} 4 {active} {32*active} {scratch} (\d+|unavailable) (\S+) (\S+)"))
+
+    plans = set()
+    for workers in (1, 4):
+        header = next(rows, "")
+        if header == "Native compilation unavailable":
+            continue
+        require(width > 1 and header ==
+                "Operation Backend Workers Nodes Code_bytes Map_bytes Peak_process_bytes Build_ms",
+                "Missing compilation memory measurement")
+        code, peak, elapsed = row(rows, rf"compile {target} {workers} {nodes} (\d+) "
+                                       rf"{mapping*workers} (\d+|unavailable) (\S+)")
+        require(0 < int(code) <= workers*CODE_LIMIT and int(code) % workers == 0,
+                "Invalid compiled image size")
+        plans.add(int(code) // workers)
+        record(f"compile/plans_{workers}", peak, elapsed)
+    row(rows, "End process peaks")
+    require(len(plans) <= 1, "Inconsistent compiled image size")
+    require(len(available) == 1, "Incomplete process peaks")
+
+
+def process_keys(target):
+    prefix = f"process/{target}/"
+    for op in PROCESS_CASES:
+        for count in (1, 4):
+            yield prefix + f"{op}/pool_{count}_peak"
+    for count in (1, 2, 4):
+        yield prefix + f"ramp/active_{count}_peak"
+
+
 def packed_reverse(lines, times, sizes, target):
     prefix = "Packed reverse,"
     rows = table(lines, prefix)
@@ -528,6 +595,15 @@ def validate_sizes(times, sizes):
         require(valid, f"Incorrect or inconsistent workspace size for {key}")
         layouts.intersection_update(valid)
 
+    if any(key.startswith("process/") for key in sizes):
+        backends = simd_backends(times)
+        target = backends[-1] if backends else "scalar"
+        expected.update(process_keys(target))
+        if backends:
+            for n in (1, 4):
+                key = f"process/{target}/compile/plans_{n}_peak"
+                if key in sizes:
+                    expected.add(key)
     if any(key.startswith("repeated/") for key in times):
         expected.add("repeated/batch")
         require(sizes.get("repeated/batch") == 704, "Incorrect recurrence batch size")
@@ -679,6 +755,8 @@ def parse_log(text, require_extended=False):
     compilation(lines, times, sizes, backends)
     if require_extended or any(s.startswith("Worker dispatch,") for s in lines):
         worker_dispatch(lines, times, backends[-1] if backends else "scalar")
+    if require_extended or any(s.startswith("Process peaks,") for s in lines):
+        process_peaks(lines, sizes, backends[-1] if backends else "scalar")
     if require_extended or any(s.startswith("Packed reverse,") for s in lines):
         packed_reverse(lines, times, sizes, backends[-1] if backends else "scalar")
     if require_extended or any(s.startswith("Compact aggregation,") for s in lines):
@@ -806,6 +884,8 @@ def describe_environment(data):
 def report(text, platform, revision, baseline=None, threshold=20.0, require_extended=False):
     require(math.isfinite(threshold) and threshold >= 0, "Invalid threshold percent")
     times, sizes = parse_log(text, require_extended)
+    if require_extended and platform in ("Linux-x64", "Windows-x64", "Windows-Win32"):
+        require(any(k.startswith("process/") for k in sizes), "Missing platform memory counters")
     result = {"schema": SCHEMA, "platform": label(platform), "revision": label(revision),
               "samples": SAMPLES, "times": times, "speedups": speedups(times), "bytes": sizes}
     host = environment(text, require_extended)
@@ -887,9 +967,10 @@ def summary(data):
     if comparison:
         for key in comparison["dropped"]:
             lines.append(f"| `{key}` | - | - | {ratio(comparison['baseline_speedups'], key)} | Dropped |")
-    lines.extend(["", "<details><summary>Workspace, shared map and generated code sizes</summary>", "",
-                  "Scratch is per worker except for pool totals. Peak bytes count additional heap "
-                  "during preparation. Archives, shared maps and native code are separate.", "",
+    lines.extend(["", "<details><summary>Workspace, shared map, generated code and memory peaks</summary>", "",
+                  "Scratch is per worker except for pool totals. Entries under `process/` measure "
+                  "resident high-water marks for the entire executable. Preparation peaks count "
+                  "additional heap. Archives, shared maps and native code are separate.", "",
                   "| Metric | Bytes | Change in bytes |", "| --- | ---: | ---: |"])
     for key, size in data["bytes"].items():
         change = "-"

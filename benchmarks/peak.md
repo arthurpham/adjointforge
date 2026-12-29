@@ -42,6 +42,12 @@ Repeat in fresh processes on the same host and compare like operations
 and backends. The two logical byte counts are components of the process
 footprint. Do not add them to the reported peak.
 
+The [measurement target](README.md#run-the-acceleration-suite) runs
+these eight cases, the activation test and both compilation cases
+serially in fresh processes. CI saves the readings in the [byte
+table](tracking.md#read-the-comparison) and the raw log. Use the same
+backend, platform and CPU when comparing measurements across revisions.
+
 ## Activating workers
 
 Run `./perf/adjointforge_peak_benchmark ramp 4` to prepare a four-worker
