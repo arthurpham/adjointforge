@@ -7,7 +7,7 @@
 namespace adjointforge::detail {
 
 template<class Ops>
-inline void packedPullback(const Block& block, Index i, bool native) {
+inline void packedPullback(const Block& block, double* adj, Index i, bool native) {
     using Vec = typename Ops::Vec;
     constexpr Index width = Ops::width;
     const auto& p = block.program;
@@ -18,7 +18,6 @@ inline void packedPullback(const Block& block, Index i, bool native) {
         if (!Ops::finite(x)) throw std::overflow_error("Nonfinite SIMD result");
         Ops::store(dest, x);
     };
-    auto* adj = block.adjoints;
     const Vec zero = Ops::splat(0.0);
     auto add = [&](Index k, Vec delta) {
         if (nodes[k].active) {
@@ -114,7 +113,7 @@ inline void packedPullback(const Block& block, Index i, bool native) {
         add(n.c, d);
         return;
     }
-    if (!Ops::allZero(d)) laneReverse(block, i, width);
+    if (!Ops::allZero(d)) laneReverse(block, adj, i, width);
 }
 
 // Return whether native tangent rules may reuse this block's primal
@@ -244,7 +243,7 @@ inline bool runPacked(const Block& block) {
             ++next;
             continue;
         }
-        packedPullback<Ops>(block, i, next != nullptr);
+        packedPullback<Ops>(block, adj, i, next != nullptr);
     }
     // Compiled updates accumulate into input and intermediate slots. An
     // infinite intermediate need not reach any input (e.g. x - x). Once
@@ -264,8 +263,6 @@ inline const double* productSweep(const Block& block, Index column, bool nativeT
     auto* d = block.values + offset;
     auto* db = block.adjoints + offset;
     packedTangents<Ops>(block, d, column, nativeTangents);
-    Block derivative = block;
-    derivative.adjoints = db;
     for (Index i = 0; i < p.nodes.size(); ++i) Ops::store(db + i * width, Ops::splat(0.0));
     const Span* next = block.native ? block.native->curvature.data() : nullptr;
     for (Index i = p.nodes.size(); i-- > p.inputs;) {
@@ -276,7 +273,7 @@ inline const double* productSweep(const Block& block, Index column, bool nativeT
             continue;
         }
         if (!p.nodes[i].active) continue;
-        packedPullback<Ops>(derivative, i, next != nullptr);
+        packedPullback<Ops>(block, db, i, next != nullptr);
         packedCurvature<Ops>(block, i, d, db);
     }
     if (next) {
@@ -311,11 +308,19 @@ template<class Ops>
 inline void runBlock(const Block& block) {
     if (block.directional && block.directional->mode == DirectionMode::dense) return denseHessian<Ops>(block);
     const auto& p = block.program;
-    readRows<Ops>(block.rowInputs, p.inputs, [&](Index k, typename Ops::Vec input) {
-        Ops::store(block.values + k * Ops::width, input);
+    const Index shared = block.reduction ? block.reduction->shared : 0;
+    readRows<Ops>(block.rowInputs, p.inputs - shared, [&](Index k, typename Ops::Vec input) {
+        Ops::store(block.values + (shared + k) * Ops::width, input);
     });
     const bool nativeTangents = runPacked<Ops>(block);
     // Delay publication until all requested sweeps have succeeded.
+    if (block.reduction) {
+        sumRows<Ops>(block.values, p.outputs.size(), block.reduction->sums,
+                     [&](Index i) { return p.outputs[i]; });
+        if (block.adjoints)
+            sumRows<Ops>(block.adjoints, shared, block.reduction->gradients, [](Index i) { return i; });
+        return;
+    }
     if (block.directional && block.directional->mode == DirectionMode::jvp) {
         packedTangents<Ops>(block, block.adjoints, 0, nativeTangents);
         const auto output = [&](Index i) { return p.outputs[i]; };

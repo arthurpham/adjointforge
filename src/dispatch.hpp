@@ -14,6 +14,12 @@ struct DirectionalRows {
     DirectionMode mode = DirectionMode::hvp;
 };
 
+struct PackedReduction {
+    Index shared;
+    double* sums;
+    double* gradients;
+};
+
 struct Block {
     const Program& program;
     double* values;
@@ -26,12 +32,13 @@ struct Block {
     const double* seeds; // optional row-major output weights for this block
     const DirectionalRows* directional = nullptr;
     MathMode math = MathMode::standard;
+    const PackedReduction* reduction = nullptr;
 };
 
 void laneTangent(const Block&, Index i, Index width, double* tangent);
 void laneCurvature(const Block&, Index i, Index width, const double* tangent, double* curvature);
 void laneForward(const Block&, Index i, Index width);
-void laneReverse(const Block&, Index i, Index width);
+void laneReverse(const Block&, double* adjoints, Index i, Index width);
 
 using Kernel = void (*)(const Block&);
 void runSse2(const Block&);

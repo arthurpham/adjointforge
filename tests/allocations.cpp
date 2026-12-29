@@ -9,6 +9,7 @@
 #include "../examples/repeated.hpp"
 #include <adjointforge/cache.hpp>
 #include <adjointforge/parallel.hpp>
+#include <adjointforge/reduction.hpp>
 #endif
 #include <atomic>
 #include <cstddef>
@@ -221,6 +222,7 @@ int main() {
     auto jwork = jvp.createWorkspace();
     std::vector<double> tangents(34);
     std::vector<double> selected(17), products(34);
+    adjointforge::LoopReducer reduce(native, 1, {4, 2, 0});
     auto prepared = native.createWorkspace();
     auto forward = native.createWorkspace(adjointforge::WorkspaceMode::valuesOnly);
     std::vector<double> scenarios(34, 3.0), prices(34), deltas(34);
@@ -327,6 +329,15 @@ int main() {
     adjointforge::evaluateBatch(f, w, inputs, 2, values, &gradients);
     if (values[2] != 12 || gradients[0] != 2 || gradients[3] != 3) return 1;
 #ifdef AF_TEST_ACCELERATION
+    double delta = 0.0;
+    const adjointforge::ReductionResult reduced{{prices.data(), 2}, {&delta, 1}};
+    reduce.reduce(17, {scenarios.data(), 1}, {scenarios.data(), 17}, reduced);
+    if (prices[0] != 153 || prices[1] != 102 || delta != 51) return 1;
+    reduce.reduceGenerated(35, {scenarios.data(), 1},
+        [](std::size_t, std::size_t n, adjointforge::BufferView tile) {
+            std::fill_n(tile.data, n, 2.0);
+        }, reduced);
+    if (prices[0] != 210 || prices[1] != 175 || delta != 70) return 1;
     recurrence.reset(payments, payments);
     recurrence.advance(hvp, hwork);
     recurrence.advance(hvp, hwork);

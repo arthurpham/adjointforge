@@ -6,7 +6,7 @@ namespace detail {
 // Keep the checked scalar definitions for transcendental functions, scaled
 // partials and repeated-operand FMA. This leaves SIMD arithmetic independent
 // of any non-standard vector math library.
-void laneReverse(const Block& block, Index i, Index width) {
+void laneReverse(const Block& block, double* adjoints, Index i, Index width) {
     struct Lane {
         const double* data;
         Index stride;
@@ -14,7 +14,7 @@ void laneReverse(const Block& block, Index i, Index width) {
     };
     const auto& nodes = block.program.nodes;
     for (Index j = 0; j < width; ++j) {
-        auto* adj = block.adjoints + j;
+        auto* adj = adjoints + j;
         const double seed = adj[i * width];
         if (seed == 0.0) continue;
         pullback(nodes, i, Lane{block.values + j, width}, seed, [&](Index k, double delta) {

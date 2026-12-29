@@ -1,4 +1,5 @@
 #include <adjointforge/parallel.hpp>
+#include <adjointforge/reduction.hpp>
 #include <adjointforge/hvp.hpp>
 #include <adjointforge/serialization.hpp>
 #include <adjointforge/cache.hpp>
@@ -58,6 +59,10 @@ int main() try {
               << reinterpret_cast<std::uintptr_t>(risk) % 8 << std::endl;
     pool.evaluateVjp(batch, batch.inputs, {risk, 2});
     if (prices[0] != 9.0 || prices[1] != 16.0 || risk[0] != 18.0 || risk[1] != 32.0) return 5;
+    adjointforge::LoopReducer reducer(a, 1, {3, 2, 0});
+    double total = 0, delta = 0;
+    reducer.reduce(17, {data, 1}, {}, {{&total, 1}, {&delta, 1}});
+    if (total != 153.0 || delta != 102.0) return 30;
     const auto tuned = adjointforge::tuneHvp(f, inputs, inputs, inputs.size());
     auto trial = tuned.plan.createWorkspace();
     tuned.plan.evaluate(trial, inputs, inputs, inputs.size(), values, gradients, products);

@@ -176,20 +176,22 @@ if(BUILD_TESTING)
         include(tests/jit_memory.cmake)
         adjointforge_add_test(parallel_compact tests/parallel_compact.cpp)
         target_link_libraries(parallel_compact PRIVATE AdjointForge::Acceleration)
+        adjointforge_add_test(loop_reduction tests/reduction.cpp)
+        target_link_libraries(loop_reduction PRIVATE AdjointForge::Acceleration)
         adjointforge_add_test(parallel_batch tests/parallel.cpp)
         target_link_libraries(parallel_batch PRIVATE AdjointForge::Acceleration)
         adjointforge_add_test(parallel_sparse tests/parallel_sparse.cpp)
         target_link_libraries(parallel_sparse PRIVATE AdjointForge::Acceleration)
         adjointforge_add_test(parallel_hvp tests/parallel_hvp.cpp)
         target_link_libraries(parallel_hvp PRIVATE AdjointForge::Acceleration)
-        set_tests_properties(parallel_compact parallel_batch parallel_hvp parallel_sparse jvp_batch PROPERTIES TIMEOUT 90)
+        set_tests_properties(loop_reduction parallel_compact parallel_batch parallel_hvp parallel_sparse jvp_batch PROPERTIES TIMEOUT 90)
         adjointforge_add_test(concurrency_stress tests/concurrency_stress.cpp)
         target_link_libraries(concurrency_stress PRIVATE AdjointForge::Acceleration)
         set_tests_properties(concurrency_stress PROPERTIES TIMEOUT 90)
         set(concurrency_tests
             replay checkpoint compact compact_jvp custom_acceleration composition registry second_order sparse
             hvp_contract plan_cache hvp_cache shared_sweeps
-            parallel_compact parallel_batch parallel_hvp parallel_sparse jvp_batch jit concurrency_stress)
+            loop_reduction parallel_compact parallel_batch parallel_hvp parallel_sparse jvp_batch jit concurrency_stress)
         if(TARGET jit_denied)
             list(APPEND concurrency_tests jit_denied)
         endif()
@@ -270,6 +272,8 @@ if(ADJOINTFORGE_BUILD_BENCHMARKS)
         target_link_libraries(adjointforge_wide_benchmark PRIVATE AdjointForge::Acceleration)
         add_executable(adjointforge_transform_benchmark benchmarks/transforms.cpp)
         target_link_libraries(adjointforge_transform_benchmark PRIVATE AdjointForge::Acceleration)
+        add_executable(adjointforge_reduction_benchmark benchmarks/reduction.cpp)
+        target_link_libraries(adjointforge_reduction_benchmark PRIVATE AdjointForge::Acceleration)
         add_executable(adjointforge_monte_carlo_benchmark benchmarks/monte_carlo.cpp)
         target_link_libraries(adjointforge_monte_carlo_benchmark PRIVATE AdjointForge::Acceleration)
         add_executable(adjointforge_cache_benchmark benchmarks/cache.cpp)
@@ -292,6 +296,7 @@ if(ADJOINTFORGE_BUILD_BENCHMARKS)
             add_test(NAME hvp_validation COMMAND adjointforge_hvp_benchmark --smoke)
             add_test(NAME wide_validation COMMAND adjointforge_wide_benchmark --smoke)
             add_test(NAME transform_validation COMMAND adjointforge_transform_benchmark --smoke)
+            add_test(NAME reduction_validation COMMAND adjointforge_reduction_benchmark --smoke)
             add_test(NAME monte_carlo_validation COMMAND adjointforge_monte_carlo_benchmark --smoke)
             add_test(NAME cache_validation COMMAND adjointforge_cache_benchmark --smoke)
             add_test(NAME acceleration_validation COMMAND adjointforge_acceleration_benchmark 2)
@@ -341,6 +346,7 @@ if(ADJOINTFORGE_BUILD_BENCHMARKS)
             COMMAND adjointforge_parallel_sparse_benchmark
             COMMAND adjointforge_preparation_benchmark
             COMMAND adjointforge_compact_benchmark
+            COMMAND adjointforge_reduction_benchmark
             COMMAND adjointforge_repeated --benchmark --interpret
             COMMAND adjointforge_repeated --benchmark
             COMMAND adjointforge_custom_benchmark
@@ -352,7 +358,7 @@ if(ADJOINTFORGE_BUILD_BENCHMARKS)
                     adjointforge_hvp_benchmark adjointforge_dense_benchmark
                     adjointforge_sparse_benchmark adjointforge_parallel_sparse_benchmark
                     adjointforge_preparation_benchmark adjointforge_compact_benchmark
-                    adjointforge_repeated adjointforge_custom_benchmark
+                    adjointforge_reduction_benchmark adjointforge_repeated adjointforge_custom_benchmark
                     adjointforge_cache_benchmark adjointforge_jit_compile_benchmark
             USES_TERMINAL VERBATIM)
     endif()

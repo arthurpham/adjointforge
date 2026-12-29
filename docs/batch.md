@@ -39,6 +39,13 @@ input declaration order. Values follow the output list passed to `finalize`.
 The optional output index defaults to zero. The gradient buffer contains one
 Jacobian row per scenario. The helper does not resize any vector.
 
+## Summing many rows
+
+For totals over a large number of scenarios, [LoopReducer](reduction.md)
+accepts a shared input prefix and the varying columns. It can generate
+those columns on demand, sum output values and accumulate shared-input
+gradients without materializing a batch of results.
+
 ## Validation and failures
 
 Use distinct vectors with exactly the sizes shown above. Check untrusted
