@@ -32,6 +32,59 @@ class Tape {
         return Function(std::make_shared<const detail::Program>(*graph_, std::move(ids), literals));
     }
 
+    std::vector<Scalar> recordCall(const Function& f, const Scalar* args, detail::Index count) {
+        const auto& src = *f.program_;
+        if (count != src.inputs) throw std::invalid_argument("Wrong number of function arguments");
+        detail::Index literals = 0;
+        for (detail::Index i = 0; i < count; ++i) {
+            if (!args[i].graph_) ++literals;
+            else if (args[i].graph_ != graph_) throw std::invalid_argument("Different recordings");
+        }
+        auto& dst = graph_->nodes;
+        const auto original = dst.size();
+        const auto limit = (std::min)(detail::Slot::limit, dst.max_size());
+        if (src.nodes.size() - count + literals > limit - original)
+            throw std::length_error("Graph node limit reached");
+
+        std::vector<Scalar> results;
+        results.reserve(src.outputs.size());
+        std::vector<detail::Slot> bindings;
+        if (literals) bindings.reserve(count);
+        std::vector<const detail::CustomRule*> added;
+        added.reserve(src.rules.size());
+        try {
+            for (const auto& entry : src.rules)
+                if (graph_->rules.try_emplace(entry.first, entry.second).second)
+                    added.push_back(entry.first);
+            if (literals) {
+                for (detail::Index i = 0; i < count; ++i)
+                    bindings.emplace_back(args[i].slot(*graph_));
+            }
+
+            // Inputs come first in every finalized program. Its entire body
+            // moves by one offset, so there is no per-node remapping table.
+            const auto body = dst.size();
+            auto remap = [&](detail::Index id) -> detail::Index {
+                if (id >= count) return body + (id - count);
+                if (literals) return bindings[id];
+                return args[id].id_;
+            };
+            const auto* begin = src.nodes.data();
+            dst.insert(dst.end(), begin + count, begin + src.nodes.size());
+            for (auto i = body; i < dst.size(); ++i) {
+                auto& node = dst[i];
+                node.active = false; // Rebuilt on finalization after substitution.
+                detail::Program::operands(node, [&](detail::Slot& id) { id = remap(id); });
+            }
+            for (auto id : src.outputs) results.push_back(Scalar(graph_, remap(id)));
+        } catch (...) {
+            while (dst.size() > original) dst.pop_back();
+            for (const auto* key : added) graph_->rules.erase(key);
+            throw;
+        }
+        return results;
+    }
+
 public:
     using Var = Scalar;
     struct Result {
@@ -61,6 +114,15 @@ public:
 
     Var constant(double value) {
         return {graph_, graph_->append({detail::Op::constant, 0, 0, detail::inputValue(value)})};
+    }
+
+    // Inline a reusable function into this recording. No replay or
+    // callbacks run here. Unused outputs can be pruned at finalization.
+    std::vector<Var> call(const Function& f, std::initializer_list<Var> args) {
+        return recordCall(f, args.begin(), args.size());
+    }
+    std::vector<Var> call(const Function& f, const std::vector<Var>& args) {
+        return recordCall(f, args.data(), args.size());
     }
 
     Function finalize(const Var& output) const { return snapshot(&output, 1); }

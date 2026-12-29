@@ -22,6 +22,7 @@ Each row reports one preparation operation.
 | --- | --- |
 | Record | Record with the default container growth policy |
 | Reserved | Record the same model with one call to `reserveNodes` before the first input |
+| Composed | Reserve and call a [recorded 256-step block](../docs/composition.md) for the same recurrence |
 | Snapshot | Finalize the running value, a passive negative zero and the same running value again |
 | Prefix | Select the initial input twice with a passive negative zero between them |
 | Save | Serialize the full snapshot to a v1 byte vector and compare it with a reference archive |
@@ -39,16 +40,20 @@ Both derivatives with respect to the unused input are zero.
 ## Measurements
 
 Time is the median of five passes in milliseconds. Recording time
-includes creating the recorder and any reservation. The remaining rows
+includes creating the recorder and any reservation. The composed case
+uses an existing block. The smoke test compares its serialized result
+byte for byte with the directly recorded graph. The remaining rows
 start with an existing recording, snapshot or archive. Replay checks
 and destruction of the result are outside the timed interval. The
 524,293-node recording just exceeds a power of two. The default growth
-cost varies with the C++ standard library and the final node count. The executable replaces ordinary C++ allocation functions
+cost varies with the C++ standard library and the final node count.
+
+The executable replaces ordinary C++ allocation functions
 to track requested bytes. The counter updates are included in the timings.
 The benchmark reports the largest additional live allocation total across
 the passes, including the returned function. It excludes storage live
-before the operation (including the destination of `SaveInto`), tracking headers, allocator overhead, alignment
-padding, thread stacks and over-aligned allocations. The graph uses
+before the operation (including the destination of `SaveInto`), tracking
+headers, allocator overhead, alignment padding, thread stacks and over-aligned allocations. The graph uses
 default-aligned storage. Process memory can be higher.
 
 The smoke test checks that a full snapshot fits the compact node array

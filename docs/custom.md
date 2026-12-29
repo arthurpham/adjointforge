@@ -5,6 +5,11 @@ provides derivatives. A recorded call occupies one operation in the graph.
 The library composes the local derivatives with the rest of the model.
 Both wrappers are available on the header-only C++17 target.
 
+For a routine already recorded as a `Function`, use
+[`Recorder::call`](composition.md) to substitute arguments and reuse
+all its outputs. It supports any input count and uses the derivatives
+of the recorded operations.
+
 ## A unary rule
 
 The three callbacks below return the value, first derivative and second

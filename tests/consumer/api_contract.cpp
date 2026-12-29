@@ -73,6 +73,11 @@ void replay(const af::Function& f) {
     check(registry.serializeInto(custom, archive.data(), archive.size()) == archive.size() &&
           registry.serialize(custom) == archive, "Custom archive");
     const auto restored = registry.deserializeFrom(archive.data(), archive.size());
+    af::Recorder outer;
+    const auto input = outer.input();
+    const auto result = outer.call(restored, {input + 1});
+    const auto composed = outer.evaluate(result.at(0), {3});
+    check(composed.value == 16 && composed.gradient == Data{8}, "Recorded function call");
     auto workspace = restored.createWorkspace();
     workspace.setInputs({4});
     restored.forward(workspace);

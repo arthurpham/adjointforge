@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdlib>
 #include <iostream>
+#include <memory>
 #include <new>
 #ifdef _WIN32
 #include <malloc.h>
@@ -21,9 +22,11 @@
 // Count allocations on both the caller and the persistent worker.
 namespace {
 std::atomic<std::size_t> allocations{0};
+thread_local unsigned failOn = 0;
 }
 
 void* operator new(std::size_t size) {
+    if (failOn && --failOn == 0) throw std::bad_alloc();
     ++allocations;
     if (void* p = std::malloc(size ? size : 1)) return p;
     throw std::bad_alloc();
@@ -61,7 +64,41 @@ void operator delete[](void* p, std::align_val_t align) noexcept { ::operator de
 void operator delete(void* p, std::size_t, std::align_val_t align) noexcept { ::operator delete(p, align); }
 void operator delete[](void* p, std::size_t, std::align_val_t align) noexcept { ::operator delete(p, align); }
 
+// Fail each ordinary allocation in a call. A failed import must neither
+// retain a new rule nor remove one already used by the target recording.
+bool callRollback() {
+    namespace af = adjointforge;
+    for (unsigned attempt = 1; attempt <= 64; ++attempt) {
+        af::Recorder r;
+        const af::CustomUnary shared([](double x) { return x*x; }, [](double x) { return 2*x; });
+        const auto x = r.input(), saved = shared(x);
+        std::weak_ptr<const double> capture;
+        {
+            af::Recorder source;
+            auto p = std::make_shared<const double>(2.0);
+            capture = p;
+            const af::CustomUnary fresh([p](double v) { return v + *p; }, [](double) { return 1.0; });
+            const auto a = source.input(), b = source.input();
+            auto y = fresh(shared(a) + b);
+            for (int i = 0; i < 32; ++i) y += a;
+            const auto f = source.finalize(y);
+            try {
+                failOn = attempt;
+                const auto out = r.call(f, {x, 1.0});
+                failOn = 0;
+                return attempt > 1 && r.evaluate(out[0], {2}).value == 71;
+            } catch (const std::bad_alloc&) {
+                failOn = 0;
+            }
+        }
+        if (!capture.expired() || r.nodeCount() != 2 || r.evaluate(saved, {2}).value != 4)
+            return false;
+    }
+    return false;
+}
+
 int main() {
+    if (!callRollback()) return 1;
     adjointforge::Recorder recorder;
     auto x = recorder.input();
     auto y = recorder.input();

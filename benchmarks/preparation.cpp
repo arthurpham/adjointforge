@@ -83,23 +83,38 @@ void measure(const char* operation, std::size_t samples, double factor, std::siz
         throw std::runtime_error("Graph preparation exceeded its heap budget");
 }
 
+constexpr std::size_t blockSteps = 256;
+
+af::Function projectionBlock() {
+    af::Recorder r;
+    const auto x = r.input(), scale = r.input();
+    auto y = r.input();
+    for (std::size_t i = 0; i < blockSteps; ++i) y += x * scale;
+    return r.finalize(y);
+}
+
 struct Recording {
     af::Recorder recorder;
     af::Scalar x, y;
 
-    Recording(std::size_t steps, bool reserve) {
+    Recording(std::size_t steps, bool reserve, const af::Function* block = nullptr) {
         if (reserve) recorder.reserveNodes(2*steps + 5);
         x = recorder.input();
         const auto scale = recorder.constant(0.5) * recorder.constant(2.0);
         y = x;
-        for (std::size_t i = 0; i < steps; ++i) y += x * scale;
+        if (block) {
+            for (std::size_t i = 0; i < steps; i += blockSteps)
+                y = recorder.call(*block, {x, scale, y})[0];
+        } else {
+            for (std::size_t i = 0; i < steps; ++i) y += x * scale;
+        }
         (void)recorder.input(); // Unused, but still part of the signature.
     }
 
     af::Function snapshot() const { return recorder.finalize({y, -0.0, y}); }
 };
 
-void record(std::size_t steps, std::size_t samples, bool reserve) {
+void record(std::size_t steps, std::size_t samples, bool reserve, const af::Function* block = nullptr) {
     const std::size_t nodes = 2*steps + 5;
     std::vector<double> times(samples);
     std::size_t peak = 0;
@@ -107,7 +122,7 @@ void record(std::size_t steps, std::size_t samples, bool reserve) {
         const auto initial = heap::current.load();
         heap::peak.store(initial);
         const auto start = Clock::now();
-        const Recording model(steps, reserve);
+        const Recording model(steps, reserve, block);
         const std::chrono::duration<double, std::milli> elapsed = Clock::now() - start;
         time = elapsed.count();
         const auto bytes = heap::peak.load() - initial;
@@ -122,11 +137,14 @@ void record(std::size_t steps, std::size_t samples, bool reserve) {
         const auto factor = static_cast<double>(steps + 1);
         if (w.value() != factor*2 || w.gradient(0) != factor || w.gradient(1) != 0)
             throw std::runtime_error("Incorrect recorded function");
+        if (block && samples == 1 && af::serialize(f) != af::serialize(Recording(steps, true).snapshot()))
+            throw std::runtime_error("Composed graph differs from direct recording");
         if (reserve && bytes > model.recorder.nodeCapacity()*sizeof(af::detail::Node) + 16384)
             throw std::runtime_error("Unexpected recording reallocation");
     }
     std::sort(times.begin(), times.end());
-    std::cout << (reserve ? "Reserved " : "Record ") << nodes << ' ' << peak << ' '
+    const auto* name = block ? "Composed " : (reserve ? "Reserved " : "Record ");
+    std::cout << name << nodes << ' ' << peak << ' '
               << std::fixed << std::setprecision(3) << times[samples/2] << '\n';
 }
 
@@ -205,6 +223,8 @@ void run(bool smoke) {
               << "\nOperation ResultNodes PeakAdditionalBytes MedianMs\n";
     record(steps, samples, false);
     record(steps, samples, true);
+    const auto block = projectionBlock();
+    record(steps, samples, true, &block);
     repeated(steps, samples);
     unique(steps, samples);
     constants(steps, samples);
