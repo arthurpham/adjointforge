@@ -33,12 +33,54 @@ Serial 708608 3000.00 1.00x -33748.69
 Pool 1 708608 3200.00 0.94x -33748.69
 Pool 2 1062912 2000.00 1.50x -33748.69
 Pool 4 1771520 1200.00 2.50x -33748.69"""
+PROJECTION = """Days 10950, scenarios 8, samples 7, plan construction 0.74 ms
+Nodes 153316, outputs 5, compact slots 11
+Scratch bytes per worker, ordinary 1226528, compact 88
+Shared slot map bytes 153316
+Workers Ordinary bytes Compact bytes including map
+1 1226528 153404
+4 4906112 153668
+16 19624448 154724
+First worker count with lower total bytes 1
+Ordinary 400.25 us/scenario checksum 108.81
+Compact 500.20 us/scenario checksum 108.81
+JVP scratch bytes per worker, ordinary 2453056, compact 176, shared map 153316
+Ordinary JVP 1500 us/scenario checksum 5824
+Compact JVP 1250 us/scenario checksum 5824
+Reverse blocks 119, nodes per block 1289, plan construction 1.1 ms
+Reverse scratch bytes per worker, ordinary 2453056, checkpoint 20784, shared map 153316
+Full reverse 1973.78 us/scenario checksum -16446
+Checkpoint 3190.67 us/scenario checksum -16446
+HVP scratch bytes per worker, ordinary 4906112, checkpoint 60733, shared map 153316
+Ordinary HVP 5100 us/scenario checksum -1610533
+Checkpoint HVP 8500 us/scenario checksum -1610533"""
+CALLS = """Call strip, strikes 32, rows 257, samples 7
+Expanded nodes 483, rules 0, scalar HVP scratch bytes 15456
+Expanded scalar 16.0 us/scenario, checksum 2570915.5
+Expanded packed HVP scratch bytes 46432, native code bytes 47198
+Expanded SSE2 12.0 us/scenario, checksum 2570915.5
+Custom nodes 67, rules 32, scalar HVP scratch bytes 2144
+Custom scalar 10.0 us/scenario, checksum 2570915.5
+Custom packed HVP scratch bytes 6464, native code bytes 6180
+Custom SSE2 8.0 us/scenario, checksum 2570915.5"""
+COMPILES = """Arithmetic SSE2 Gradient 16387 892916 1235.40 75.39
+Arithmetic SSE2 JVP 16387 622624 774.15 47.24
+Arithmetic SSE2 HVP 16387 2629642 4007.64 244.56
+Mixed SSE2 Gradient 18435 1075143 1992.90 108.10
+Mixed SSE2 JVP 18435 753664 1201.27 65.16
+Mixed SSE2 HVP 18435 2942901 5372.07 291.41"""
+COMPILE_HEADER = """JIT construction, steps 8192, samples 7
+Model Backend Sweep Nodes CodeBytes MedianUs NsPerNode"""
 LOG = f"""[100%] Built target adjointforge_vector_math_benchmark
 {VECTOR}
 Discounted bond, rows 2051, rates 61, nodes 428, samples 7
 {COLUMNS}
 scalar interpreted standard 1 999 999 0 0 -5193
 {SPARSE}
+{PROJECTION}
+{CALLS}
+{COMPILE_HEADER}
+{COMPILES}
 [100%] Built target adjointforge_measure
 """
 GRADIENT = "vector_math/SSE2/JIT/vectorMath/price_gradient_ns"
@@ -54,7 +96,7 @@ class ReportTests(unittest.TestCase):
     def test_platform_logs(self):
         for log in [LOG, "  " + LOG.replace("\n", "\r\n  ").replace(" ", "   ")]:
             data = report(log)
-            self.assertEqual(len(data["times"]), 14)
+            self.assertEqual(len(data["times"]), 32)
             self.assertEqual(data["times"][GRADIENT], 100.00)
             self.assertEqual(data["times"]["vector_math/SSE2/JIT/standard/price_ns"], 80.90)
             self.assertEqual(data["speedups"][GRADIENT], 4)
@@ -101,11 +143,66 @@ class ReportTests(unittest.TestCase):
         self.assertIn("Dropped", tracker.summary(dropped))
         scalar = LOG.replace(VECTOR[VECTOR.index("SSE2 interpreted"):VECTOR.index("AVX2 skipped")],
                              "SSE2 skipped (backend unavailable)\n")
+        scalar = scalar.replace(COMPILES, "").replace(CALLS, CALLS.replace("SSE2", "scalar"))
         added = report(LOG, report(scalar))
         self.assertIn(GRADIENT, added["comparison"]["added"])
-        self.assertEqual(len(added["comparison"]["change_percent"]), 6)
+        self.assertEqual(len(added["comparison"]["change_percent"]), 16)
         self.assertEqual(added["comparison"]["regressions"], [])
         self.assertIn("Added", tracker.summary(added))
+
+    def test_execution_metrics(self):
+        data = report()
+        self.assertEqual(data["times"]["jit/arithmetic/SSE2/gradient_us"], 1235.40)
+        self.assertNotIn("jit/arithmetic/SSE2/gradient_us", data["speedups"])
+        self.assertEqual(data["speedups"]["projection/jvp/compact_us"], 1.2)
+        self.assertEqual(data["speedups"]["projection/hvp/checkpoint_us"], 0.6)
+        self.assertEqual(data["speedups"]["calls/packed-SSE2/custom_us"], 1.5)
+        self.assertEqual(data["speedups"]["calls/scalar/custom_us"], 1.6)
+        self.assertEqual(data["bytes"]["projection/slot_map"], 153316)
+        self.assertEqual(data["bytes"]["projection/hvp/checkpoint_scratch"], 60733)
+        self.assertEqual(data["bytes"]["calls/packed-SSE2/custom_code"], 6180)
+        self.assertEqual(data["bytes"]["jit/mixed/SSE2/hvp_code"], 2942901)
+        self.assertIn("Change in bytes", tracker.summary(data))
+
+    def test_code_sizes_and_skips(self):
+        skipped = "\n".join(" ".join(line.split()[:3]) + " skipped (native code unavailable)"
+                            for line in COMPILES.splitlines())
+        no_jit = LOG.replace(COMPILES, skipped).replace("code bytes 47198", "code bytes 0")
+        current = report(no_jit, report())
+        self.assertIn("jit/mixed/SSE2/hvp_us", current["comparison"]["dropped"])
+        self.assertIn("jit/mixed/SSE2/hvp_code", current["comparison"]["dropped_bytes"])
+        self.assertIn("Dropped", tracker.summary(current))
+        changed = LOG.replace("checkpoint 60733", "checkpoint 60989")
+        changed = changed.replace("5372.07 291.41", "7374.00 400.00")
+        current = report(changed, report())
+        self.assertEqual(current["comparison"]["change_bytes"]["projection/hvp/checkpoint_scratch"], 256)
+        self.assertEqual(current["comparison"]["regressions"], ["jit/mixed/SSE2/hvp_us"])
+        self.assertIn("+256", tracker.summary(current))
+        self.assertIn("Added", tracker.summary(report(LOG, report(no_jit))))
+
+    def test_malformed_execution_tables(self):
+        for log in (LOG.replace(CALLS, ""), LOG+PROJECTION, LOG.replace("samples 7, plan", "samples 1, plan"),
+                    LOG.replace("0.74 ms", "inf ms"), LOG.replace("1.1 ms", "NaN ms"),
+                    LOG.replace("257, samples", "17, samples"), LOG.replace("compact 176", "compact 0"),
+                    LOG.replace("Custom nodes 67", "Custom nodes 68"), LOG.replace("shared map 153316", "shared map 3"),
+                    LOG.replace("2144", "nan"), LOG.replace("47198", "16777217"),
+                    LOG.replace("108.81", "109", 1), LOG.replace("2570915.5", "42", 1),
+                    LOG.replace("1250 us", "nan us"), LOG.replace("steps 8192", "steps 128"),
+                    LOG.replace("774.15", "1.1"), LOG.replace("5372.07", "nan"),
+                    LOG.replace("622624", "0"), LOG.replace("SSE2 HVP 16387", "SSE2 HVP 1"),
+                    LOG.replace(COMPILES, COMPILES+"\n"+COMPILES), LOG.replace(COMPILES, ""),
+                    LOG.replace("Custom SSE2", "Custom AVX2")):
+            with self.subTest(log=log), self.assertRaises(ValueError):
+                report(log)
+        for size in (-1, 0, True, 1.5, None):
+            old = report()
+            old["bytes"]["projection/slot_map"] = size
+            with self.assertRaises(ValueError):
+                report(baseline=old)
+        baseline = report()
+        del baseline["bytes"]["jit/mixed/SSE2/jvp_code"]
+        with self.assertRaises(ValueError):
+            report(baseline=baseline)
 
     def test_threshold_uses_latency(self):
         slower = LOG.replace("100.00", "120.00").replace("1200.00", "900.00")
