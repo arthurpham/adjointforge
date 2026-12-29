@@ -6,6 +6,7 @@
 #include <adjointforge/sparse.hpp>
 #include <adjointforge/batch.hpp>
 #ifdef AF_TEST_ACCELERATION
+#include "../examples/repeated.hpp"
 #include <adjointforge/cache.hpp>
 #include <adjointforge/parallel.hpp>
 #endif
@@ -212,6 +213,8 @@ int main() {
     const auto native = plans.get(f, target, mode);
     const auto hvp = plans.getHvp(f, target, mode);
     auto hwork = hvp.createWorkspace();
+    repeated::Batch recurrence(17, 1);
+    const std::vector<double> payments(17, 2.0);
     auto sharedReverse = hvp.firstOrder().createWorkspace();
     auto sharedForward = hvp.jvp().createWorkspace();
     const auto jvp = plans.getJvp(f, target, mode);
@@ -324,6 +327,11 @@ int main() {
     adjointforge::evaluateBatch(f, w, inputs, 2, values, &gradients);
     if (values[2] != 12 || gradients[0] != 2 || gradients[3] != 3) return 1;
 #ifdef AF_TEST_ACCELERATION
+    recurrence.reset(payments, payments);
+    recurrence.advance(hvp, hwork);
+    recurrence.advance(hvp, hwork);
+    if (recurrence.values()[0] != 8 || recurrence.gradients()[9] != 12 ||
+        recurrence.products()[16] != 24) return 1;
     hvp.firstOrder().evaluate(sharedReverse, scenarios, 17, prices, &deltas);
     hvp.jvp().evaluate(sharedForward, scenarios, scenarios, 17, prices, tangents);
     if (prices[0] != 9 || deltas[0] != 3 || tangents[0] != 18 || tangents[33] != 6) return 1;
