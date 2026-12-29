@@ -84,6 +84,28 @@ inline void validateBuffers(const Function& f, const BatchRequest& job) {
         throw std::invalid_argument("Batch buffers overlap a destination");
 }
 
+inline BatchView directionalBatch(const std::vector<double>& inputs,
+                                  const std::vector<double>& directions, Index rows,
+                                  std::vector<double>& values, std::vector<double>& tangents) {
+    if (&values == &tangents || &values == &inputs || &values == &directions ||
+        &tangents == &inputs || &tangents == &directions)
+        throw std::invalid_argument("JVP destinations must be distinct");
+    return {rows, {inputs.data(), inputs.size()}, {values.data(), values.size()}};
+}
+
+inline void validateDirectional(const Function& f, BatchView batch,
+                                ConstBufferView directions, BufferView tangents) {
+    validateBuffers(f, {batch, std::nullopt, 0});
+    if (directions.size != batch.inputs.size || tangents.size != batch.values.size)
+        throw std::invalid_argument("Wrong JVP buffer size");
+    const auto x = bufferRange(batch.inputs.data, batch.inputs.size);
+    const auto y = bufferRange(batch.values.data, batch.values.size);
+    const auto d = bufferRange(directions.data, directions.size);
+    const auto t = bufferRange(tangents.data, tangents.size);
+    if (d.overlaps(y) || t.overlaps(x) || t.overlaps(y) || t.overlaps(d))
+        throw std::invalid_argument("Overlapping JVP destinations");
+}
+
 inline void validateBatch(const Function& f, const Workspace& w, const BatchRequest& job) {
     if (!f.accepts(w)) throw std::invalid_argument("Incompatible batch workspace");
     if (job.gradients && !w.supportsDerivatives())

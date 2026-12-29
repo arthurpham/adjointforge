@@ -13,10 +13,7 @@ struct JvpRequest {
 inline JvpRequest vectorJvp(const std::vector<double>& inputs,
                             const std::vector<double>& directions, Index rows,
                             std::vector<double>& values, std::vector<double>& tangents) {
-    if (&values == &tangents || &values == &inputs || &values == &directions ||
-        &tangents == &inputs || &tangents == &directions)
-        throw std::invalid_argument("JVP destinations must be distinct");
-    return {{rows, {inputs.data(), inputs.size()}, {values.data(), values.size()}},
+    return {directionalBatch(inputs, directions, rows, values, tangents),
             {directions.data(), directions.size()}, {tangents.data(), tangents.size()}};
 }
 

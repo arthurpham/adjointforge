@@ -1,4 +1,4 @@
-# Compact value-only replay
+# Compact values and directional derivatives
 
 A long sequence of steps can require very few values at once. For example,
 a daily insurance projection might carry survival, discount factors and
@@ -36,6 +36,33 @@ errors leave the caller's buffers unchanged. On a numerical failure,
 completed rows remain valid and the failed row and all later outputs
 become quiet NaNs.
 
+## Jacobian-vector products
+
+A second workspace type evaluates all values and their directional derivatives
+in one call. The same plan and slot map serve both types of workspace.
+
+```cpp
+// With model, inputs and results from the example above
+auto dual = model.createJvpWorkspace();
+const std::vector<double> directions{0.25, 0.5, 1};
+std::vector<double> changes(3);
+model.evaluateBatchJvp(dual, inputs, directions, 3, results, changes);
+```
+
+For one row use `evaluateJvp(dual, inputs, directions, results, changes)`.
+For raw arrays use `evaluateBatchJvp(dual, batch, directions, changes)` with a
+`BatchView`, a `ConstBufferView` and a `BufferView`. In either API the
+directions have the input shape and changes have the output shape. Read-only
+buffers can overlap. Both destinations must be disjoint from all other
+buffers. A failed row and every subsequent row receive NaNs in both arrays.
+
+Straight-line graphs compute a value and its tangent together before recycling
+any operands. For a graph with a choice, comparison, min/max or a cancelling
+operation such as `x - x`, an initial value sweep records branch decisions.
+A backward pass through these decisions marks the [active derivative paths](jvp.md).
+This keeps a singular derivative in an unused arm from failing an otherwise
+valid evaluation. Both arms still need well-defined values.
+
 ## Budgeting for a shared plan
 
 All inputs have slots at the beginning of replay. A node may overwrite an
@@ -46,6 +73,9 @@ and deserialized functions.
 
 - `workspaceBytes()` counts eight bytes per peak live slot per worker.
   A normal `WorkspaceMode::valuesOnly` workspace stores eight bytes per node.
+- `jvpWorkspaceBytes()` counts two doubles per live slot and, when needed,
+  two bits per node rounded up to whole bytes. Ordinary JVP replay uses
+  two doubles per node.
 - `mappingBytes()` reports the shared slot map. Each node uses one byte for
   up to 256 slots, two through 65,536 slots and four beyond that.
 - For W callers, compare `mappingBytes() + W * workspaceBytes()` with the
@@ -56,7 +86,7 @@ and deserialized functions.
 
 ## Choosing an execution mode
 
-This plan runs scalar value-only evaluations. The extra slot lookups can
+This plan runs scalar value and JVP evaluations. The extra slot lookups can
 cost time. Graphs with many simultaneous outputs can save little memory.
 Measure both footprint and replay cost with the
 [long projection benchmark](../benchmarks/compact.md) and your own models.

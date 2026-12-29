@@ -103,8 +103,9 @@ derivatives and compares scalar, SIMD and native execution.
 ## Large forward models
 
 The [projection benchmark](compact.md) compares ordinary replay with
-compact values and checkpointed gradients for a 30-year daily insurance model. It reports per-worker
-scratch, shared mapping storage, setup cost and replay time.
+compact values, directional derivatives and checkpointed gradients for a
+30-year daily insurance model. It reports per-worker scratch, shared mapping
+storage, setup cost and replay time.
 
 See the [plan cache benchmark](cache.md) to compare preparation cost
 and cache hits for both first- and second-order plans.

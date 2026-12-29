@@ -98,6 +98,7 @@ if(BUILD_TESTING)
     adjointforge_add_test(jvp tests/jvp.cpp)
     adjointforge_add_test(compact tests/compact.cpp)
     adjointforge_add_test(compact_random tests/compact_random.cpp)
+    adjointforge_add_test(compact_jvp tests/compact_jvp.cpp)
     adjointforge_add_test(checkpoint tests/checkpoint.cpp)
     adjointforge_add_test(storage tests/storage.cpp)
     adjointforge_add_test(buffer_views tests/buffers.cpp)
@@ -160,7 +161,7 @@ if(BUILD_TESTING)
         target_link_libraries(concurrency_stress PRIVATE AdjointForge::Acceleration)
         set_tests_properties(concurrency_stress PROPERTIES TIMEOUT 90)
         set(concurrency_tests
-            replay checkpoint compact second_order sparse hvp_contract plan_cache hvp_cache
+            replay checkpoint compact compact_jvp second_order sparse hvp_contract plan_cache hvp_cache
             parallel_batch parallel_hvp parallel_sparse jvp_batch jit concurrency_stress)
         set_tests_properties(${concurrency_tests} PROPERTIES LABELS concurrency)
         add_custom_target(adjointforge_concurrency_tests DEPENDS ${concurrency_tests})
