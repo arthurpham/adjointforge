@@ -77,6 +77,13 @@ bindings and mismatches throw `std::invalid_argument`. The plain
 `serialize` and `deserialize` functions continue to support version 1 only.
 The [option strip benchmark](../benchmarks/custom.md) measures both formats.
 
+For [application-owned buffers](serialization.md#application-owned-buffers),
+use `adjointforge::serializedSize(f)` with
+`registry.serializeInto(f, data, capacity)` and
+`registry.deserializeFrom(data, count, limits)`. The registry checks all
+bindings before modifying the destination. A single immutable registry
+can serve multiple threads with independent buffers.
+
 ## Version 2 layout
 
 Version 2 uses the same header, counts, record size, built-in tags, output

@@ -69,7 +69,10 @@ void replay(const af::Function& f) {
     const auto custom = recorder.finalize(square(recorder.input()));
     af::CustomRegistry registry;
     registry.bind(17, square);
-    const auto restored = registry.deserialize(registry.serialize(custom));
+    std::vector<std::uint8_t> archive(af::serializedSize(custom), 0xff);
+    check(registry.serializeInto(custom, archive.data(), archive.size()) == archive.size() &&
+          registry.serialize(custom) == archive, "Custom archive");
+    const auto restored = registry.deserializeFrom(archive.data(), archive.size());
     auto workspace = restored.createWorkspace();
     workspace.setInputs({4});
     restored.forward(workspace);
@@ -133,6 +136,10 @@ int main() try {
 
     const std::vector<std::uint8_t> bytes = af::serialize(record());
     const af::Function f = af::deserialize(bytes);
+    std::vector<std::uint8_t> storage(af::serializedSize(f));
+    const auto length = af::serializeInto(f, storage.data(), storage.size());
+    check(length == bytes.size() && storage == bytes &&
+          af::serialize(af::deserializeFrom(storage.data(), length)) == bytes, "Archive buffer");
     replay(f);
     auto w = f.createWorkspace();
     batches([&](af::BatchView batch, af::BufferView risk) { af::evaluateBatch(f, w, batch, risk); });

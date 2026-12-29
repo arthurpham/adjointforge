@@ -89,7 +89,8 @@ class Function {
     friend class SecondOrder;
     friend Function optimize(const Function&);
     friend std::vector<std::uint8_t> serialize(const Function&);
-    friend Function deserialize(const std::vector<std::uint8_t>&, DeserializeLimits);
+    friend std::size_t serializeInto(const Function&, std::uint8_t*, std::uint64_t);
+    friend Function deserializeFrom(const std::uint8_t*, std::uint64_t, DeserializeLimits);
     using Index = detail::Index;
     using State = Workspace::State;
     std::shared_ptr<const detail::Program> program_;
