@@ -15,6 +15,8 @@ import benchmark_report as tracker
 
 
 # The exponential benchmark deliberately repeats the vector math column names.
+ENVIRONMENT = ("Measurement environment, compiler MSVC-19.44.35230.0, build Release, "
+               "bits 32, logical CPUs 4, CPU Intel(R) Xeon(R) CPU @ 2.80GHz")
 COLUMNS = "Backend Compilation Math Lanes Price ns Price+g ns Price err Grad err Checksum"
 JIT = """SSE2 JIT standard 2 80.90 180.25 1.0e-15 2.0e-14 6832.1
 SSE2 JIT vectorMath 2 50.00 100.00 1.0e-15 2.0e-14 6832.1"""
@@ -319,9 +321,11 @@ Interleaved 524294 2097432 5.603"""
         self.assertEqual(len(current["comparison"]["added"]), 2)
         self.assertEqual(current["speedups"]["transfer/ordered_ms"], 2)
         self.assertEqual(current["bytes"]["transfer/interleaved_peak"], 2097432)
-        complete = "\n".join((log, MATRICES, SPARSE_PROJECTION, MIDPOINT, MID_HESSIAN, SPARSE_PLANNING))
+        complete = "\n".join((ENVIRONMENT, log, MATRICES, SPARSE_PROJECTION, MIDPOINT, MID_HESSIAN,
+                              SPARSE_PLANNING))
         tracker.report(complete, PLATFORM, "current", require_extended=True)
-        for incomplete in (complete.replace(block, ""), complete.replace(MATRICES, ""),
+        for incomplete in (complete.replace(ENVIRONMENT, ""),
+                           complete.replace(block, ""), complete.replace(MATRICES, ""),
                            complete.replace(MIDPOINT, ""), complete.replace(SPARSE_PLANNING, ""),
                            complete.replace(SPARSE_PROJECTION, ""), complete.replace(MID_HESSIAN, "")):
             with self.assertRaises(ValueError):
@@ -441,6 +445,42 @@ Interleaved 524294 2097432 5.603"""
         self.assertIn("jit_budget/SSE2/product_us", data["comparison"]["dropped"])
         self.assertIn("cold_cache/SSE2/interpreted/keys_4_callers_1_us", data["comparison"]["added"])
         self.assertEqual(data["comparison"]["regressions"], [])
+
+    def test_measurement_environment(self):
+        log = "   " + ENVIRONMENT + "\r\n" + LOG
+        previous = report(log)
+        env = previous["environment"]
+        self.assertEqual(env["cpu"], "Intel(R) Xeon(R) CPU @ 2.80GHz")
+        self.assertEqual(env["logical_cpus"], 4)
+        self.assertEqual(env["bits"], 32)
+        self.assertEqual(env["build"], "Release")
+        self.assertIn("MSVC-19.44", tracker.summary(previous))
+        same = report(log, previous)
+        self.assertEqual(same["comparison"]["baseline_environment"], env)
+        self.assertNotIn("environments differ", tracker.summary(same))
+        for old, new in (("4, CPU", "8, CPU"), ("Intel(R)", "Other"),
+                         ("Release", "Debug"), ("MSVC", "Clang"), ("32,", "64,")):
+            changed = report(log.replace(old, new, 1), previous)
+            self.assertIn("environments differ", tracker.summary(changed))
+            self.assertEqual(changed["comparison"]["regressions"], [])
+        self.assertIn("lacks environment", tracker.summary(report(log, report())))
+        self.assertIn("lacks environment", tracker.summary(report(LOG, previous)))
+        self.assertNotIn("environment", report(LOG))
+        unknown = report(log.replace("4, CPU", "0, CPU"))
+        self.assertIn("unknown logical CPUs", tracker.summary(unknown))
+
+    def test_invalid_environment(self):
+        for text in (ENVIRONMENT + "\n" + ENVIRONMENT, ENVIRONMENT.replace("32,", "16,"),
+                     ENVIRONMENT.replace("CPU @", "CPU &#124;"), ENVIRONMENT.replace("4, CPU", "-1, CPU"),
+                     ENVIRONMENT.replace("Release", "Release|"), ENVIRONMENT.replace("MSVC", "X" * 129)):
+            with self.assertRaises(ValueError):
+                report(text + "\n" + LOG)
+        previous = report(ENVIRONMENT + "\n" + LOG)
+        for key, invalid in (("cpu", "test\nlabel"), ("bits", 32.0), ("logical_cpus", True),
+                             ("compiler", "|"), ("build", None), ("extra", "text")):
+            damaged = dict(previous, environment=dict(previous["environment"], **{key: invalid}))
+            with self.assertRaises(ValueError):
+                report(LOG, damaged)
 
     def test_cli(self):
         with tempfile.TemporaryDirectory() as folder:

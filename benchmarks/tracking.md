@@ -63,6 +63,20 @@ requires an exact platform match. Revision labels default to `local`.
 
 ## Read the comparison
 
+The measurement target prints its compiler and version, CMake configuration,
+target width, logical CPU count and processor brand. These describe the
+C++ executable and its host, even if the Python reporting script runs
+elsewhere. On x86 the brand comes from the CPU's extended identification
+leaves when available. Other hosts can report `unknown`. The count comes
+from `std::thread::hardware_concurrency()`. It can include logical processors
+outside a job's CPU quota. The target records no machine name or serial number.
+
+When the environments differ, the report shows both and flags the difference.
+Earlier logs can lack this information. Matching labels still leave variation
+from frequency scaling, background load and virtualization. Recheck a change
+with alternating runs on one quiet host. The comparison keeps all shared
+timings and applies the same threshold in every case.
+
 The script prints a Markdown table and appends it to `GITHUB_STEP_SUMMARY`
 when set. Use `--no-summary` to skip the append while preparing a baseline.
 Positive latency changes mean slower execution. A speedup of `2.0x` means
@@ -95,11 +109,14 @@ The original schema 2 logs cover the first five workloads. The current
 preparation table declares seven samples and identifies a run with the
 additional tables. The reporter still accepts earlier schema 2 logs and
 compares matching metrics in their JSON. Use `--require-extended`, as CI
-does, to require all current tables. Explicit skip lines account for
+does, to require the measurement environment and all current tables. Explicit skip lines account for
 unavailable backends or JIT plans. The budget table requires the SSE2
 JIT. Smoke runs, incomplete tables, mismatched checksums and nonfinite
 measurements are rejected. Schema 1 baselines are incompatible.
 
+- `environment` records `compiler`, `build`, `bits`, `logical_cpus` (zero if
+  unknown) and `cpu`. When available, `comparison.baseline_environment`
+  records the same fields for the previous run.
 - `times` maps each metric ID to its median. For example,
   `vector_math/AVX2/JIT/vectorMath/price_gradient_ns` records the cost of
   price plus gradient and `parallel_sparse/pool_4/portfolio_us` records

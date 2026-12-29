@@ -297,8 +297,14 @@ if(ADJOINTFORGE_BUILD_BENCHMARKS)
     add_executable(adjointforge_benchmark benchmarks/replay.cpp)
     target_link_libraries(adjointforge_benchmark PRIVATE AdjointForge::AdjointForge)
     if(ADJOINTFORGE_BUILD_ACCELERATION)
+        add_executable(adjointforge_benchmark_environment benchmarks/environment.cpp)
+        target_link_libraries(adjointforge_benchmark_environment PRIVATE AdjointForge::Acceleration)
+        target_compile_definitions(adjointforge_benchmark_environment PRIVATE
+            AF_COMPILER="${CMAKE_CXX_COMPILER_ID}-${CMAKE_CXX_COMPILER_VERSION}"
+            AF_BUILD_CONFIG="$<CONFIG>")
         # Run serially to keep the benchmarks from competing for CPU time.
         add_custom_target(adjointforge_measure
+            COMMAND adjointforge_benchmark_environment
             COMMAND adjointforge_fused_benchmark
             COMMAND adjointforge_vector_math_benchmark
             COMMAND adjointforge_vector_exp_benchmark
@@ -313,7 +319,7 @@ if(ADJOINTFORGE_BUILD_BENCHMARKS)
             COMMAND adjointforge_custom_benchmark
             COMMAND adjointforge_cache_benchmark
             COMMAND adjointforge_jit_compile_benchmark
-            DEPENDS adjointforge_vector_math_benchmark
+            DEPENDS adjointforge_benchmark_environment adjointforge_vector_math_benchmark
                     adjointforge_fused_benchmark adjointforge_vector_exp_benchmark
                     adjointforge_tuning_benchmark adjointforge_jvp_benchmark
                     adjointforge_hvp_benchmark adjointforge_dense_benchmark
