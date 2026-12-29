@@ -9,7 +9,7 @@ import re
 
 
 # Bump the schema when the workloads, units or timing method change.
-SCHEMA = 1
+SCHEMA = 2
 SAMPLES = 7
 LANES = {"scalar": 1, "SSE2": 2, "AVX2": 4, "AVX-512": 8}
 RUNNERS = {"Serial": "serial", "Pool 1": "pool_1", "Pool 2": "pool_2", "Pool 4": "pool_4"}
@@ -37,6 +37,136 @@ def numbers(fields):
     values = [float(field) for field in fields]
     require(all(math.isfinite(x) for x in values), f"Nonfinite benchmark data {fields}")
     return values
+
+
+PROJECTIONS = {"values": ("Ordinary", "Compact"), "jvp": ("Ordinary JVP", "Compact JVP"),
+               "gradient": ("Full reverse", "Checkpoint"), "hvp": ("Ordinary HVP", "Checkpoint HVP")}
+GRAPHS = {"Arithmetic": 16387, "Mixed": 18435}
+SWEEPS = ("Gradient", "JVP", "HVP")
+CODE_LIMIT = 16 * 1024 * 1024
+
+
+def row(rows, pattern):
+    line = next(rows, "")
+    fields = re.fullmatch(pattern, line)
+    require(fields, f"Malformed benchmark row {line!r}, expected {pattern!r}")
+    return fields.groups()
+
+
+def timed(rows, name, key, times, comma=""):
+    latency, checksum = numbers(row(rows, rf"{name} (\S+) us/scenario{comma} checksum (\S+)"))
+    times[key + "_us"] = latency
+    return checksum
+
+
+def projection(lines, times, sizes):
+    rows = table(lines, "Days ")
+    setup, = numbers(row(rows, rf"Days 10950, scenarios 8, samples {SAMPLES}, plan construction (\S+) ms"))
+    require(setup >= 0, "Invalid projection construction time")
+    nodes, slots = map(int, row(rows, r"Nodes (\d+), outputs 5, compact slots (\d+)"))
+    require(nodes == 153316 and 0 < slots <= nodes, "Unexpected projection graph")
+    full, slim = map(int, row(rows, r"Scratch bytes per worker, ordinary (\d+), compact (\d+)"))
+    shared, = map(int, row(rows, r"Shared slot map bytes (\d+)"))
+    require(full == nodes*8 and slim == slots*8 and shared in (nodes, 2*nodes, 4*nodes),
+            "Inconsistent projection storage")
+    sizes["projection/slot_map"] = shared
+    row(rows, "Workers Ordinary bytes Compact bytes including map")
+    for workers in (1, 4, 16):
+        row(rows, f"{workers} {workers*full} {shared+workers*slim}")
+    if full > slim:
+        row(rows, f"First worker count with lower total bytes {1 + shared // (full-slim)}")
+
+    for op, (ordinary, compact) in PROJECTIONS.items():
+        name = "compact" if op in ("values", "jvp") else "checkpoint"
+        if op == "gradient":
+            setup, = numbers(row(rows, r"Reverse blocks [1-9]\d*, nodes per block [1-9]\d*, "
+                                       r"plan construction (\S+) ms"))
+            require(setup >= 0, "Invalid reverse construction time")
+        if op != "values":
+            label = "Reverse" if op == "gradient" else op.upper()
+            full, slim = map(int, row(rows, rf"{label} scratch bytes per worker, ordinary (\d+), "
+                                           rf"{name} (\d+), shared map {shared}"))
+            require(full == nodes*(32 if op == "hvp" else 16), "Inconsistent derivative storage")
+        key = f"projection/{op}/"
+        sizes[key+"ordinary_scratch"] = full
+        sizes[key+name+"_scratch"] = slim
+        ref = timed(rows, ordinary, key+"ordinary", times)
+        test = timed(rows, compact, key+name, times)
+        require(math.isclose(ref, test, rel_tol=1e-10, abs_tol=1e-9), f"{op} checksum mismatch")
+
+
+def custom_calls(lines, times, sizes, target):
+    rows = table(lines, "Call strip,", rf"Call strip, strikes 32, rows 257, samples {SAMPLES}")
+    checks = []
+    for case, rules in (("Expanded", 0), ("Custom", 32)):
+        nodes, scratch = map(int, row(rows, rf"{case} nodes (\d+), rules {rules}, "
+                                            r"scalar HVP scratch bytes (\d+)"))
+        require(scratch == 32*nodes, "Inconsistent call strip storage")
+        key = f"calls/scalar/{case.lower()}"
+        sizes[key+"_scratch"] = scratch
+        checks.append(timed(rows, case+" scalar", key, times, ","))
+        key = f"calls/packed-{target}/{case.lower()}"
+        scratch, code = map(int, row(rows, rf"{case} packed HVP scratch bytes (\d+), native code bytes (\d+)"))
+        sizes[key+"_scratch"] = scratch
+        sizes[key+"_code"] = code
+        checks.append(timed(rows, case+" "+target, key, times, ","))
+    require(next(rows, "").partition(" ")[0] not in ("Expanded", "Custom"), "Unexpected call strip row")
+    require(all(math.isclose(checks[0], v, rel_tol=1e-9, abs_tol=1e-7) for v in checks),
+            "Call strip checksum mismatch")
+
+
+def compilation(lines, times, sizes, backends):
+    rows = table(lines, "JIT construction,", rf"JIT construction, steps 8192, samples {SAMPLES}",
+                 "Model Backend Sweep Nodes CodeBytes MedianUs NsPerNode")
+    for graph, nodes in GRAPHS.items():
+        for backend in backends:
+            for sweep in SWEEPS:
+                name = f"{graph} {backend} {sweep}"
+                line = next(rows, "")
+                if line == name + " skipped (native code unavailable)":
+                    continue
+                fields = line.split()
+                require(len(fields) == 7 and line.startswith(f"{name} {nodes} "),
+                        f"Expected {name}, got {line!r}")
+                code = int(fields[4])
+                latency, per_node = numbers(fields[5:])
+                require(0 < code <= CODE_LIMIT and per_node > 0 and
+                        abs(1000*latency/nodes - per_node) < 0.01, f"Invalid JIT row {line!r}")
+                key = f"jit/{graph.lower()}/{backend}/{sweep.lower()}"
+                times[key+"_us"] = latency
+                sizes[key+"_code"] = code
+    require(next(rows, "").partition(" ")[0] not in GRAPHS, "Unexpected JIT row")
+
+
+def simd_backends(times):
+    return [b for b in LANES if b != "scalar" and any(k.startswith(f"vector_math/{b}/") for k in times)]
+
+
+def validate_sizes(times, sizes):
+    expected = {"projection/slot_map"}
+    for key in times:
+        if key.startswith(("projection/", "calls/")):
+            expected.add(key[:-3] + "_scratch")
+        if key.startswith(("jit/", "calls/packed-")):
+            expected.add(key[:-3] + "_code")
+    require(isinstance(sizes, dict) and expected == sizes.keys(), "Missing or unexpected byte counts")
+    for key, value in sizes.items():
+        optional = key.startswith("calls/") and key.endswith("_code")
+        require(type(value) is int and value >= (0 if optional else 1), f"Invalid byte count for {key}")
+        if key.endswith("_code"):
+            require(value <= CODE_LIMIT, f"Invalid native code budget for {key}")
+
+
+def reference_key(key):
+    if key.startswith("vector_math/"):
+        return SCALAR + key.split("/")[-1]
+    if key.startswith("projection/"):
+        return key.rsplit("/", 1)[0] + "/ordinary_us"
+    if key.startswith("calls/"):
+        return key.rsplit("/", 1)[0] + "/expanded_us"
+    if key.startswith("jit/"):
+        return None  # The interpreter has no corresponding compilation phase.
+    return SERIAL
 
 
 def parse_log(text):
@@ -83,7 +213,13 @@ def parse_log(text):
         times[f"parallel_sparse/{key}/portfolio_us"] = median
     line = next(rows, "")
     require(line.partition(" ")[0] not in ("Pool", "Serial"), f"Unexpected sparse row {line!r}")
-    return times
+    sizes = {}
+    backends = simd_backends(times)
+    projection(lines, times, sizes)
+    custom_calls(lines, times, sizes, backends[-1] if backends else "scalar")
+    compilation(lines, times, sizes, backends)
+    validate_sizes(times, sizes)
+    return times, sizes
 
 
 def speedups(times):
@@ -100,13 +236,25 @@ def speedups(times):
                 continue
             expected.update(f"{prefix}{mode}/{policy}/{op}"
                             for policy in ["standard", "vectorMath"] for op in PRICE)
+    backends = simd_backends(times)
+    for op in PROJECTIONS:
+        mode = "compact" if op in ("values", "jvp") else "checkpoint"
+        expected.update(f"projection/{op}/{case}_us" for case in ("ordinary", mode))
+    packed = "packed-" + (backends[-1] if backends else "scalar")
+    expected.update(f"calls/{target}/{case}_us" for target in ("scalar", packed)
+                    for case in ("expanded", "custom"))
+    candidates = {f"jit/{model.lower()}/{backend}/{sweep.lower()}_us"
+                  for model in GRAPHS for backend in backends for sweep in SWEEPS}
+    expected.update(candidates & times.keys())
     require(expected == times.keys(), f"Missing or unexpected metrics {expected ^ times.keys()}")
     for key, value in times.items():
         require(type(value) in (float, int) and math.isfinite(value) and value > 0,
                 f"Expected a positive finite median for {key}")
     result = {}
     for key, value in times.items():
-        reference = SCALAR + key.split("/")[-1] if key.startswith("vector_math/") else SERIAL
+        reference = reference_key(key)
+        if reference is None:
+            continue
         ratio = times[reference] / value
         require(math.isfinite(ratio) and ratio > 0, f"Invalid speedup for {key}")
         result[key] = ratio
@@ -121,9 +269,9 @@ def label(value):
 
 def report(text, platform, revision, baseline=None, threshold=20.0):
     require(math.isfinite(threshold) and threshold >= 0, "Invalid threshold percent")
-    times = parse_log(text)
+    times, sizes = parse_log(text)
     result = {"schema": SCHEMA, "platform": label(platform), "revision": label(revision),
-              "samples": SAMPLES, "times": times, "speedups": speedups(times)}
+              "samples": SAMPLES, "times": times, "speedups": speedups(times), "bytes": sizes}
     if baseline is None:
         return result
 
@@ -133,6 +281,8 @@ def report(text, platform, revision, baseline=None, threshold=20.0):
     require(baseline.get("platform") == platform, "Incompatible baseline platform")
     previous = baseline.get("times")
     previous_speedups = speedups(previous)
+    previous_sizes = baseline.get("bytes")
+    validate_sizes(previous, previous_sizes)
     changes = {}
     for key in times.keys() & previous.keys():
         delta = 100 * (times[key] / previous[key] - 1)
@@ -146,8 +296,14 @@ def report(text, platform, revision, baseline=None, threshold=20.0):
         "added": sorted(times.keys() - previous.keys()),
         "dropped": sorted(previous.keys() - times.keys()),
         "baseline_speedups": previous_speedups,
+        "change_bytes": {key: sizes[key] - previous_sizes[key] for key in sizes.keys() & previous_sizes.keys()},
+        "dropped_bytes": sorted(previous_sizes.keys() - sizes.keys()),
     }
     return result
+
+
+def ratio(values, key):
+    return f"{values[key]:.2f}x" if key in values else "-"
 
 
 def summary(data):
@@ -159,8 +315,8 @@ def summary(data):
                      f"matched timings increased by more than {comparison['threshold_percent']:g}%.")
     else:
         lines.append("No baseline supplied.")
-    lines.extend(["", "Speedups use the scalar price or gradient and the serial portfolio "
-                  "from each run. Higher speedups and lower medians are better.", "",
+    lines.extend(["", "Compare each speedup with the same run's scalar, serial, ordinary or expanded "
+                  "reference. JIT construction shows elapsed time only.", "",
                   "| Metric | Median | Speedup | Prior speedup | Latency change |",
                   "| --- | ---: | ---: | ---: | ---: |"])
     for key, value in data["times"].items():
@@ -169,14 +325,27 @@ def summary(data):
             if key in comparison["added"]:
                 change = "Added"
             else:
-                prior = f"{comparison['baseline_speedups'][key]:.2f}x"
+                prior = ratio(comparison["baseline_speedups"], key)
                 change = f"{comparison['change_percent'][key]:+.2f}%"
                 if key in comparison["regressions"]:
                     change = f"**{change} slower**"
-        lines.append(f"| `{key}` | {value:.2f} | {data['speedups'][key]:.2f}x | {prior} | {change} |")
+        lines.append(f"| `{key}` | {value:.3f} | {ratio(data['speedups'], key)} | {prior} | {change} |")
     if comparison:
         for key in comparison["dropped"]:
-            lines.append(f"| `{key}` | - | - | {comparison['baseline_speedups'][key]:.2f}x | Dropped |")
+            lines.append(f"| `{key}` | - | - | {ratio(comparison['baseline_speedups'], key)} | Dropped |")
+    lines.extend(["", "<details><summary>Workspace, shared map and generated code sizes</summary>", "",
+                  "Scratch is per worker. The map and code belong to the shared plan.", "",
+                  "| Metric | Bytes | Change in bytes |", "| --- | ---: | ---: |"])
+    for key, size in data["bytes"].items():
+        change = "-"
+        if comparison:
+            delta = comparison["change_bytes"].get(key)
+            change = "Added" if delta is None else f"{delta:+d}"
+        lines.append(f"| `{key}` | {size} | {change} |")
+    if comparison:
+        for key in comparison["dropped_bytes"]:
+            lines.append(f"| `{key}` | - | Dropped |")
+    lines.append("\n</details>")
     return "\n".join(lines) + "\n"
 
 

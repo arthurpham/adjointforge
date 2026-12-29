@@ -22,7 +22,9 @@ Use separate build directories for each target. To measure only interpreted
 backends, configure with `-DADJOINTFORGE_ENABLE_JIT=OFF`.
 
 The [regression tracker](tracking.md) records medians and speedups for
-log-return options and sparse issuer curves. Each measured CI run saves
+log-return options, sparse issuer curves, compact projections and custom
+option rules. It also tracks plan construction times, generated code sizes
+and workspace bytes. Each measured CI run saves
 the raw benchmark log and a JSON report for each target platform.
 
 ## Discounted cash flow benchmark
