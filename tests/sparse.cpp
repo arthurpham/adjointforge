@@ -38,6 +38,15 @@ void parity(const af::Function& f, const af::SparseJacobian& plan,
     f.jacobian(dense, matrix);
     plan.evaluate(w, x, values, entries);
 
+    for (Index limit : {Index(0), Index(1), Index(7), f.nodeCount()}) {
+        auto checkpoint = af::CheckpointPlan(f, limit).createWorkspace();
+        Buffer y(m), g(entries.size());
+        plan.evaluate(checkpoint, x, y, g);
+        check(values == y && entries == g, "Checkpointed CSR differs");
+        for (Index i = 0; i < m; ++i)
+            check(std::signbit(values[i]) == std::signbit(y[i]), "Checkpointed CSR sign");
+    }
+
     const auto& offsets = plan.rowOffsets();
     const auto& columns = plan.columnIndices();
     check(offsets.size() == m+1 && offsets.front() == 0 && offsets.back() == entries.size() &&
@@ -123,6 +132,10 @@ void largeDiagonal() {
     Buffer x(n), y(n), entries(n);
     for (Index i = 0; i < n; ++i) x[i] = static_cast<double>(i);
     plan.evaluate(w, x, y, entries);
+    auto compact = af::CheckpointPlan(f).createWorkspace();
+    Buffer v(n), g(n);
+    plan.evaluate(compact, x, v, g);
+    check(y == v && entries == g, "Wide checkpoint mismatch");
     for (Index i = 0; i < n; ++i)
         check(plan.rowOffsets()[i] == i && plan.columnIndices()[i] == i &&
               y[i] == x[i]*x[i] && entries[i] == 2*x[i], "Diagonal row mismatch");
@@ -137,6 +150,14 @@ void contracts() {
     auto w = std::move(old);
     auto foreign = af::SparseJacobian(f).createWorkspace();
     Buffer in{3, 5}, values{7, 9}, entries{1, 2}, wrong{11};
+    auto incompatible = af::CheckpointPlan(r.finalize({x*x,y})).createWorkspace();
+    auto source = af::CheckpointPlan(f, 1).createWorkspace();
+    auto compact = std::move(source);
+    rejects<Invalid>([&] { plan.evaluate(incompatible, in, values, entries); });
+    rejects<Invalid>([&] { plan.evaluate(source, in, values, entries); });
+    rejects<Invalid>([&] { plan.evaluate(compact, in, values, values); });
+    rejects<Invalid>([&] { plan.evaluate(compact, in, values, in); });
+    rejects<Invalid>([&] { plan.evaluate(compact, in, wrong, entries); });
     rejects<Invalid>([&] { plan.evaluate(old, in, values, entries); });
     rejects<Invalid>([&] { plan.evaluate(foreign, in, values, entries); });
     rejects<Invalid>([&] { plan.evaluate(w, in, in, entries); });
@@ -166,7 +187,13 @@ void errors() {
     const af::SparseJacobian plan(f);
     auto w = plan.createWorkspace();
     Buffer values(f.outputCount()), entries(plan.nonzeros());
+    auto compact = af::CheckpointPlan(f, 1).createWorkspace();
     auto fail = [&](double first) {
+        rejects<std::domain_error>([&] { plan.evaluate(compact, {first,1,2}, values, entries); });
+        for (double v : values) check(std::isnan(v), "Checkpoint failure prices");
+        for (double v : entries) check(std::isnan(v), "Checkpoint failure entries");
+        plan.evaluate(compact, {4,1,2}, values, entries);
+        check(values[1] == 2 && entries[1] == 0.25, "Checkpoint failure recovery");
         rejects<std::domain_error>([&] { plan.evaluate(w, {first,1,2}, values, entries); });
         for (double v : values) check(std::isnan(v), "Partial prices escaped");
         for (double v : entries) check(std::isnan(v), "Partial derivatives escaped");
@@ -198,6 +225,9 @@ void errors() {
     // in declaration order even when the reverse graph visits the last first.
     const auto multi = r.finalize({af::sqrt(x), (y * 1e300) * 1e300});
     const af::SparseJacobian ordered(multi);
+    auto c = af::CheckpointPlan(multi, 2).createWorkspace();
+    rejects<std::domain_error>([&] { ordered.evaluate(c, {0,0,0}, v, g); });
+    rejects<std::overflow_error>([&] { ordered.evaluate(c, {1,0,0}, v, g); });
     auto work = ordered.createWorkspace();
     rejects<std::domain_error>([&] { ordered.evaluate(work, {0,0,0}, v, g); });
     rejects<std::overflow_error>([&] { ordered.evaluate(work, {1,0,0}, v, g); });

@@ -6,6 +6,7 @@
 #include "sparse.hpp"
 
 namespace adjointforge {
+namespace detail { struct ParallelSparseState; }
 
 // A fixed number of execution streams, including the calling thread.
 // Calls on one pool are serialized. Independent pools may share the same
@@ -101,6 +102,8 @@ class ParallelSparseJacobian {
 public:
     ParallelSparseJacobian(const SparseJacobian& plan, std::size_t workers,
                            std::size_t minimumSweepsPerWorker = 1);
+    ParallelSparseJacobian(const SparseJacobian& plan, const CheckpointPlan& checkpoint,
+                           std::size_t workers, std::size_t minimumSweepsPerWorker = 1);
     ~ParallelSparseJacobian();
     ParallelSparseJacobian(const ParallelSparseJacobian&) = delete;
     ParallelSparseJacobian& operator=(const ParallelSparseJacobian&) = delete;

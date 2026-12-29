@@ -177,10 +177,12 @@ int main() {
     std::vector<double> entries(sparse.nonzeros()), totals(f.outputCount());
 #ifdef AF_TEST_ACCELERATION
     adjointforge::ParallelSparseJacobian parallelSparse(sparse, 2);
+    adjointforge::ParallelSparseJacobian checkpointSparse(sparse, checkpoint, 2);
     adjointforge::ParallelEvaluator compactPool(compact, 2), reversePool(checkpoint, 2);
     adjointforge::ParallelJvpEvaluator dualPool(compact, 2);
     adjointforge::ParallelHvpEvaluator secondPool(checkpoint, 2);
     parallelSparse.evaluate(point, totals, entries);
+    checkpointSparse.evaluate(point, totals, entries);
 #endif
     const adjointforge::CustomUnary square([](double a) { return a*a; },
         [](double a) { return 2*a; }, [](double) { return 2.0; });
@@ -228,10 +230,14 @@ int main() {
         f.jacobian(w, matrix);
         sparse.evaluate(sparseScratch, point, totals, entries);
         if (entries != matrix || totals[0] != i*3.0 || totals[1] != i+3.0) return 1;
+        sparse.evaluate(blocks, point, totals, entries);
+        if (entries != matrix || totals[0] != i*3.0 || totals[1] != i+3.0) return 1;
         if (matrix[0] != 3 || matrix[1] != i || matrix[2] != 1 || matrix[3] != 1) return 1;
 #ifdef AF_TEST_ACCELERATION
         if (i <= 32) {
             parallelSparse.evaluate(point, totals, entries);
+            if (entries != matrix || totals[0] != i*3.0 || totals[1] != i+3.0) return 1;
+            checkpointSparse.evaluate(point, totals, entries);
             if (entries != matrix || totals[0] != i*3.0 || totals[1] != i+3.0) return 1;
         }
 #endif

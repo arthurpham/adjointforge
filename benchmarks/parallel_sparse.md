@@ -60,3 +60,26 @@ Workspace bytes come from each runner's `workspaceBytes()`. Budget separately
 for the shared graph and plan, thread stacks, caller buffers and allocation
 overhead. Compare latency and memory on the target machine before selecting
 the worker count.
+
+## Long projection
+
+The second table compares ordinary sparse evaluation and
+[checkpointed sparse replay](../docs/sparse.md#long-graphs). Eight
+accounts each have an opening balance and daily deposit. Each updates
+its balance for nine periods of 1,024 days, reporting one result per
+period. With a fixed daily growth factor `a = 1 + 1/65536`, each step
+performs `balance = a * balance + deposit`. The smoke test shortens a
+period to 32 days.
+
+Each row has two partial derivatives. At day `t` these are `a^t` with
+respect to opening balance and `(a^t - 1)/(a - 1)` with respect to the
+deposit. The reference uses `expm1` for the numerator. The benchmark
+checks these partials, values and CSR layout, including each of the
+nine disjoint row groups. It times one Jacobian after warm-up and
+reports the median of seven calls.
+
+The one-worker rows use the header-only API directly. Four-worker rows
+use persistent pools. Compare the same worker count for latency and
+storage. Add the reported shared slot map once to each checkpointed
+storage figure. All modes share the same graph and sparse pattern,
+which are excluded from the workspace figures.

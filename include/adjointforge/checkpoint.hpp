@@ -37,6 +37,7 @@ struct CheckpointSchedule : ValueSchedule {
 
 class CheckpointWorkspace {
     friend class CheckpointPlan;
+    friend class SparseJacobian;
     friend class CheckpointHvpWorkspace;
     std::shared_ptr<const detail::CheckpointSchedule> plan_;
     std::vector<double> live_, saved_, local_;
@@ -63,10 +64,14 @@ public:
 
 // Gradient, vector-Jacobian and Hessian-vector products with bounded block storage.
 class CheckpointPlan {
+    friend class SparseJacobian;
     friend struct detail::WorkerPool<CheckpointPlan, CheckpointWorkspace, detail::BatchRequest>;
     friend struct detail::WorkerPool<CheckpointPlan, CheckpointHvpWorkspace, detail::HvpRequest>;
     using Index = detail::Index;
     std::shared_ptr<const detail::CheckpointSchedule> plan_;
+
+    explicit CheckpointPlan(std::shared_ptr<const detail::CheckpointSchedule> plan)
+        : plan_(std::move(plan)) {}
 
     // Prior operands still live at the start of this block occupy distinct
     // checkpoint slots. Local values stay available until its pullback ends.
@@ -86,12 +91,18 @@ class CheckpointPlan {
     };
 
     template<class Slots>
-    Block<Slots> block(CheckpointWorkspace& w, const Slots& slot,
-                       const double* initial, Index k) const {
+    Block<Slots> block(const CheckpointWorkspace& w, const Slots& slot,
+                       const double* initial, Index k, double* local) const {
         const Index begin = plan_->function.inputCount() + k * plan_->block;
         const auto* prior = k ? w.saved_.data() + (k - 1) * plan_->slots : initial;
-        return {slot, prior, w.local_.data(), begin,
+        return {slot, prior, local, begin,
                 begin + (std::min)(plan_->block, plan_->function.nodeCount() - begin)};
+    }
+
+    template<class Slots>
+    Block<Slots> block(CheckpointWorkspace& w, const Slots& slot,
+                       const double* initial, Index k) const {
+        return block(w, slot, initial, k, w.local_.data());
     }
 
     template<class Slots>
@@ -112,8 +123,8 @@ class CheckpointPlan {
     }
 
     template<class Slots>
-    void row(CheckpointWorkspace& w, const Slots& slot, const double* inputs, double* values,
-             double* gradient, const double* seeds, Index output) const {
+    void forward(CheckpointWorkspace& w, const Slots& slot,
+                 const double* inputs, double* values) const {
         const auto& p = *plan_->function.program_;
         auto& live = w.live_;
         for (Index j = 0; j < p.inputs; ++j) live[j] = detail::inputValue(inputs[j]);
@@ -124,7 +135,12 @@ class CheckpointPlan {
         }
         if (values)
             for (Index j = 0; j < p.outputs.size(); ++j) values[j] = live[slot[p.outputs[j]]];
+    }
 
+    template<class Slots>
+    void row(CheckpointWorkspace& w, const Slots& slot, const double* inputs, double* values,
+             double* gradient, const double* seeds, Index output) const {
+        forward(w, slot, inputs, values);
         reverse(w, slot, inputs, gradient, seeds, output, true);
     }
 
@@ -143,9 +159,19 @@ class CheckpointPlan {
         } else {
             live[slot[p.outputs[output]]] = 1.0;
         }
+        propagate(w, slot, inputs, live, w.local_.data(), lastResident);
+        if (gradient) std::copy_n(live.data(), p.inputs, gradient);
+    }
+
+    // Colored reverse sweeps can share the saved boundaries. Each worker
+    // has private adjoints and its own block for any recomputation.
+    template<class Slots>
+    void propagate(const CheckpointWorkspace& w, const Slots& slot, const double* inputs,
+                   std::vector<double>& live, double* local, bool lastResident) const {
+        const auto& p = *plan_->function.program_;
         const auto add = accumulator(p, slot, live);
         for (Index k = plan_->blocks; k-- > 0;) {
-            const auto part = block(w, slot, inputs, k);
+            const auto part = block(w, slot, inputs, k, local);
             if (!lastResident || k + 1 < plan_->blocks) part.forward(p);
             for (Index i = part.end; i-- > part.begin;) {
                 const double seed = live[slot[i]];
@@ -155,7 +181,6 @@ class CheckpointPlan {
                     detail::pullback(p.nodes, i, part, seed, add);
             }
         }
-        if (gradient) std::copy_n(live.data(), p.inputs, gradient);
     }
 
     template<class Slots>

@@ -173,7 +173,7 @@ the minimum if the cost of waking workers dominates. For a diagonal
 Jacobian just use the header-only plan, since it needs only one sweep.
 
 The pool retains the plan. Successful replays reuse the prepared buffers.
-`pool.workspaceBytes()` covers one shared array of forward values and an
+For the ordinary pool, `pool.workspaceBytes()` covers one shared array of forward values and an
 adjoint array for each configured worker, including idle workers. Each
 array stores `f.nodeCount()` doubles. Budget separately for caller buffers,
 the plan, thread stacks and synchronization. A moved-from pool reports
@@ -185,6 +185,24 @@ If evaluation fails numerically, the pool waits for all writes to stop and
 fills both destinations with NaNs. After a reverse error the caller checks
 outputs in declaration order to find the first failure, just as in serial
 replay. Reuse the pool for the next point.
+
+For a long graph, pass a checkpoint plan for the same function as the
+second argument. The worker count and optional minimum follow it.
+
+```cpp
+const af::CheckpointPlan blocks(f);
+af::ParallelSparseJacobian compact(plan, blocks, 4);
+compact.evaluate(inputs, values, entries);
+```
+
+All workers read one set of saved boundaries. The caller uses the
+checkpoint workspace for its own sweeps. With S live slots and B nodes
+per block, each additional worker needs S doubles for adjoints and B
+for local recomputation. In the single-block case all workers read the
+same forward block, so each extra worker needs just S doubles.
+`compact.workspaceBytes()` includes the shared boundaries and all worker
+scratch. Add `blocks.mappingBytes()` once for the shared map. Custom
+functions may be invoked on several workers during reconstruction.
 
 See the [issuer curve benchmark](../benchmarks/parallel_sparse.md) for a
 comparison of serial evaluation and one, two and four workers.

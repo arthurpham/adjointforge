@@ -6,6 +6,7 @@
 #include <adjointforge/second_order.hpp>
 #include <adjointforge/serialization.hpp>
 #include <adjointforge/registry.hpp>
+#include <adjointforge/sparse.hpp>
 #if defined(EXPECT_ACCELERATION) && EXPECT_ACCELERATION
 #include <adjointforge/acceleration.hpp>
 #include <adjointforge/cache.hpp>
@@ -107,6 +108,9 @@ void replay(const af::Function& f) {
     Data matrix(4);
     blocks.jacobian(first, {2,5}, outputs, matrix);
     check(outputs == Data{10,-3} && matrix == Data{5,2,1,-1}, "Checkpoint Jacobian");
+    const af::SparseJacobian sparse(f);
+    sparse.evaluate(first, {3,4}, outputs, matrix);
+    check(outputs == Data{12,-1} && matrix == Data{4,3,1,-1}, "Checkpoint sparse");
     blocks.hessian(h, {2,5}, matrix);
     check(matrix == Data{0,1,1,0}, "Checkpoint Hessian");
 }
@@ -163,6 +167,10 @@ int main() try {
     af::ParallelEvaluator workers(compact, 2);
     batches([&](af::BatchView batch, af::BufferView risk) { workers.evaluate(batch, risk); });
     check(workers.workspaceBytes() == 2*compact.workspaceBytes(), "Parallel workspace size");
+    af::ParallelSparseJacobian pool(af::SparseJacobian(f), compact, 2);
+    Data pricesCsr(2), entries(4);
+    pool.evaluate({3,4}, pricesCsr, entries);
+    check(pricesCsr == Data{12,-1} && entries == Data{4,3,1,-1}, "Checkpoint sparse pool");
     af::AcceleratorCache cache(2);
     const af::Accelerator plan = cache.get(f);
     af::BatchWorkspace scratch = plan.createWorkspace();

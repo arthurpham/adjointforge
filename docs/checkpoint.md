@@ -117,7 +117,8 @@ evaluates its outputs and requires an empty matrix.
 Successful calls use the existing workspace without further library heap
 allocation. Include the caller's matrix in the memory budget. Check size
 products before allocating, especially on Win32. For wider models,
-consider [sparse Jacobians](sparse.md) or one direction at a time.
+use the same workspace for [sparse Jacobians](sparse.md#long-graphs)
+or evaluate one direction at a time.
 
 ## Memory and time
 

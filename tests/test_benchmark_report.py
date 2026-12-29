@@ -125,6 +125,14 @@ Operation CodeBytes MedianUs
 Product 0 312
 Difference 4320029 7000"""
 FULL = "\n".join((LOG, PREP, POOLS, ARCHIVE, CACHE, GROUPS, BUDGET))
+SPARSE_PROJECTION = """Sparse projection, accounts 8, observations 9, days per period 1024, samples 7
+Nodes 147473, entries 144, sweeps 9, shared map 147473
+Slots 74, blocks 45, block size 3277
+Mode Workers WorkspaceBytes MedianUs
+Ordinary 1 2359568 8052.51
+Checkpoint 1 52856 27296.8
+Ordinary 4 5898920 6000.0
+Checkpoint 4 133280 12000.0"""
 MATRICES = """Dense projection, inputs 4, outputs 5, Hessian output 2
 Ordinary Jacobian 5712 us/scenario checksum -28020
 Checkpoint Jacobian 9600 us/scenario checksum -28020
@@ -262,6 +270,22 @@ class ReportTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 report(threshold=threshold)
 
+    def test_sparse_projection(self):
+        full = FULL + "\n" + SPARSE_PROJECTION
+        current = report(full, report(FULL))
+        self.assertEqual(len(current["comparison"]["added"]), 4)
+        self.assertEqual(current["speedups"]["sparse_projection/workers_4/checkpoint_us"], 0.5)
+        self.assertEqual(current["bytes"]["sparse_projection/workers_4/checkpoint_scratch"], 133280)
+        self.assertEqual(current["bytes"]["sparse_projection/slot_map"], 147473)
+        for log in (full + "\n" + SPARSE_PROJECTION, full.replace("133280", "133281"),
+                    full.replace("blocks 45", "blocks 44"), full.replace("Slots 74", "Slots 73"),
+                    full.replace("Checkpoint 4 133280", "Ordinary 4 133280")):
+            with self.assertRaises(ValueError):
+                report(log)
+        del current["times"]["sparse_projection/workers_4/checkpoint_us"]
+        with self.assertRaises(ValueError):
+            report(full, current)
+
     def test_recording_transfer(self):
         block = """Recording transfer, steps 262144, samples 7
 Operation ResultNodes PeakAdditionalBytes MedianMs
@@ -272,8 +296,10 @@ Interleaved 524294 2097432 5.603"""
         self.assertEqual(len(current["comparison"]["added"]), 2)
         self.assertEqual(current["speedups"]["transfer/ordered_ms"], 2)
         self.assertEqual(current["bytes"]["transfer/interleaved_peak"], 2097432)
-        tracker.report(log + "\n" + MATRICES, PLATFORM, "current", require_extended=True)
-        for incomplete in (log, FULL + "\n" + MATRICES):
+        complete = "\n".join((log, MATRICES, SPARSE_PROJECTION))
+        tracker.report(complete, PLATFORM, "current", require_extended=True)
+        for incomplete in (complete.replace(block, ""), complete.replace(MATRICES, ""),
+                           complete.replace(SPARSE_PROJECTION, "")):
             with self.assertRaises(ValueError):
                 tracker.report(incomplete, PLATFORM, "current", require_extended=True)
         for invalid in (log + "\n" + block, log.replace("Ordered 524294", "Ordered 2"),
