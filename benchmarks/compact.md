@@ -81,6 +81,16 @@ takes extra time. On this model, the default plan uses 60,733 scratch bytes
 per worker including output selection bits, plus the shared 153,316-byte
 map. Ordinary second-order replay uses 4,906,112 scratch bytes per worker.
 
+## Intermediate output
+
+An additional table selects the survival probability on day 5,475, output
+index 3. Every primal still runs through the final day. The reverse sweep
+can omit reconstruction after the midpoint. For elapsed years `t`,
+the reference differentiates the log probability using
+`a = (-t, -0.5 × t², 0, 0)`. The gradient is the survival probability
+times `a`. The Hessian-vector product is its directional change times
+`a`. Both calculations use the same workspaces as the full-term surplus.
+
 ## Dense matrices
 
 The Jacobian cases compute all five outputs and their 5 × 4 matrix of

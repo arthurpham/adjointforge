@@ -151,28 +151,47 @@ class CheckpointPlan {
         auto& live = w.live_;
         // Reuse the same slots for adjoints in reverse lifetime order.
         std::fill(live.begin(), live.end(), 0.0);
+        // Output slots remain live to the end of replay. A later
+        // operation cannot contribute to an earlier seeded output.
+        Index stop = 0;
         if (seeds) {
             for (Index j = 0; j < p.outputs.size(); ++j) {
+                const auto weight = detail::inputValue(seeds[j]);
                 auto& dest = live[slot[p.outputs[j]]];
-                dest = detail::checked(dest + detail::inputValue(seeds[j]));
+                dest = detail::checked(dest + weight);
+                if (weight != 0.0) stop = (std::max)(stop, p.outputs[j] + 1);
             }
         } else {
             live[slot[p.outputs[output]]] = 1.0;
+            stop = p.outputs[output] + 1;
         }
-        propagate(w, slot, inputs, live, w.local_.data(), lastResident);
+        propagate(w, slot, inputs, live, w.local_.data(), lastResident, stop);
         if (gradient) std::copy_n(live.data(), p.inputs, gradient);
     }
 
     // Colored reverse sweeps can share the saved boundaries. Each worker
     // has private adjoints and its own block for any recomputation.
-    template<class Slots>
+    template<bool grouped = false, class Slots>
     void propagate(const CheckpointWorkspace& w, const Slots& slot, const double* inputs,
-                   std::vector<double>& live, double* local, bool lastResident) const {
+                   std::vector<double>& live, double* local, bool lastResident, Index stop) const {
         const auto& p = *plan_->function.program_;
         const auto add = accumulator(p, slot, live);
-        for (Index k = plan_->blocks; k-- > 0;) {
-            const auto part = block(w, slot, inputs, k, local);
-            if (!lastResident || k + 1 < plan_->blocks) part.forward(p);
+        const Index blocks = stop <= p.inputs ? 0 : 1 + (stop - 1 - p.inputs)/plan_->block;
+        for (Index k = blocks; k-- > 0;) {
+            auto part = block(w, slot, inputs, k, local);
+            part.end = (std::min)(part.end, stop);
+            if (!lastResident || k + 1 < plan_->blocks) {
+                // A sparse color can skip entire independent subgraphs.
+                // Match the reverse loop's clearing of signed zeros.
+                if constexpr (grouped) {
+                    while (part.end != part.begin && live[slot[part.end-1]] == 0.0) {
+                        --part.end;
+                        live[slot[part.end]] = 0.0;
+                    }
+                    if (part.end == part.begin) continue;
+                }
+                part.forward(p);
+            }
             for (Index i = part.end; i-- > part.begin;) {
                 const double seed = live[slot[i]];
                 // A last-use operand may have donated this very slot.
@@ -223,9 +242,14 @@ class CheckpointPlan {
             bar[target] = 1.0;
             const auto add = accumulator(p, slot, bar);
             const auto addSecond = accumulator(p, slot, db);
-            for (Index k = plan_->blocks; k-- > 0;) {
-                const auto v = block(w.primal_, slot, inputs, k);
+            // The chosen output stays live through the end of replay.
+            // No later operation can feed its reverse sweep.
+            const auto root = p.outputs[output];
+            const Index blocks = root < p.inputs ? 0 : 1 + (root - p.inputs)/plan_->block;
+            for (Index k = blocks; k-- > 0;) {
+                auto v = block(w.primal_, slot, inputs, k);
                 const auto d = block(w.tangent_, slot, directions, k);
+                v.end = (std::min)(v.end, root + 1);
                 if (k + 1 < plan_->blocks) forward(v, d);
                 for (Index i = v.end; i-- > v.begin;) {
                     const auto id = slot[i];

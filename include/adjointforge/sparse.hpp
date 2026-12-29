@@ -177,7 +177,9 @@ class SparseJacobian {
             colors(live, entries, begin, end, [&](Index i) { return slots[i]; }, [&](Index color) {
                 // With one block, the caller's primal buffer stays read-only
                 // for every sweep. Otherwise only color zero can start there.
-                compact.propagate(w, slots, inputs, live, local, compact.blockCount() == 1 || !color);
+                compact.propagate<true>(w, slots, inputs, live, local,
+                                        compact.blockCount() == 1 || color == 0,
+                                        plan_->function.nodeCount());
             });
         }, compact.plan_->mapping);
     }

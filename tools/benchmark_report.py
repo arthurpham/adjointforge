@@ -59,6 +59,14 @@ def timed(rows, name, key, times, comma=""):
     return checksum
 
 
+PROJECTION_TABLES = (
+    ("Dense projection,", "Dense projection, inputs 4, outputs 5, Hessian output 2",
+     (("jacobian", "Jacobian", "gradient"), ("hessian", "Hessian", "hvp"))),
+    ("Intermediate projection,", "Intermediate projection, day 5475, output 3",
+     (("midpoint_gradient", "Gradient", "gradient"), ("midpoint_hvp", "HVP", "hvp"))),
+)
+
+
 def projection(lines, times, sizes):
     rows = table(lines, "Days ")
     setup, = numbers(row(rows, rf"Days 10950, scenarios 8, samples {SAMPLES}, plan construction (\S+) ms"))
@@ -94,17 +102,20 @@ def projection(lines, times, sizes):
         test = timed(rows, compact, key+name, times)
         require(math.isclose(ref, test, rel_tol=1e-10, abs_tol=1e-9), f"{op} checksum mismatch")
 
-    if any(line.startswith("Dense projection,") for line in lines):
-        rows = table(lines, "Dense projection,", "Dense projection, inputs 4, outputs 5, Hessian output 2")
-        for op, source in (("Jacobian", "gradient"), ("Hessian", "hvp")):
-            key = f"projection/{op.lower()}/"
-            reference = timed(rows, "Ordinary " + op, key + "ordinary", times)
-            result = timed(rows, "Checkpoint " + op, key + "checkpoint", times)
+    for prefix, header, operations in PROJECTION_TABLES:
+        if not any(line.startswith(prefix) for line in lines):
+            continue
+        rows = table(lines, prefix, header)
+        for op, label, source in operations:
+            key = f"projection/{op}/"
+            reference = timed(rows, "Ordinary " + label, key + "ordinary", times)
+            result = timed(rows, "Checkpoint " + label, key + "checkpoint", times)
             require(math.isclose(reference, result, rel_tol=1e-10, abs_tol=1e-9),
                     f"{op} checksum mismatch")
             for mode in ("ordinary", "checkpoint"):
                 sizes[key+mode+"_scratch"] = sizes[f"projection/{source}/{mode}_scratch"]
-        require(next(rows, "").partition(" ")[0] not in ("Ordinary", "Checkpoint"), "Unexpected matrix row")
+        require(next(rows, "").partition(" ")[0] not in ("Ordinary", "Checkpoint"),
+                "Unexpected projection row")
 
 
 def custom_calls(lines, times, sizes, target):
@@ -338,12 +349,13 @@ def validate_sizes(times, sizes):
             require(value <= limit, f"Invalid native code budget for {key}")
     if "preparation/record_ms" in times:
         check_extended_sizes(sizes)
-    for op, source in (("jacobian", "gradient"), ("hessian", "hvp")):
-        for mode in ("ordinary", "checkpoint"):
-            key = f"projection/{op}/{mode}_scratch"
-            if key in sizes:
-                require(sizes[key] == sizes[f"projection/{source}/{mode}_scratch"],
-                        "Inconsistent matrix scratch")
+    for _, _, operations in PROJECTION_TABLES:
+        for op, _, source in operations:
+            for mode in ("ordinary", "checkpoint"):
+                key = f"projection/{op}/{mode}_scratch"
+                if key in sizes:
+                    require(sizes[key] == sizes[f"projection/{source}/{mode}_scratch"],
+                            "Inconsistent projection scratch")
 
 
 def reference_key(key):
@@ -426,7 +438,8 @@ def parse_log(text, require_extended=False):
     if require_extended or any(s.startswith("Graph preparation,") and ", samples " in s for s in lines):
         extended(lines, times, sizes, backends)
     if require_extended:
-        require("projection/jacobian/ordinary_us" in times, "Missing projection matrices")
+        for prefix, _, operations in PROJECTION_TABLES:
+            require(f"projection/{operations[0][0]}/ordinary_us" in times, f"Missing {prefix} table")
         require("transfer/ordered_ms" in times, "Missing recording transfer")
         require("sparse_projection/workers_1/ordinary_us" in times, "Missing sparse projection")
     validate_sizes(times, sizes)
@@ -451,9 +464,10 @@ def speedups(times):
     for op in PROJECTIONS:
         mode = "compact" if op in ("values", "jvp") else "checkpoint"
         expected.update(f"projection/{op}/{case}_us" for case in ("ordinary", mode))
-    if "projection/jacobian/ordinary_us" in times:
-        expected.update(f"projection/{op}/{mode}_us" for op in ("jacobian", "hessian")
-                        for mode in ("ordinary", "checkpoint"))
+    for _, _, operations in PROJECTION_TABLES:
+        if f"projection/{operations[0][0]}/ordinary_us" in times:
+            expected.update(f"projection/{op}/{mode}_us" for op, _, _ in operations
+                            for mode in ("ordinary", "checkpoint"))
     packed = "packed-" + (backends[-1] if backends else "scalar")
     expected.update(f"calls/{target}/{case}_us" for target in ("scalar", packed)
                     for case in ("expanded", "custom"))
