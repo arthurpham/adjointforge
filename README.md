@@ -35,6 +35,7 @@ binary rebuilds and saved graphs. Pin the source revision when integrating a mod
 - [Hessian-vector products and dense Hessians](docs/second_order.md) and [curve risk benchmark](benchmarks/second_order.md)
 - [Caller-owned C++ arrays](docs/batch.md#caller-owned-arrays) and [parallel evaluation](docs/parallel.md)
 - [Loop reduction](docs/reduction.md) with shared inputs, generated scenarios and [summed gradients](benchmarks/reduction.md)
+- [Compact aggregation](docs/reduction.md#compact-aggregation) of moments, products and empirical distributions
 - [Streaming Monte Carlo](benchmarks/monte_carlo.md) with pathwise option sensitivities
 - [Volatility swaps](benchmarks/transforms.md) across SIMD widths and JIT modes
 - [Wide portfolio reports](benchmarks/tiles.md) with repeated output columns

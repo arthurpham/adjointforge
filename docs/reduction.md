@@ -68,6 +68,57 @@ counter-based random generator. Keep shared inputs read-only and do not
 write result buffers from the callback. Calls on one reducer serialize.
 Do not reenter it from a callback or destroy it during a call.
 
+## Compact aggregation
+
+When a report includes many statistics per output, record the underlying
+observations and a differentiable objective. The following example reuses
+the plan and options above. Graph output 0 is the payoff and graph output
+1 is the terminal market level.
+
+```cpp
+af::Aggregation fields;
+const auto levelSum = fields.addSum(1);
+const auto levelSquare = fields.addSquare(1);
+const auto positive = fields.addPositivePart(1);
+const auto cross = fields.addProduct(0, 1);
+const auto crossSquare = fields.addSquaredProduct(0, 1);
+const auto counts = fields.addCumulativeCounts(1, {75.0, 100.0, 125.0});
+
+af::LoopReducer report(plan, 1, options, fields);
+std::vector<double> statistics(report.sumCount());
+report.reduce(4, {&market, 1}, {scenarios, 4},
+              {{statistics.data(), statistics.size()}, {&delta, 1}});
+// statistics = {425, 50625, 425, 10625, 66015625, 1, 2, 3}
+// delta = 2.75
+```
+
+Each method returns its starting index in the result. The layout is copied
+at preparation and may be reused, changed or destroyed afterwards.
+
+| Method | Contribution for each row |
+| --- | --- |
+| `addSum(i)` | Output i |
+| `addPositivePart(i)` | The larger of output i and zero |
+| `addSquare(i)` | Output i squared |
+| `addProduct(i,j)` | Output i times output j |
+| `addSquaredProduct(i,j)` | The square of the product of outputs i and j |
+| `addCumulativeCounts(i, thresholds)` | One count for each threshold greater than or equal to output i |
+
+Thresholds must be nonempty, finite and nondecreasing. Repeated thresholds
+are allowed and receive identical counts. Divide counts by the number of
+rows to obtain an empirical cumulative distribution. Counts are exact
+through 2⁵³ rows. A larger call requesting counts throws `std::length_error`.
+The reducer locates one bin per observation, then takes a prefix sum per
+group. It checks interpolated bin indices against the supplied thresholds
+and uses binary search for irregular grids or a missed boundary.
+
+These statistics are computed after the graph sweep. `gradientOutput` always
+selects a graph output, even if its sum is omitted. For the sensitivity
+of a product or other statistic, record the desired expression as a graph
+output and select that output. Counts receive no automatic derivative.
+Use [the compact benchmark](../benchmarks/aggregation.md) to compare the
+cost of recording every indicator with a small observation graph.
+
 ## Buffer sizes
 
 Sizes count contiguous doubles. Let N be the row count, S the number of
@@ -117,7 +168,7 @@ evaluation with nonallocating callbacks.
 `workspaceBytes()` reports logical numeric storage in bytes, independent
 of N. Each worker needs the matching accelerator workspace plus
 S + V × SIMD width doubles. The ordered fold uses (groups + 1) × (M + D)
-doubles in total. The count excludes caller buffers, graph and code,
+doubles in total. The count excludes caller buffers, graph, code, aggregation descriptors and thresholds,
 allocator metadata and thread stacks.
 
 See the [loop benchmark](../benchmarks/reduction.md) for a comparison

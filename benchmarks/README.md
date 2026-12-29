@@ -6,7 +6,8 @@ The `adjointforge_measure` target builds and runs the [fused polynomial](fused.m
 [log-return options](vector_math.md), [SIMD exponential](vector_exp.md), tuning, bond strip,
 Hessian-vector product, dense Hessian, [sparse Jacobian](sparse.md),
 [parallel issuer curves](parallel_sparse.md), [graph preparation](preparation.md),
-[compact replay](compact.md), [loop reduction](reduction.md), [repeated payment blocks](../docs/repeated.md),
+[compact replay](compact.md), [loop reduction](reduction.md), [compact aggregation](aggregation.md),
+[repeated payment blocks](../docs/repeated.md),
 [custom options](custom.md), plan cache
 and [JIT construction](jit_compile.md) benchmarks in sequence. Each executable verifies results against its own
 reference before reporting success. Timings are informational. Use a
@@ -74,7 +75,8 @@ The [portfolio benchmark](portfolio.md) compares separate gradients with a singl
 
 The [loop reduction benchmark](reduction.md) compares a bounded loop over
 batches with one and four workers summing values and shared-input gradients
-inside the accelerator.
+inside the accelerator. The [compact aggregation benchmark](aggregation.md)
+checks 553 exposure statistics and 36 sensitivities against a direct calculation.
 
 The [Asian option benchmark](monte_carlo.md) streams simulated paths through
 a single model using scalar, SIMD and JIT execution with one or four workers.

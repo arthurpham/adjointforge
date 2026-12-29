@@ -16,7 +16,7 @@ struct DirectionalRows {
 
 struct PackedReduction {
     Index shared;
-    double* sums;
+    double* sums; // null when a custom aggregation reads the packed values
     double* gradients;
 };
 

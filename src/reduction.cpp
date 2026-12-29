@@ -2,12 +2,73 @@
 #include "execution.hpp"
 #include "worker_pool.hpp"
 #include <algorithm>
+#include <array>
+#include <cmath>
+#include <utility>
 #include <limits>
 #include <mutex>
 #include <stdexcept>
 #include <vector>
 
 namespace adjointforge {
+
+std::size_t Aggregation::size() const noexcept {
+    if (entries_.empty()) return 0;
+    const auto& last = entries_.back();
+    return last.offset + (last.levels.empty() ? 1 : last.levels.size());
+}
+
+std::size_t Aggregation::append(Kind kind, std::size_t first, std::size_t second,
+                                std::vector<double> levels) {
+    const auto offset = size();
+    const auto count = levels.empty() ? 1 : levels.size();
+    if (count > std::vector<double>().max_size() - offset)
+        throw std::length_error("Aggregation too large");
+    double inverseStep = 0.0;
+    // Interpolate on regular grids. Avoid overflow while computing the
+    // estimate and keep its index exactly representable even on Win32.
+    if (count >= 8 && count <= (1u << 30) &&
+        levels.front() >= -(std::numeric_limits<double>::max)()/2 &&
+        levels.back() <= (std::numeric_limits<double>::max)()/2) {
+        const double span = levels.back() - levels.front();
+        if (span >= (std::numeric_limits<double>::min)()*static_cast<double>(count)) {
+            inverseStep = static_cast<double>(count-1)/span;
+            for (std::size_t k = 1; k+1 < count; ++k) {
+                const double position = (levels[k] - levels.front()) * inverseStep;
+                if (std::abs(position - static_cast<double>(k)) > 0.25) {
+                    inverseStep = 0.0;
+                    break;
+                }
+            }
+        }
+    }
+    entries_.push_back({kind, first, second, offset, std::move(levels), inverseStep});
+    return offset;
+}
+
+std::size_t Aggregation::addSum(std::size_t output) {
+    return append(Kind::sum, output, output);
+}
+std::size_t Aggregation::addPositivePart(std::size_t output) {
+    return append(Kind::positivePart, output, output);
+}
+std::size_t Aggregation::addSquare(std::size_t output) {
+    return append(Kind::square, output, output);
+}
+std::size_t Aggregation::addProduct(std::size_t first, std::size_t second) {
+    return append(Kind::product, first, second);
+}
+std::size_t Aggregation::addSquaredProduct(std::size_t first, std::size_t second) {
+    return append(Kind::squaredProduct, first, second);
+}
+std::size_t Aggregation::addCumulativeCounts(std::size_t output, std::vector<double> levels) {
+    if (levels.empty()) throw std::invalid_argument("Empty cumulative thresholds");
+    for (std::size_t i = 0; i < levels.size(); ++i)
+        if (!std::isfinite(levels[i]) || (i && levels[i] < levels[i-1]))
+            throw std::invalid_argument("Expected finite nondecreasing thresholds");
+    return append(Kind::cumulative, output, output, std::move(levels));
+}
+
 namespace detail {
 
 struct ReductionJob {
@@ -27,6 +88,8 @@ struct ReductionScratch {
 struct ReductionModel {
     Accelerator plan;
     ReductionOptions options;
+    std::shared_ptr<const Aggregation> aggregation;
+    bool counts = false;
     Index shared, varying, sums, gradients, stride, tile;
     std::uint64_t bytes;
 
@@ -34,13 +97,24 @@ struct ReductionModel {
         return options.gradientOutput ? WorkspaceMode::valuesAndGradients : WorkspaceMode::valuesOnly;
     }
 
-    ReductionModel(const Accelerator& a, Index prefix, ReductionOptions opts)
+    ReductionModel(const Accelerator& a, Index prefix, ReductionOptions opts,
+                   const Aggregation* layout = nullptr)
         : plan(a), options(opts), shared(prefix) {
         const auto& f = plan.plan_->function;
         sums = f.outputCount();
         if (shared > f.inputCount()) throw std::invalid_argument("Too many shared inputs");
         if (opts.gradientOutput && *opts.gradientOutput >= sums)
             throw std::out_of_range("Reduction gradient output");
+        if (layout) {
+            if (!layout->size()) throw std::invalid_argument("Empty aggregation");
+            for (const auto& entry : layout->entries_) {
+                if (entry.first >= sums || entry.second >= sums)
+                    throw std::out_of_range("Aggregation output index");
+                if (!entry.levels.empty()) counts = true;
+            }
+            sums = layout->size();
+            aggregation = std::make_shared<const Aggregation>(*layout);
+        }
         if (!opts.workers || opts.workers > opts.groups)
             throw std::invalid_argument("Require 1 <= workers <= groups");
         if (opts.groups > (std::numeric_limits<std::uint32_t>::max)())
@@ -73,6 +147,8 @@ struct ReductionModel {
     void validate(const ReductionJob& job, ReductionResult result) const {
         constexpr auto capacity = static_cast<Index>((std::numeric_limits<std::ptrdiff_t>::max)()) /
                                   sizeof(double);
+        if (counts && static_cast<std::uint64_t>(job.rows) > (std::uint64_t{1} << 53))
+            throw std::length_error("Cumulative counts exceed exact double precision");
         if (!job.fill && varying && job.rows > capacity / varying)
             throw std::length_error("Reduction inputs exceed capacity");
         if (job.shared.size != shared || (!job.fill && job.varying.size != job.rows * varying) ||
@@ -96,6 +172,74 @@ struct ReductionModel {
         for (Index j = 0; j < shared; ++j) inputValue(job.shared.data[j]);
     }
 
+    static Index bin(const Aggregation::Entry& field, double value) {
+        const auto& grid = field.levels;
+        if (field.inverseStep != 0.0) {
+            if (value <= grid.front()) return 0;
+            if (value > grid.back()) return grid.size();
+            const auto guess = static_cast<Index>((value - grid.front()) * field.inverseStep);
+            const auto k = (std::min)(guess, grid.size()-2);
+            const auto index = k + (value > grid[k] ? 1u : 0u);
+            // Verify against the original thresholds. Even a rounded estimate
+            // exactly on a boundary must preserve the inclusive convention.
+            if (index && grid[index-1] < value && value <= grid[index]) return index;
+        }
+        return static_cast<Index>(std::lower_bound(grid.begin(), grid.end(), value) - grid.begin());
+    }
+
+    // The source returns a column of lanes, or a one-element scalar array.
+    // Always visit the lanes of a field in increasing row order.
+    template<Index width, class Source>
+    void aggregate(double* total, Source source) const {
+        using Kind = Aggregation::Kind;
+        for (const auto& field : aggregation->entries_) {
+            const auto x = source(field.first);
+            auto* dest = total + field.offset;
+            switch (field.kind) {
+            case Kind::sum:
+                for (Index j = 0; j < width; ++j) *dest += x[j];
+                break;
+            case Kind::positivePart:
+                for (Index j = 0; j < width; ++j) *dest += x[j] > 0 ? x[j] : 0.0;
+                break;
+            case Kind::square:
+                for (Index j = 0; j < width; ++j) *dest += x[j] * x[j];
+                break;
+            case Kind::product:
+            case Kind::squaredProduct: {
+                const auto y = source(field.second);
+                for (Index j = 0; j < width; ++j) {
+                    const double v = x[j] * y[j];
+                    *dest += field.kind == Kind::product ? v : v*v;
+                }
+                break;
+            }
+            case Kind::cumulative: {
+                for (Index j = 0; j < width; ++j) {
+                    const auto edge = bin(field, x[j]);
+                    if (edge != field.levels.size()) dest[edge] += 1.0;
+                }
+                break;
+            }
+            }
+        }
+    }
+
+    void finish(double* total) const {
+        if (counts) {
+            // Each sample incremented at most one bin per field. Prefix
+            // sums produce the same inclusive counts as individual tests.
+            for (const auto& field : aggregation->entries_) {
+                auto* bins = total + field.offset;
+                for (Index j = 1; j < field.levels.size(); ++j) bins[j] += bins[j-1];
+            }
+        }
+        // Every input to a statistic was finite. Only overflow can produce
+        // a nonfinite sum, including products overflowing with opposite signs.
+        for (Index j = 0; j < stride; ++j)
+            if (!std::isfinite(total[j])) throw std::overflow_error("Nonfinite reduction sum");
+    }
+
     void scalar(ReductionScratch& scratch, const double* row, double* total) const {
         auto& w = scratch.work.scalar_;
         const auto& f = plan.plan_->function;
@@ -104,7 +248,10 @@ struct ReductionModel {
         w.setInputs(scratch.inputs.data(), f.inputCount());
         f.forward(w);
         if (options.gradientOutput) f.reverse(w, *options.gradientOutput);
-        for (Index j = 0; j < sums; ++j) total[j] += w.value(j);
+        if (aggregation)
+            aggregate<1>(total, [&](Index k) { return std::array<double, 1>{w.value(k)}; });
+        else
+            for (Index j = 0; j < sums; ++j) total[j] += w.value(j);
         for (Index j = 0; j < gradients; ++j) total[sums + j] += w.gradient(j);
     }
 
@@ -125,7 +272,7 @@ struct ReductionModel {
         for (Index g = begin; g < end; ++g) {
             auto* total = job.partials + g * stride;
             std::fill_n(total, stride, 0.0);
-            reduction.sums = total;
+            reduction.sums = aggregation ? nullptr : total;
             reduction.gradients = total + sums;
             const auto stop = first(job.rows, g + 1);
             for (Index i = first(job.rows, g); i < stop;) {
@@ -146,10 +293,20 @@ struct ReductionModel {
                     // same samples even if the generator is stateful.
                     for (Index j = 0; j < n; ++j)
                         scalar(scratch, varying ? batch + j * varying : nullptr, total);
+                } else if (aggregation) {
+                    const auto source = [&](Index k) {
+                        return w.values_.data() + exec.program.outputs[k] * lanes;
+                    };
+                    switch (lanes) {
+                    case 2: aggregate<2>(total, source); break;
+                    case 4: aggregate<4>(total, source); break;
+                    case 8: aggregate<8>(total, source); break;
+                    default: throw std::logic_error("Unsupported aggregation width");
+                    }
                 }
                 i += n;
             }
-            for (Index j = 0; j < stride; ++j) checked(total[j]);
+            finish(total);
         }
     }
 };
@@ -198,6 +355,11 @@ struct ReductionState {
 
 LoopReducer::LoopReducer(const Accelerator& plan, std::size_t sharedInputs, ReductionOptions options)
     : state_(std::make_unique<detail::ReductionState>(detail::ReductionModel(plan, sharedInputs, options))) {}
+
+LoopReducer::LoopReducer(const Accelerator& plan, std::size_t sharedInputs, ReductionOptions options,
+                         const Aggregation& aggregation)
+    : state_(std::make_unique<detail::ReductionState>(
+          detail::ReductionModel(plan, sharedInputs, options, &aggregation))) {}
 
 LoopReducer::~LoopReducer() = default;
 LoopReducer::LoopReducer(LoopReducer&&) noexcept = default;

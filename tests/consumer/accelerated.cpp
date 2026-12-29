@@ -63,6 +63,13 @@ int main() try {
     double total = 0, delta = 0;
     reducer.reduce(17, {data, 1}, {}, {{&total, 1}, {&delta, 1}});
     if (total != 153.0 || delta != 102.0) return 30;
+    adjointforge::Aggregation fields;
+    fields.addSquare(0);
+    fields.addCumulativeCounts(0, {8.0, 9.0});
+    adjointforge::LoopReducer aggregate(a, 0, {}, fields);
+    double stats[3]{};
+    aggregate.reduce(2, {}, {data, 2}, {{stats, 3}});
+    if (stats[0] != 337 || stats[1] != 0 || stats[2] != 1) return 31;
     const auto tuned = adjointforge::tuneHvp(f, inputs, inputs, inputs.size());
     auto trial = tuned.plan.createWorkspace();
     tuned.plan.evaluate(trial, inputs, inputs, inputs.size(), values, gradients, products);
