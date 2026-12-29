@@ -1,6 +1,7 @@
 #include <adjointforge/adjointforge.hpp>
 #include <adjointforge/batch.hpp>
 #include <adjointforge/compact.hpp>
+#include <adjointforge/checkpoint.hpp>
 #include <adjointforge/second_order.hpp>
 #include <adjointforge/serialization.hpp>
 #if defined(EXPECT_ACCELERATION) && EXPECT_ACCELERATION
@@ -70,6 +71,10 @@ void replay(const af::Function& f) {
     Data gradient(2), product(2);
     const double value = model.evaluate(scratch, {3, 2}, {1, 2}, gradient, product);
     check(value == 6 && gradient == Data{2, 3} && product == Data{2, 1}, "Second order");
+    const af::CheckpointPlan blocks(f, 1);
+    auto h = blocks.createHvpWorkspace();
+    const auto price = blocks.evaluateHvp(h, {2, 5}, {1, -3}, gradient, product);
+    check(price == 10 && gradient == Data{5, 2} && product == Data{-3, 1}, "Checkpoint HVP");
 }
 
 // Exercise the same caller-owned buffers and failure contract on both targets.

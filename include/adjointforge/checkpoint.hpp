@@ -1,6 +1,8 @@
 #pragma once
 
 #include "compact.hpp"
+#include "detail/curvature.hpp"
+#include "detail/hvp_request.hpp"
 
 namespace adjointforge {
 namespace detail {
@@ -35,6 +37,7 @@ struct CheckpointSchedule : ValueSchedule {
 
 class CheckpointWorkspace {
     friend class CheckpointPlan;
+    friend class CheckpointHvpWorkspace;
     std::shared_ptr<const detail::CheckpointSchedule> plan_;
     std::vector<double> live_, saved_, local_;
 
@@ -46,7 +49,19 @@ public:
     CheckpointWorkspace& operator=(CheckpointWorkspace&&) noexcept = default;
 };
 
-// Gradient and vector-Jacobian product replay with bounded block storage.
+class CheckpointHvpWorkspace {
+    friend class CheckpointPlan;
+    CheckpointWorkspace primal_, tangent_;
+    detail::CompactPaths paths_;
+
+    explicit CheckpointHvpWorkspace(const std::shared_ptr<const detail::CheckpointSchedule>& plan)
+        : primal_(plan), tangent_(plan), paths_(*plan, true) {}
+public:
+    CheckpointHvpWorkspace(CheckpointHvpWorkspace&&) noexcept = default;
+    CheckpointHvpWorkspace& operator=(CheckpointHvpWorkspace&&) noexcept = default;
+};
+
+// Gradient, vector-Jacobian and Hessian-vector products with bounded block storage.
 class CheckpointPlan {
     using Index = detail::Index;
     std::shared_ptr<const detail::CheckpointSchedule> plan_;
@@ -69,25 +84,44 @@ class CheckpointPlan {
     };
 
     template<class Slots>
+    Block<Slots> block(CheckpointWorkspace& w, const Slots& slot,
+                       const double* initial, Index k) const {
+        const Index begin = plan_->function.inputCount() + k * plan_->block;
+        const auto* prior = k ? w.saved_.data() + (k - 1) * plan_->slots : initial;
+        return {slot, prior, w.local_.data(), begin,
+                begin + (std::min)(plan_->block, plan_->function.nodeCount() - begin)};
+    }
+
+    template<class Slots>
+    void save(CheckpointWorkspace& w, const Block<Slots>& part, Index k) const {
+        auto& live = w.live_;
+        for (Index i = part.begin; i < part.end; ++i) live[part.slot[i]] = part[i];
+        if (k + 1 < plan_->blocks)
+            std::copy_n(live.data(), live.size(), w.saved_.data() + k * live.size());
+    }
+
+    template<class Slots>
+    static auto accumulator(const detail::Program& p, const Slots& slot, std::vector<double>& live) {
+        return [&](Index id, double delta) {
+            if (!p.nodes[id].active) return;
+            auto& dest = live[slot[id]];
+            dest = detail::checked(dest + delta);
+        };
+    }
+
+    template<class Slots>
     void row(CheckpointWorkspace& w, const Slots& slot, const double* inputs, double* values,
              double* gradient, const double* seeds, Index output) const {
         const auto& p = *plan_->function.program_;
         auto& live = w.live_;
         for (Index j = 0; j < p.inputs; ++j) live[j] = detail::inputValue(inputs[j]);
-        const auto block = [&](Index k) {
-            const Index begin = p.inputs + k * plan_->block;
-            const auto* prior = k ? w.saved_.data() + (k - 1) * plan_->slots : inputs;
-            return Block<Slots>{slot, prior, w.local_.data(), begin,
-                                begin + (std::min)(plan_->block, p.nodes.size() - begin)};
-        };
         for (Index k = 0; k < plan_->blocks; ++k) {
-            const auto part = block(k);
+            const auto part = block(w, slot, inputs, k);
             part.forward(p);
-            for (Index i = part.begin; i < part.end; ++i) live[slot[i]] = part[i];
-            if (k + 1 < plan_->blocks)
-                std::copy_n(live.data(), live.size(), w.saved_.data() + k * live.size());
+            save(w, part, k);
         }
-        for (Index j = 0; j < p.outputs.size(); ++j) values[j] = live[slot[p.outputs[j]]];
+        if (values)
+            for (Index j = 0; j < p.outputs.size(); ++j) values[j] = live[slot[p.outputs[j]]];
 
         // Reuse the same slots for adjoints in reverse lifetime order.
         std::fill(live.begin(), live.end(), 0.0);
@@ -99,13 +133,9 @@ class CheckpointPlan {
         } else {
             live[slot[p.outputs[output]]] = 1.0;
         }
-        const auto add = [&](Index id, double delta) {
-            if (!p.nodes[id].active) return;
-            auto& dest = live[slot[id]];
-            dest = detail::checked(dest + delta);
-        };
+        const auto add = accumulator(p, slot, live);
         for (Index k = plan_->blocks; k-- > 0;) {
-            const auto part = block(k);
+            const auto part = block(w, slot, inputs, k);
             if (k + 1 < plan_->blocks) part.forward(p); // last block is still resident
             for (Index i = part.end; i-- > part.begin;) {
                 const double seed = live[slot[i]];
@@ -115,7 +145,90 @@ class CheckpointPlan {
                     detail::pullback(p.nodes, i, part, seed, add);
             }
         }
-        if (p.inputs) std::copy_n(live.data(), p.inputs, gradient);
+        if (gradient) std::copy_n(live.data(), p.inputs, gradient);
+    }
+
+    template<class Slots>
+    double hvpRow(CheckpointHvpWorkspace& w, const Slots& slot, const double* inputs,
+                  const double* directions, double* gradient, double* product, Index output) const {
+        const auto& p = *plan_->function.program_;
+        auto& bar = w.primal_.live_;
+        auto& db = w.tangent_.live_;
+        for (Index j = 0; j < p.inputs; ++j) db[j] = detail::inputValue(directions[j]);
+        for (Index j = 0; j < p.inputs; ++j) bar[j] = detail::inputValue(inputs[j]);
+        w.paths_.prepare(p, slot, bar.data(), &p.outputs[output]);
+        if (plan_->branches && p.inputs) std::copy_n(inputs, p.inputs, bar.data());
+        const auto forward = [&](const Block<Slots>& v, const Block<Slots>& d) {
+            v.forward(p);
+            for (Index i = v.begin; i < v.end; ++i) {
+                d.local[i - d.begin] = p.nodes[i].active && w.paths_.needed(i)
+                    ? detail::checked(detail::tangentNode(p, i, v, d)) : 0.0;
+            }
+        };
+        try {
+            for (Index k = 0; k < plan_->blocks; ++k) {
+                const auto v = block(w.primal_, slot, inputs, k);
+                const auto d = block(w.tangent_, slot, directions, k);
+                forward(v, d);
+                save(w.primal_, v, k);
+                save(w.tangent_, d, k);
+            }
+
+            // The checkpoints reconstruct both factors of each local
+            // pullback. Reuse the two live arrays for its adjoint and
+            // directional derivative, freeing both before updating operands.
+            const auto target = slot[p.outputs[output]];
+            const double value = bar[target];
+            std::fill(bar.begin(), bar.end(), 0.0);
+            std::fill(db.begin(), db.end(), 0.0);
+            bar[target] = 1.0;
+            const auto add = accumulator(p, slot, bar);
+            const auto addSecond = accumulator(p, slot, db);
+            for (Index k = plan_->blocks; k-- > 0;) {
+                const auto v = block(w.primal_, slot, inputs, k);
+                const auto d = block(w.tangent_, slot, directions, k);
+                if (k + 1 < plan_->blocks) forward(v, d);
+                for (Index i = v.end; i-- > v.begin;) {
+                    const auto id = slot[i];
+                    const double seed = bar[id], delta = db[id];
+                    bar[id] = db[id] = 0.0;
+                    if (!p.nodes[i].active) continue;
+                    if (seed != 0.0) detail::pullback(p.nodes, i, v, seed, add);
+                    if (delta != 0.0) detail::pullback(p.nodes, i, v, delta, addSecond);
+                    if (seed != 0.0) detail::addCurvature(p.nodes, i, v, d, seed, addSecond);
+                }
+            }
+            if (p.inputs) {
+                std::copy_n(bar.data(), p.inputs, gradient);
+                std::copy_n(db.data(), p.inputs, product);
+            }
+            return value;
+        } catch (...) {
+            // SecondOrder evaluates the full primal and gradient first.
+            // Recover their exception precedence without a full-size tape.
+            row(w.primal_, slot, inputs, nullptr, nullptr, nullptr, output);
+            throw;
+        }
+    }
+
+    void runHvp(CheckpointHvpWorkspace& w, const detail::HvpRequest& job) const {
+        if (w.primal_.plan_ != plan_) throw std::invalid_argument("Incompatible checkpoint HVP workspace");
+        const auto& batch = job.batch;
+        const auto& f = plan_->function;
+        detail::validateHvp(f, batch, job.directions, job.gradients, job.products, job.output);
+        const auto n = f.inputCount();
+        Index r = 0;
+        try {
+            std::visit([&](const auto& slots) {
+                for (; r < batch.rows; ++r)
+                    batch.values.data[r] = hvpRow(w, slots, n ? batch.inputs.data + r*n : nullptr,
+                        n ? job.directions.data + r*n : nullptr, n ? job.gradients.data + r*n : nullptr,
+                        n ? job.products.data + r*n : nullptr, job.output);
+            }, plan_->mapping);
+        } catch (...) {
+            detail::invalidateHvp(n, job, r, batch.rows);
+            throw;
+        }
     }
 
     void run(CheckpointWorkspace& w, const detail::BatchRequest& job) const {
@@ -143,13 +256,47 @@ public:
         : plan_(std::make_shared<const detail::CheckpointSchedule>(f, *f.program_, blockSize)) {}
     CheckpointPlan(const CheckpointPlan&) = default;
     CheckpointPlan& operator=(const CheckpointPlan&) = default;
+    ValuePlan valuePlan() const { return ValuePlan(plan_); }
     CheckpointWorkspace createWorkspace() const { return CheckpointWorkspace(plan_); }
+    CheckpointHvpWorkspace createHvpWorkspace() const { return CheckpointHvpWorkspace(plan_); }
+    std::uint64_t hvpWorkspaceBytes() const noexcept {
+        return 2 * workspaceBytes() + plan_->pathBytes(true);
+    }
     Index blockSize() const noexcept { return plan_->block; }
     Index blockCount() const noexcept { return plan_->blocks; }
     std::uint64_t workspaceBytes() const noexcept {
         return (static_cast<std::uint64_t>(plan_->blocks) * plan_->slots + plan_->block) * sizeof(double);
     }
     std::uint64_t mappingBytes() const noexcept { return plan_->mappingBytes(); }
+
+    double evaluateHvp(CheckpointHvpWorkspace& w, const std::vector<double>& inputs,
+                       const std::vector<double>& direction, std::vector<double>& gradient,
+                       std::vector<double>& product, Index output = 0) const {
+        if (w.primal_.plan_ != plan_) throw std::invalid_argument("Incompatible checkpoint HVP workspace");
+        const auto& f = plan_->function;
+        if (output >= f.outputCount()) throw std::out_of_range("Output index");
+        const auto n = f.inputCount();
+        if (inputs.size() != n || direction.size() != n || gradient.size() != n || product.size() != n ||
+            &gradient == &product || &inputs == &gradient || &inputs == &product ||
+            &direction == &gradient || &direction == &product)
+            throw std::invalid_argument("Invalid second-order buffers");
+        for (double x : inputs) detail::inputValue(x);
+        for (double x : direction) detail::inputValue(x);
+        double value;
+        runHvp(w, {{1, {inputs.data(), n}, {&value, 1}}, {direction.data(), n},
+                   {gradient.data(), n}, {product.data(), n}, output});
+        return value;
+    }
+    void evaluateBatchHvp(CheckpointHvpWorkspace& w, const std::vector<double>& inputs,
+                          const std::vector<double>& directions, Index rows,
+                          std::vector<double>& values, std::vector<double>& gradients,
+                          std::vector<double>& products, Index output = 0) const {
+        runHvp(w, detail::vectorHvp(inputs, directions, rows, values, gradients, products, output));
+    }
+    void evaluateBatchHvp(CheckpointHvpWorkspace& w, BatchView batch, ConstBufferView directions,
+                          BufferView gradients, BufferView products, Index output = 0) const {
+        runHvp(w, {batch, directions, gradients, products, output});
+    }
 
     void evaluateBatch(CheckpointWorkspace& w, const std::vector<double>& inputs, Index rows,
                        std::vector<double>& values, std::vector<double>& gradients,

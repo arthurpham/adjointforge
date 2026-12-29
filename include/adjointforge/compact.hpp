@@ -11,7 +11,7 @@ namespace detail {
 // in recording order and is shared with the original Function.
 struct ValueSchedule {
     Function function;
-    Index slots = 0;
+    Index slots = 0, branches = 0;
     bool needsPaths = false;
     using Map = std::variant<std::vector<std::uint8_t>, std::vector<std::uint16_t>,
                              std::vector<std::uint32_t>>;
@@ -30,7 +30,8 @@ struct ValueSchedule {
         };
         for (Index i = p.inputs; i < count; ++i) {
             const auto& n = p.nodes[i];
-            if (routesTangent(n) || cancelsTangent(n) || n.op == Op::compare) needsPaths = true;
+            if (routesTangent(n)) ++branches;
+            if (cancelsTangent(n) || n.op == Op::compare) needsPaths = true;
             operands(n, [&](Index id) { last[id] = static_cast<std::uint32_t>(i); });
         }
         for (auto id : p.outputs) last[id] = static_cast<std::uint32_t>(count);
@@ -80,10 +81,13 @@ struct ValueSchedule {
         else pack(mapping.emplace<2>());
     }
 
+    static Index bytesForBits(Index n) noexcept { return n/8 + (n%8 != 0); }
+    Index markBytes(bool selected) const noexcept {
+        if (!branches && !needsPaths && !(selected && function.outputCount() > 1)) return 0;
+        return bytesForBits(function.nodeCount());
+    }
     Index pathBytes(bool selected = false) const noexcept {
-        if (!needsPaths && !(selected && function.outputCount() > 1)) return 0;
-        const auto n = function.nodeCount();
-        return n / 4 + (n % 4 != 0);
+        return markBytes(selected) + bytesForBits(branches);
     }
 
     std::uint64_t mappingBytes() const noexcept {
@@ -112,37 +116,48 @@ struct LiveValues {
     double operator[](Index i) const { return data[slot[i]]; }
 };
 
-// Each byte holds four pairs of bits. The low bit marks a derivative
-// path and the high bit selects a branch. Straight-line JVPs need neither.
+// One bit per node marks the derivative paths. Only operations with a
+// data-dependent choice need a second bit, packed in recording order.
 class CompactPaths {
     std::vector<std::uint8_t> bits_;
-    static unsigned shift(Index i) noexcept { return 2u * static_cast<unsigned>(i % 4); }
+    Index offset_;
+
     void mark(Index i) noexcept {
-        bits_[i/4] |= static_cast<std::uint8_t>(1u << shift(i));
+        bits_[i/8] |= static_cast<std::uint8_t>(1u << (i%8));
     }
 public:
-    explicit CompactPaths(Index bytes) : bits_(bytes) {}
+    explicit CompactPaths(const ValueSchedule& plan, bool selected = false)
+        : bits_(plan.pathBytes(selected)), offset_(plan.markBytes(selected)) {}
     bool needed(Index i) const noexcept {
-        return bits_.empty() || (bits_[i/4] & (1u << shift(i))) != 0;
+        return bits_.empty() || (bits_[i/8] & (1u << (i%8))) != 0;
     }
 
     template<class Slots>
     void prepare(const Program& p, const Slots& slot, double* v, const Index* selected = nullptr) {
         if (bits_.empty()) return;
         std::fill(bits_.begin(), bits_.end(), 0);
-        const LiveValues<Slots> read{slot, v};
-        for (Index i = p.inputs; i < p.nodes.size(); ++i) {
-            const auto& n = p.nodes[i];
-            if (routesTangent(n) && firstBranch(n, read))
-                bits_[i/4] |= static_cast<std::uint8_t>(2u << shift(i));
-            v[slot[i]] = scheduledValue(p, i, read);
+        Index branch = 0;
+        if (offset_ != bits_.size()) {
+            const LiveValues<Slots> read{slot, v};
+            for (Index i = p.inputs; i < p.nodes.size(); ++i) {
+                const auto& n = p.nodes[i];
+                if (routesTangent(n)) {
+                    if (firstBranch(n, read))
+                        bits_[offset_ + branch/8] |= static_cast<std::uint8_t>(1u << (branch%8));
+                    ++branch;
+                }
+                v[slot[i]] = scheduledValue(p, i, read);
+            }
         }
         if (selected) mark(*selected);
         else for (Index output : p.outputs) mark(output);
         for (Index i = p.nodes.size(); i-- > p.inputs;) {
+            const auto& n = p.nodes[i];
+            if (routesTangent(n)) --branch; // also consume choices on unmarked paths
             if (!needed(i)) continue;
-            tangentParents(p.nodes[i], [&] { return (bits_[i/4] & (2u << shift(i))) != 0; },
-                           [&](Index id) { mark(id); });
+            tangentParents(n, [&] {
+                return (bits_[offset_ + branch/8] & (1u << (branch%8))) != 0;
+            }, [&](Index id) { mark(id); });
         }
     }
 };
@@ -157,7 +172,7 @@ class CompactJvpWorkspace {
 
     explicit CompactJvpWorkspace(std::shared_ptr<const detail::ValueSchedule> schedule)
         : schedule_(std::move(schedule)), values_(schedule_->slots), tangents_(schedule_->slots),
-          paths_(schedule_->pathBytes()) {}
+          paths_(*schedule_) {}
 public:
     CompactJvpWorkspace(CompactJvpWorkspace&&) noexcept = default;
     CompactJvpWorkspace& operator=(CompactJvpWorkspace&&) noexcept = default;
@@ -178,6 +193,10 @@ public:
 // Primal and directional replay with last-use slot reuse. The mapping is shared across
 // copies of the plan. Each evaluation stream needs a distinct workspace.
 class ValuePlan {
+    friend class CheckpointPlan;
+    explicit ValuePlan(std::shared_ptr<const detail::ValueSchedule> schedule)
+        : schedule_(std::move(schedule)) {}
+
     using Index = detail::Index;
     std::shared_ptr<const detail::ValueSchedule> schedule_;
 
@@ -216,7 +235,7 @@ class ValuePlan {
         } catch (...) {
             // Ordinary replay validates the complete primal before the
             // direction. Preserve this failure order on the rare error path.
-            if (!w.schedule_->needsPaths) replay(p, v.data(), slot, inputs, outputs);
+            if (!w.schedule_->branches) replay(p, v.data(), slot, inputs, outputs);
             throw;
         }
         for (Index k = 0; k < p.outputs.size(); ++k) {

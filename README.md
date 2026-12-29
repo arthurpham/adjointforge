@@ -37,7 +37,8 @@ binary rebuilds and saved graphs. Pin the source revision when integrating a mod
 - [C++17 pricing library example](examples/portfolio/README.md) with a standard-library public header
 - [Portfolio sensitivities](docs/batch.md#portfolio-gradients-with-one-reverse-sweep-per-row) and [multi-output benchmarks](benchmarks/portfolio.md)
 - [Saving and loading models](docs/serialization.md) and [reusing compiled plans](docs/cache.md)
-- [Compact values and directional derivatives](docs/compact.md), [checkpointed gradients](docs/checkpoint.md)
+- [Compact values and directional derivatives](docs/compact.md),
+  [checkpointed gradients and Hessian-vector products](docs/checkpoint.md)
   and [large projection benchmark](benchmarks/compact.md)
 - [Graph optimization](docs/optimization.md) and [performance measurement](benchmarks/README.md)
 

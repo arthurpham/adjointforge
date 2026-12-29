@@ -57,7 +57,7 @@ numbers.
 
 ## Checkpointed gradients
 
-The final two rows compare ordinary and [checkpointed](../docs/checkpoint.md)
+The reverse timings compare ordinary and [checkpointed](../docs/checkpoint.md)
 reverse replay. Both return all five outputs and the gradient of premium
 income minus claims with respect to the initial hazard, slope, discount rate
 and premium rate. Before timing, the benchmark checks each component using
@@ -68,4 +68,15 @@ initial hazard and slope derivatives of survival at time t are respectively
 Compare per-worker scratch and add the shared map once for a checkpoint
 plan. The timing includes the recomputation of earlier blocks. Preparation
 time is reported separately. The value-only and gradient measurements each
-use their own plan.
+use their own plan. Applications can share one map for all modes using
+`CheckpointPlan::valuePlan()`.
+
+## Hessian-vector products
+
+The final two timings return the premium surplus, its four gradient entries
+and the four entries of the Hessian times the same direction as the JVP
+run. The independent reference differentiates the integrated daily gradient
+in that direction. Reconstructing both the local values and the tangents
+takes extra time. On this model, the default plan uses 60,733 scratch bytes
+per worker including output selection bits, plus the shared 153,316-byte
+map. Ordinary second-order replay uses 4,906,112 scratch bytes per worker.
