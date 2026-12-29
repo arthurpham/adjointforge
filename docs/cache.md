@@ -68,7 +68,10 @@ can finish during unrelated compilation. The cache uses the calling
 threads and creates no workers. The entry and byte limits apply to
 resident plans. Budget separately for the temporary storage and code of
 each concurrent build. Limit simultaneous preparation in the application
-if address space is tight, particularly on Windows x86.
+if address space is tight, particularly on Windows x86. Windows can
+retain uncommitted address space for the [original code reservation](acceleration.md)
+until the plan is destroyed. Only the emitted bytes count toward
+`codeBytes()`.
 
 `stats()` reports entry count, native code bytes, hits, misses and evictions.
 Construction counts are published together when the build completes. A

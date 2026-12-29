@@ -57,12 +57,13 @@ namespace {
 template<Index lanes_>
 class Encoder {
     using Byte = std::uint8_t;
-    static constexpr Index maxBytes = 16u * 1024u * 1024u;
+    static constexpr Index maxBytes = CodeMemory::limit;
     const bool fused_;
     const Program& p_;
     const ReverseSlots* slots_;
-    std::vector<Byte> code_;
-    Index used_ = 0;
+    std::shared_ptr<CodeMemory> storage_;
+    Byte* code_ = nullptr;
+    Index used_ = 0, capacity_ = 0;
 
     // First two pointer arguments under the Windows and System V ABIs.
 #if defined(_WIN32)
@@ -73,16 +74,11 @@ class Encoder {
     static constexpr Byte plus = 0x58, minus = 0x5c, times = 0x59, divide = 0x5e;
     static constexpr Byte root = 0x51, bitXor = 0x57;
 
-    void grow(Index extra) {
+    void grow(Index extra, Index hint = 0) {
         if (extra > maxBytes - used_) throw std::length_error("JIT code budget exceeded");
-        // Grow the initialized part in chunks, so a mostly interpreted
-        // graph only touches pages needed by its native regions.
-        constexpr Index chunk = 64u * 1024u;
-        if (used_ + extra > code_.capacity()) {
-            const Index next = (std::max)(used_ + extra, code_.capacity() * 2);
-            code_.reserve((std::min)(maxBytes, next));
-        }
-        code_.resize((std::min)({maxBytes, code_.capacity(), used_ + chunk}));
+        code_ = storage_->grow(used_ + extra, hint);
+        if (!code_) throw std::bad_alloc();
+        capacity_ = storage_->writable();
     }
 
     // Write each fixed-size instruction fragment with one bounds check.
@@ -90,9 +86,9 @@ class Encoder {
     void emit(Bytes... bytes) {
         constexpr Index length = sizeof...(Bytes);
         static_assert(length <= 16);
-        if (length > code_.size() - used_) grow(length);
+        if (length > capacity_ - used_) grow(length);
         const Byte data[]{static_cast<Byte>(bytes)...};
-        std::memcpy(code_.data() + used_, data, length);
+        std::memcpy(code_ + used_, data, length);
         used_ += length;
     }
 
@@ -527,19 +523,18 @@ public:
         if (!candidates) return {};
         const Index perNode = sweeps == Sweeps::hvp ? 176 : (sweeps == Sweeps::jvp ? 48 : 64);
         constexpr Index start = 16; // Keep the first entry away from the page boundary.
-        code_.reserve(candidates > (maxBytes-start)/perNode ? maxBytes : start + candidates*perNode);
-        code_.resize(start);
+        storage_ = std::make_shared<CodeMemory>();
+        grow(start, candidates > (maxBytes-start)/perNode ? maxBytes : start + candidates*perNode);
         used_ = start;
         spans(plan->forward, Sweep::forward, arithmeticOnly);
         if (sweeps != Sweeps::jvp) spans(plan->reverse, Sweep::reverse, arithmeticOnly);
         if (tangents) spans(plan->tangent, Sweep::tangent, arithmeticOnly);
         if (sweeps == Sweeps::hvp) spans(plan->curvature, Sweep::curvature, arithmeticOnly);
         if (plan->forward.empty() && plan->reverse.empty() && plan->tangent.empty()) return {};
-        code_.resize(used_);
-        plan->storage = std::make_shared<CodeMemory>(code_);
+        if (!storage_->publish(used_)) return {};
+        plan->storage = std::move(storage_);
         const auto* base = plan->storage->data();
-        if (!base) return {};
-        plan->bytes = code_.size();
+        plan->bytes = used_;
         for (auto* ranges : {&plan->forward, &plan->reverse, &plan->tangent, &plan->curvature}) {
             if (!tangents && ranges == &plan->tangent) continue;
             if (sweeps != Sweeps::hvp && ranges == &plan->curvature) continue;

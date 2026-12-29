@@ -2,23 +2,30 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <vector>
 
 namespace adjointforge::detail {
 
-// Private storage for code produced by the numerical compiler. A null result
-// leaves the caller free to use the interpreter when execution is unavailable.
+// One private numerical code image. The encoder has exclusive access until
+// publish() succeeds. The resulting plan only exposes a const CodeMemory.
 class CodeMemory {
     std::uint8_t* address_ = nullptr;
-    std::size_t size_;
+    std::size_t reserved_ = 0, writable_ = 0;
+    bool published_ = false;
+    void release() noexcept;
 
 public:
-    explicit CodeMemory(const std::vector<std::uint8_t>& bytes) noexcept;
+    static constexpr std::size_t limit = 16u * 1024u * 1024u;
+    CodeMemory() = default;
     CodeMemory(const CodeMemory&) = delete;
     CodeMemory& operator=(const CodeMemory&) = delete;
     ~CodeMemory() noexcept;
 
-    const std::uint8_t* data() const noexcept { return address_; }
+    // Earlier pointers become invalid on growth or publication. A null
+    // result leaves the caller free to fall back to the interpreter.
+    std::uint8_t* grow(std::size_t required, std::size_t hint = 0) noexcept;
+    std::size_t writable() const noexcept { return writable_; }
+    bool publish(std::size_t used) noexcept;
+    const std::uint8_t* data() const noexcept { return published_ ? address_ : nullptr; }
 };
 
 } // namespace adjointforge::detail

@@ -1,7 +1,7 @@
 # Peak memory by operation and worker count
 
-[This driver](peak.cpp) runs one interpreted plan and one pool per
-process. Each of 129 scenarios starts with a different balance and
+For replay, [this driver](peak.cpp) runs one interpreted plan and one
+pool per process. Each of 129 scenarios starts with a different balance and
 applies a unit growth factor and unit payment 65,536 times. The recorded
 graph has 131,075 nodes. The last row exercises the scalar tail on SIMD
 backends. A single worker and four workers price the same rows.
@@ -41,3 +41,26 @@ counter prints `unavailable`. OS accounting and page residency vary.
 Repeat in fresh processes on the same host and compare like operations
 and backends. The two logical byte counts are components of the process
 footprint. Do not add them to the reported peak.
+
+## Concurrent JIT construction
+
+Configure with `-DADJOINTFORGE_ENABLE_JIT=ON` and run each command in
+a fresh process.
+
+```sh
+./perf/adjointforge_peak_benchmark compile 1
+./perf/adjointforge_peak_benchmark compile 4
+```
+
+This mode records the same graph once. One or four threads start
+independent cold JIT builds at a common signal. `Build_ms` is elapsed
+wall time from that signal until all plans are collected. `Code_bytes`
+and `Map_bytes` are totals across the independently constructed plans.
+The process peak is read while all plans are live, before any evaluation
+workspace is created. The driver then checks one full SIMD block per
+plan. It reports an unavailable compiler if a plan fell back to the
+interpreter. Use several fresh runs to observe the effect of scheduling.
+
+Each build deliberately bypasses the [plan cache](../docs/cache.md).
+Production callers can share one immutable plan for the same graph,
+backend and configuration.

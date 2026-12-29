@@ -41,6 +41,8 @@ Compare the same workload, SIMD backend and sweep on the same host with
 the same toolchain. Compiler options, virtual memory policies and CPU load
 can all influence setup time. For repeated evaluation of the same model,
 reuse a prepared plan or measure the [plan cache](cache.md).
+The [peak memory benchmark](peak.md#concurrent-jit-construction) measures
+one or four simultaneous cold builds in isolation.
 
 ## Sharing one plan
 
