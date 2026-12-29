@@ -12,6 +12,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import benchmark_report as tracker
+import finance_sweep as sweep
 
 
 # The exponential benchmark deliberately repeats the vector math column names.
@@ -252,6 +253,77 @@ def process_log(scalar=False, compile_plans=True):
 
 def report(text=LOG, baseline=None, threshold=20):
     return tracker.report(text, PLATFORM, "current", baseline, threshold)
+
+
+class FinanceSweepTests(unittest.TestCase):
+    @staticmethod
+    def fixture(request, run):
+        case, method, workers = request
+        risk = method != "price"
+        base = 40 if method == "bumps" else 8
+        ms = base*run/workers
+        return dict(suite="finance", case=case, method=method, workers=workers, round=run,
+                    smoke=False, backend="scalar", width=1, compiled=False, rows=35,
+                    nodes=123, workspace_bytes=4096*workers, code_bytes=0, map_bytes=0,
+                    peak_bytes=8192*run, setup_ms=4-run, first_ms=run, median_ms=ms,
+                    samples_ms=[ms]*7, values_count=35, value_checks=35, value_sum=7.1,
+                    risks_count=36 if risk else 0, risk_checks=36 if risk else 0,
+                    risk_sum=-15 if risk else 0)
+
+    def test_orders(self):
+        plan = list(sweep.orders(sweep.CASES, 4, 17))
+        self.assertEqual(list(sweep.orders(sweep.CASES, 4, 17)), plan)
+        self.assertEqual(len(set(plan[0])), 70)
+        self.assertEqual(plan[1], plan[0][::-1])
+        self.assertEqual(plan[3], plan[2][::-1])
+        self.assertNotEqual(plan[0], plan[2])
+        self.assertIn(("calibration", "analytic", 1), plan[0])
+        self.assertNotIn(("calibration", "price", 1), plan[0])
+
+    def test_summary(self):
+        cases = ["curves"]
+        records = [self.fixture(key, n) for key in sweep.configurations(cases) for n in (1, 2)]
+        rows = sweep.summarize(records, cases, 2, False)
+        self.assertEqual(rows[0]["vs_bumps"], "")
+        self.assertEqual(rows[0]["vs_one_worker"], "")
+        row = rows[-1]
+        self.assertEqual((row["processes"], row["warm_calls"]), (2, 14))
+        self.assertEqual((row["median_ms"], row["p25_ms"], row["p75_ms"]), (3, 2.5, 3.5))
+        self.assertEqual((row["vs_bumps"], row["vs_one_worker"]), (20, 4))
+        self.assertEqual(row["cold_ms"], 4)
+        self.assertEqual((row["peak_bytes"], row["max_peak_bytes"]), (12288, 16384))
+
+    def test_invalid_sweep(self):
+        cases = ["curves"]
+        records = [self.fixture(key, n) for key in sweep.configurations(cases) for n in (1, 2)]
+        for field, value in (("backend", "AVX2"), ("risk_sum", 75), ("value_sum", -1),
+                             ("first_ms", 0), ("median_ms", 10), ("peak_bytes", 0),
+                             ("workspace_bytes", -1), ("round", 1), ("risk_checks", 0)):
+            bad = records[:-1] + [dict(records[-1], **{field: value})]
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                sweep.summarize(bad, cases, 2, False)
+        for missing in (records[:-1], records[2:]):
+            with self.assertRaises(ValueError):
+                sweep.summarize(missing, cases, 2, False)
+
+    def test_cli_writes_and_preserves_results(self):
+        def fake_child(args, **kwargs):
+            key = args[1], args[2], int(args[3])
+            return sweep.subprocess.CompletedProcess(args, 0, stdout=json.dumps(self.fixture(key, 1)))
+
+        with tempfile.TemporaryDirectory() as root:
+            out = Path(root) / "results"
+            args = [sys.executable, "--output", str(out), "--cases", "curves", "--rounds", "1"]
+            with patch.object(sweep.platform, "platform", return_value="Test"), \
+                    patch.object(sweep.platform, "processor", return_value="Test CPU"), \
+                    patch.object(sweep.subprocess, "run", side_effect=fake_child), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(sweep.main(args), 0)
+                data = (out / "raw.jsonl").read_bytes()
+                self.assertEqual(len(data.splitlines()), 14)
+                self.assertEqual(len((out / "summary.csv").read_bytes().splitlines()), 15)
+                self.assertEqual(sweep.main(args), 1)
+                self.assertEqual((out / "raw.jsonl").read_bytes(), data)
 
 
 class ReportTests(unittest.TestCase):

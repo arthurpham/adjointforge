@@ -65,6 +65,33 @@ std::array<T, outputs> path(const T* x, const T* z) {
     return out;
 }
 
+inline double bumpSize(Size j) {
+    if (j == spot) return 1e-6;
+    if (j == rate || j == dividend) return 1e-8;
+    return 1e-7;
+}
+
+// A two-sided price bump crossing a netting boundary estimates a different
+// quantity from the pathwise derivative. Check the fixed path set outside
+// the timer, including paths whose small exposures cancel in the total.
+inline void checkBumpGrid(const Buffer& market, Size paths) {
+    auto x = market;
+    for (Size i = 0; i < paths; ++i) {
+        double z[dates];
+        draw(i, z);
+        for (Size j = spot; j <= dividend; ++j) {
+            x[j] = market[j]+bumpSize(j);
+            const auto upper = path(x.data(), z);
+            x[j] = market[j]-bumpSize(j);
+            const auto lower = path(x.data(), z);
+            x[j] = market[j];
+            for (Size k = 1; k < outputs; ++k)
+                if ((upper[k] > 0) != (lower[k] > 0))
+                    throw std::runtime_error("CVA bump crosses zero exposure");
+        }
+    }
+}
+
 inline void simulate(Report& report, const Buffer& market, Buffer& partials) {
     std::fill(report.values.begin(), report.values.end(), 0.0);
     std::fill(report.risks.begin(), report.risks.end(), 0.0);
@@ -82,7 +109,7 @@ inline void simulate(Report& report, const Buffer& market, Buffer& partials) {
             for (Size j = 0; j < outputs; ++j) sums[j] += result[j];
             if (report.config.derivatives()) {
                 for (Size j = 0; j < columns; ++j) {
-                    const double h = j == spot ? 1e-5 : 1e-7;
+                    const double h = bumpSize(j);
                     x[j] = market[j]+h;
                     const double up = path(x.data(), z)[0];
                     x[j] = market[j]-h;
@@ -201,6 +228,7 @@ inline void run(Config config) {
     control = market;
     std::fill(control.begin()+hazard, control.end(), 0.0);
     requireClose("No defaults", path(control.data(), z)[0], 0, 0);
+    if (config.method == "bumps") checkBumpGrid(market, rows);
     const Reference ref(market, rows);
     for (Size j = 0; j < outputs; ++j) {
         report.checkValue(j, ref.mean[j], 1e-10);
@@ -215,7 +243,7 @@ inline void run(Config config) {
         requireClose("Black expectation", ref.mean[j], ref.exact[j], 8*se);
     }
     for (Size j = 0; j < report.risks.size(); ++j)
-        report.checkRisk(j, ref.gradient[j], config.method == "bumps" ? 5e-5 : 2e-10);
+        report.checkRisk(j, ref.gradient[j], config.method == "bumps" ? 1e-6 : 2e-10);
     report.emit(market, partials);
 }
 } // namespace cva
