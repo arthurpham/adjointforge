@@ -71,8 +71,8 @@ struct ValueSchedule {
             }
         };
         if (slots <= 256) {
-            auto& small = mapping.emplace<0>(std::move(uses));
-            pack(small, small);
+            auto& narrowMap = mapping.emplace<0>(std::move(uses));
+            pack(narrowMap, narrowMap);
         } else if (slots <= 65536) {
             pack(mapping.emplace<1>(count), uses);
         } else {
