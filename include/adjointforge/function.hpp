@@ -138,6 +138,7 @@ public:
     Index inputCount() const noexcept { return program_->inputs; }
     Index outputCount() const noexcept { return program_->outputs.size(); }
     Index nodeCount() const noexcept { return program_->nodes.size(); }
+    Index customFunctionCount() const noexcept { return program_->rules.size(); }
     bool accepts(const Workspace& w) const noexcept { return program_ == w.program_; }
 
     // Logical buffer bytes. Use wide arithmetic even on a 32-bit host.

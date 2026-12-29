@@ -1,4 +1,5 @@
 #include <adjointforge/adjointforge.hpp>
+#include <adjointforge/custom.hpp>
 #include <adjointforge/batch.hpp>
 #include <adjointforge/compact.hpp>
 #include <adjointforge/checkpoint.hpp>
@@ -59,6 +60,17 @@ void replay(const af::Function& f) {
     Data changes(2);
     f.jvp(w, {1, 2}, changes);
     check(changes == Data{8, -1}, "Directional derivative");
+
+    const af::CustomUnary square([](double t) { return t*t; }, [](double t) { return 2*t; },
+                                 [](double) { return 2.0; });
+    af::Recorder recorder;
+    const auto custom = recorder.finalize(square(recorder.input()));
+    auto workspace = custom.createWorkspace();
+    workspace.setInputs({4});
+    custom.forward(workspace);
+    custom.reverse(workspace);
+    check(custom.customFunctionCount() == 1 && workspace.value() == 16 &&
+          workspace.gradient(0) == 8, "Custom function");
 
     const af::ValuePlan compact(f);
     auto dual = compact.createJvpWorkspace();

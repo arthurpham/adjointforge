@@ -2,6 +2,7 @@
 
 #include "division.hpp"
 #include "graph.hpp"
+#include "scaled.hpp"
 
 namespace adjointforge::detail {
 
@@ -17,6 +18,15 @@ inline void pullback(const std::vector<Node>& nodes, Index i, const Values& v,
     switch (n.op) {
     case Op::input:
     case Op::constant: break;
+    case Op::custom: {
+        const auto g = customGradient(n, v[a], v[b]);
+        if (a == b) add(a, customDot(g.dx, d, g.dy, d));
+        else {
+            add(a, g.dx*d);
+            add(b, g.dy*d);
+        }
+        break;
+    }
     case Op::unary:
         add(a, detail::unaryPullback(n.unary, v[a], v[i], d));
         break;

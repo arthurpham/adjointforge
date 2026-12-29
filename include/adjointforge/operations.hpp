@@ -13,6 +13,17 @@ class Predicate {
 
 namespace detail {
 struct Record {
+    static Scalar custom(const std::shared_ptr<const CustomRule>& rule,
+                         const Scalar& x, const Scalar& y) {
+        if (x.graph_ && y.graph_ && x.graph_ != y.graph_)
+            throw std::invalid_argument("Different recordings");
+        const auto& owner = x.graph_ ? x.graph_ : y.graph_;
+        if (owner) owner->rules.try_emplace(rule.get(), rule);
+        Node n{Op::custom};
+        n.rule = rule.get();
+        return Scalar::apply(n, x, y);
+    }
+
     static Scalar binary(Binary op, const Scalar& x, const Scalar& y) {
         Node n{Op::binary};
         n.binary = op;

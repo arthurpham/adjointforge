@@ -52,6 +52,13 @@ graph storage. Choose limits that fit the process, especially on 32-bit hosts.
 CRC-32 detects accidental corruption. Authenticate archives from untrusted
 sources separately before loading them.
 
+## User-defined functions
+
+Version 1 has no wire tag for [custom callbacks](custom.md). Serialization
+rejects graphs containing live callbacks with `std::invalid_argument`
+before allocating an archive. Store the model configuration separately and
+record those calls again in the application.
+
 ## Binary format, version 1
 
 All multibyte fields use little-endian order. Counts and zero-based IDs are

@@ -156,6 +156,8 @@ inline Node readNode(const Byte* p, const Graph& graph) {
 
 inline std::vector<std::uint8_t> serialize(const Function& f) {
     namespace wire = detail::archive;
+    if (f.customFunctionCount())
+        throw std::invalid_argument("Custom functions cannot be serialized");
     if (f.nodeCount() > detail::Slot::limit || f.outputCount() > detail::Slot::limit)
         throw std::length_error("Graph exceeds version 1 field widths");
     const auto nodes = static_cast<std::uint32_t>(f.nodeCount());

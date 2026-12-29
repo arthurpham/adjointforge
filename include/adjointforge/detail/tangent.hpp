@@ -2,6 +2,7 @@
 
 #include "division.hpp"
 #include "graph.hpp"
+#include "scaled.hpp"
 #include <algorithm>
 
 namespace adjointforge::detail {
@@ -61,6 +62,11 @@ inline double tangentNode(const Program& p, Index i, const Values& v, const Valu
     case Op::constant:
     case Op::compare: return 0.0;
     case Op::choose: return v[a] != 0.0 ? d[b] : d[n.c];
+    case Op::custom: {
+        if (!d[a] && !d[b]) return 0.0;
+        const auto g = customGradient(n, v[a], v[b]);
+        return customDot(g.dx, d[a], g.dy, d[b]);
+    }
     case Op::unary:
         return d[a] == 0.0 ? 0.0 : unaryPullback(n.unary, v[a], result, d[a]);
     case Op::add: return d[a] + d[b];

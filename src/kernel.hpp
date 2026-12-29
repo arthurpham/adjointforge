@@ -82,6 +82,7 @@ inline void packedPullback(const Block& block, Index i, bool native) {
             return;
         }
         break;
+    case Op::custom: break; // caller-owned derivative, one scalar lane at a time
     case Op::binary:
         if (n.binary == Binary::minimum || n.binary == Binary::maximum) {
             const auto op = n.binary == Binary::minimum ? Comparison::le : Comparison::ge;
@@ -201,6 +202,7 @@ inline bool runPacked(const Block& block) {
                 }
             }
             break;
+        case Op::custom: break;
         case Op::input: continue;
         }
         laneForward(block, i, width);

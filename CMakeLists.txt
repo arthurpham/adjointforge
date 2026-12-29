@@ -96,6 +96,7 @@ if(BUILD_TESTING)
     adjointforge_add_test(jacobian tests/jacobian.cpp)
     adjointforge_add_test(sparse tests/sparse.cpp)
     adjointforge_add_test(jvp tests/jvp.cpp)
+    adjointforge_add_test(custom tests/custom.cpp)
     adjointforge_add_test(compact tests/compact.cpp)
     adjointforge_add_test(compact_random tests/compact_random.cpp)
     adjointforge_add_test(compact_jvp tests/compact_jvp.cpp)
@@ -140,6 +141,8 @@ if(BUILD_TESTING)
         adjointforge_add_test(cpu_detection tests/cpu.cpp)
         target_include_directories(cpu_detection PRIVATE src)
         target_link_libraries(cpu_detection PRIVATE AdjointForge::Acceleration)
+        adjointforge_add_test(custom_acceleration tests/custom_acceleration.cpp)
+        target_link_libraries(custom_acceleration PRIVATE AdjointForge::Acceleration)
         adjointforge_add_test(accelerated_graphs tests/accelerated_graphs.cpp)
         target_link_libraries(accelerated_graphs PRIVATE AdjointForge::Acceleration)
         adjointforge_add_test(jit tests/jit.cpp)
@@ -162,7 +165,8 @@ if(BUILD_TESTING)
         target_link_libraries(concurrency_stress PRIVATE AdjointForge::Acceleration)
         set_tests_properties(concurrency_stress PROPERTIES TIMEOUT 90)
         set(concurrency_tests
-            replay checkpoint compact compact_jvp second_order sparse hvp_contract plan_cache hvp_cache
+            replay checkpoint compact compact_jvp custom_acceleration second_order sparse
+            hvp_contract plan_cache hvp_cache
             parallel_batch parallel_hvp parallel_sparse jvp_batch jit concurrency_stress)
         set_tests_properties(${concurrency_tests} PROPERTIES LABELS concurrency)
         add_custom_target(adjointforge_concurrency_tests DEPENDS ${concurrency_tests})
@@ -249,6 +253,12 @@ if(ADJOINTFORGE_BUILD_BENCHMARKS)
     endif()
     add_executable(adjointforge_sparse_benchmark benchmarks/sparse.cpp)
     target_link_libraries(adjointforge_sparse_benchmark PRIVATE AdjointForge::AdjointForge)
+    add_executable(adjointforge_custom_benchmark benchmarks/custom.cpp)
+    target_link_libraries(adjointforge_custom_benchmark PRIVATE AdjointForge::AdjointForge)
+    if(ADJOINTFORGE_BUILD_ACCELERATION)
+        target_compile_definitions(adjointforge_custom_benchmark PRIVATE AF_BENCH_ACCELERATION=1)
+        target_link_libraries(adjointforge_custom_benchmark PRIVATE AdjointForge::Acceleration)
+    endif()
     add_executable(adjointforge_compact_benchmark benchmarks/compact.cpp)
     target_link_libraries(adjointforge_compact_benchmark PRIVATE AdjointForge::AdjointForge)
     add_executable(adjointforge_second_order_benchmark benchmarks/second_order.cpp)
@@ -268,6 +278,7 @@ if(ADJOINTFORGE_BUILD_BENCHMARKS)
             COMMAND adjointforge_sparse_benchmark
             COMMAND adjointforge_parallel_sparse_benchmark
             COMMAND adjointforge_compact_benchmark
+            COMMAND adjointforge_custom_benchmark
             COMMAND adjointforge_cache_benchmark
             COMMAND adjointforge_jit_compile_benchmark
             DEPENDS adjointforge_vector_math_benchmark
@@ -275,13 +286,14 @@ if(ADJOINTFORGE_BUILD_BENCHMARKS)
                     adjointforge_tuning_benchmark adjointforge_jvp_benchmark
                     adjointforge_hvp_benchmark adjointforge_dense_benchmark
                     adjointforge_sparse_benchmark adjointforge_parallel_sparse_benchmark
-                    adjointforge_compact_benchmark
+                    adjointforge_compact_benchmark adjointforge_custom_benchmark
                     adjointforge_cache_benchmark adjointforge_jit_compile_benchmark
             USES_TERMINAL VERBATIM)
     endif()
     if(BUILD_TESTING)
         add_test(NAME sparse_validation COMMAND adjointforge_sparse_benchmark --smoke)
         add_test(NAME compact_validation COMMAND adjointforge_compact_benchmark --smoke)
+        add_test(NAME custom_validation COMMAND adjointforge_custom_benchmark --smoke)
         add_test(NAME second_order_validation COMMAND adjointforge_second_order_benchmark --smoke)
         add_test(NAME benchmark_validation COMMAND adjointforge_benchmark 5)
     endif()

@@ -1,5 +1,6 @@
 #include <adjointforge/second_order.hpp>
 #include <adjointforge/compact.hpp>
+#include <adjointforge/custom.hpp>
 #include <adjointforge/checkpoint.hpp>
 #include <adjointforge/sparse.hpp>
 #include <adjointforge/batch.hpp>
@@ -108,9 +109,16 @@ int main() {
     adjointforge::ParallelSparseJacobian parallelSparse(sparse, 2);
     parallelSparse.evaluate(point, totals, entries);
 #endif
+    const adjointforge::CustomUnary square([](double a) { return a*a; },
+        [](double a) { return 2*a; }, [](double) { return 2.0; });
+    const auto custom = recorder.finalize(square(x) + y);
+    const adjointforge::CheckpointPlan customPlan(custom, 1);
+    auto customWorkspace = customPlan.createHvpWorkspace();
     const auto before = allocations.load();
     for (int i = 1; i <= 1000; ++i) {
         point[0] = i;
+        customPlan.evaluateHvp(customWorkspace, point, direction, derivative, product);
+        if (derivative[0] != 2*i || derivative[1] != 1 || product[0] != 4 || product[1]) return 1;
         model.evaluate(second, point, direction, derivative, product);
         if (product[0] != -1 || product[1] != 2) return 1;
         const double value = checkpoint.evaluateHvp(checkpointSecond, point, direction, derivative, product);

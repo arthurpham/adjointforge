@@ -66,7 +66,7 @@ add_test(NAME consumer COMMAND consumer)
 # unit. Keep this explicit list so a missing installation fails the build.
 set(header_checks)
 foreach(header IN ITEMS acceleration adjointforge batch buffer cache checkpoint compact
-        function hvp jvp operations optimize parallel scalar second_order serialization sparse tuning)
+        custom function hvp jvp operations optimize parallel scalar second_order serialization sparse tuning)
     set(source "${CMAKE_CURRENT_BINARY_DIR}/check_${header}.cpp")
     file(GENERATE OUTPUT "${source}" CONTENT "#include <adjointforge/${header}.hpp>\n")
     list(APPEND header_checks "${source}")

@@ -87,6 +87,7 @@ inline void packedTangents(const Block& block, double* d, Index column, bool nat
                     }
                 }
                 [[fallthrough]];
+            case Op::custom:
             case Op::binary:
                 laneTangent(block, i, width, d);
                 continue;
@@ -106,7 +107,7 @@ inline void packedCurvature(const Block& block, Index i, const double* d, double
     const auto& nodes = block.program.nodes;
     const auto& n = nodes[i];
     if (n.op != Op::mul && n.op != Op::fused && n.op != Op::unary &&
-        n.op != Op::binary && n.op != Op::div) return;
+        n.op != Op::binary && n.op != Op::div && n.op != Op::custom) return;
     if (n.op == Op::unary && (n.unary == Unary::neg || n.unary == Unary::abs)) return;
     const Vec seed = Ops::load(block.adjoints + i * width);
     if (Ops::allZero(seed)) return;

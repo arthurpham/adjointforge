@@ -53,6 +53,23 @@ struct Execution {
 #endif
     }
 
+    // A speculative SIMD lane can encounter a singularity or a user
+    // exception on an unused path. Retry in row order to preserve scalar
+    // branch selection, the exception type and the completed prefix.
+    bool tryPacked(const Block& block) const {
+        try {
+            target.kernel(block);
+            return true;
+        } catch (const std::domain_error&) {
+            return false;
+        } catch (const std::overflow_error&) {
+            return false;
+        } catch (...) {
+            if (program.rules.empty()) throw;
+            return false;
+        }
+    }
+
     std::uint64_t packedSlots() const noexcept {
         if (!target.kernel) return 0;
         const auto nodes = static_cast<std::uint64_t>(function.nodeCount());
