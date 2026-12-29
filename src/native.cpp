@@ -8,6 +8,46 @@
 #include <new>
 
 namespace adjointforge::detail {
+
+static bool arithmetic(Op op) noexcept {
+    return op == Op::add || op == Op::sub || op == Op::mul;
+}
+
+// Count only mandatory instructions for operations emitted in every
+// mode. Ignore loads, displacements, other operations and entry/exit code.
+// SSE2 and AVX2 instructions use at least four bytes, AVX-512 at least six.
+bool exceedsArithmeticBudget(const Program& p, Index lanes, Sweeps sweeps, Index bytes) noexcept {
+    Index remaining = bytes / (lanes == 8 ? 6u : 4u);
+    // The largest contribution is a multiplication of two active nodes.
+    // Avoid the scan entirely on small and medium-sized graphs.
+    const Index largest = sweeps == Sweeps::hvp ? 24u : (sweeps == Sweeps::jvp ? 6u : 8u);
+    if (p.nodes.size() - p.inputs <= remaining / largest) return false;
+    for (Index i = p.inputs; i < p.nodes.size(); ++i) {
+        // Stop once even the most expensive remaining nodes cannot push
+        // this lower bound over budget. Amortize the division over a block.
+        if (i%256 == 0 && p.nodes.size() - i <= remaining / largest) return false;
+        const auto& n = p.nodes[i];
+        if (!arithmetic(n.op)) continue;
+        Index cost = 2; // primal arithmetic and its store
+        if (n.active) {
+            const bool product = n.op == Op::mul;
+            const bool both = p.nodes[n.a].active && p.nodes[n.b].active;
+            // Each active parent gets an addition and a store, plus a
+            // multiply for a product. Identical subtraction cancels.
+            const Index reverse = n.op == Op::sub && n.a == n.b ? 0u :
+                                  (both ? 2u : 1u) * (product ? 3u : 2u);
+            if (sweeps != Sweeps::jvp) cost += reverse;
+            if (sweeps != Sweeps::firstOrder) cost += product && both ? 4u : 2u;
+            // Differentiated reverse repeats the pullback. Each mixed
+            // product term adds a multiply, an addition and a store.
+            if (sweeps == Sweeps::hvp) cost += reverse + (product && both ? 6u : 0u);
+        }
+        if (cost > remaining) return true;
+        remaining -= cost;
+    }
+    return false;
+}
+
 namespace {
 
 // Small, closed instruction set for arithmetic on packed double workspaces.
@@ -394,12 +434,16 @@ class Encoder {
         update(n.b, n.a);
     }
 
-    void spans(std::vector<Span>& out, Sweep sweep) {
+    void spans(std::vector<Span>& out, Sweep sweep, bool arithmeticOnly) {
         const bool backwards = sweep == Sweep::reverse || sweep == Sweep::curvature;
         for (Index i = p_.inputs; i < p_.nodes.size();) {
-            if (!supported(p_.nodes[i], sweep)) { ++i; continue; }
             const Index first = i;
-            while (i < p_.nodes.size() && supported(p_.nodes[i], sweep)) ++i;
+            if (arithmeticOnly) {
+                i = p_.nodes.size(); // One region in every requested sweep.
+            } else {
+                if (!supported(p_.nodes[i], sweep)) { ++i; continue; }
+                do { ++i; } while (i < p_.nodes.size() && supported(p_.nodes[i], sweep));
+            }
             const Index start = used_;
             prologue();
             const Index offset = (start + 15u) & ~Index{15};
@@ -442,16 +486,24 @@ public:
         // Divide before multiplying so the bound is also safe on Win32.
         if (p_.nodes.size() > (std::numeric_limits<std::int32_t>::max)() /
                               (lanes_ * sizeof(double)) / (tangents ? 2u : 1u)) return {};
+        if (exceedsArithmeticBudget(p_, lanes_, sweeps, maxBytes)) return {};
         auto plan = std::make_shared<NativePlan>();
         // Reuse the root scan to estimate native volume. The estimates
         // cover common arithmetic chains and are only allocation hints.
         Index candidates = 0;
+        bool arithmeticOnly = true;
         for (Index i = p_.inputs; i < p_.nodes.size(); ++i) {
             const auto& n = p_.nodes[i];
+            if (n.op == Op::constant) continue;
+            if (arithmetic(n.op)) {
+                ++candidates;
+                continue;
+            }
+            arithmeticOnly = false;
             if (n.active && n.op == Op::unary && n.unary == Unary::sqrt)
                 plan->roots.push_back(i);
-            if (n.op != Op::constant && (supported(n, Sweep::forward) ||
-                supported(n, sweeps == Sweeps::jvp ? Sweep::tangent : Sweep::reverse))) ++candidates;
+            if (supported(n, Sweep::forward) ||
+                supported(n, sweeps == Sweeps::jvp ? Sweep::tangent : Sweep::reverse)) ++candidates;
         }
         if (!candidates) return {};
         const Index perNode = sweeps == Sweeps::hvp ? 176 : (sweeps == Sweeps::jvp ? 48 : 64);
@@ -459,10 +511,10 @@ public:
         code_.reserve(candidates > (maxBytes-start)/perNode ? maxBytes : start + candidates*perNode);
         code_.resize(start);
         used_ = start;
-        spans(plan->forward, Sweep::forward);
-        if (sweeps != Sweeps::jvp) spans(plan->reverse, Sweep::reverse);
-        if (tangents) spans(plan->tangent, Sweep::tangent);
-        if (sweeps == Sweeps::hvp) spans(plan->curvature, Sweep::curvature);
+        spans(plan->forward, Sweep::forward, arithmeticOnly);
+        if (sweeps != Sweeps::jvp) spans(plan->reverse, Sweep::reverse, arithmeticOnly);
+        if (tangents) spans(plan->tangent, Sweep::tangent, arithmeticOnly);
+        if (sweeps == Sweeps::hvp) spans(plan->curvature, Sweep::curvature, arithmeticOnly);
         if (plan->forward.empty() && plan->reverse.empty() && plan->tangent.empty()) return {};
         code_.resize(used_);
         plan->storage = std::make_shared<CodeMemory>(code_);

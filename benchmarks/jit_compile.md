@@ -10,7 +10,7 @@ cmake --build build-jit --config Release --target adjointforge_jit_compile_bench
 
 With Visual Studio, add `-A x64` or `-A Win32` and run
 `.\build-jit\Release\adjointforge_jit_compile_benchmark.exe`.
-Use `--smoke` for one sample on a smaller graph.
+Use `--smoke` for one sample with smaller models except in the budget test.
 
 ## Workloads
 
@@ -54,3 +54,21 @@ samples. The same numerical checks run on the warm-up and final sample.
 HVP plan once. These numbers exclude the workspaces, which each operation
 still needs for evaluation. This comparison applies when an application
 uses all three operations on the same model.
+
+## Large graph fallback
+
+The last table requests an SSE2 HVP plan for two graphs with 180,001
+nodes each. The benchmark includes this table if a small SSE2 plan can
+compile. It uses the full graph length even with `--smoke` to exercise the
+16 MiB code budget. Each row reports the median of seven constructions
+(one with `--smoke`) without a large-model warm-up.
+
+* `Product` starts with `y = x` and repeats `y *= x`. Even the minimum
+  instruction count exceeds the limit, so the plan uses the interpreter
+  and reports zero code bytes.
+* `Difference` repeats `y = y - y` instead. These differences have no
+  reverse contributions. The generated plan fits in the same budget.
+
+The last plan evaluates three rows at one with a unit direction. The test
+checks the primal, gradient and Hessian-vector product against the power
+rule or exact zero. The timing measures plan construction only.

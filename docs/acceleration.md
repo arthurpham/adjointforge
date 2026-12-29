@@ -208,6 +208,14 @@ numerical checks see the same data. The cache is rebuilt at every region
 boundary. This can reduce memory reads and instruction bytes at the cost of
 additional analysis during construction.
 
+Before allocating the code buffer for a very large graph, the compiler
+checks whether the instructions required by addition, subtraction and
+multiplication already exceed 16 MiB. It accounts for active operands,
+cancelling differences and the requested sweeps. This lower bound can
+end compilation early. The exact limit still applies during encoding.
+For graphs containing just these operations and constants, the compiler
+can reuse the same region boundaries across sweeps.
+
 The encoder estimates staging space from the supported operations and the
 requested sweeps. It initializes this buffer in chunks and checks each
 instruction against the space remaining. The estimate can grow up to the
