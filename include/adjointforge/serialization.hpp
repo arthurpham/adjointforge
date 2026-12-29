@@ -221,9 +221,8 @@ inline Function deserialize(const std::vector<std::uint8_t>& bytes, DeserializeL
             throw std::invalid_argument("Invalid graph output");
         ids.push_back(id);
     }
-    auto program = std::make_shared<const detail::Program>(graph, std::move(ids));
-    if (program->nodes.size() != nodes) throw std::invalid_argument("Unreachable graph node");
-    return Function(std::move(program));
+    return Function(std::make_shared<const detail::Program>(
+        detail::Program::Ordered{}, std::move(graph), std::move(ids)));
 }
 
 } // namespace adjointforge

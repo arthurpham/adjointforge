@@ -12,18 +12,24 @@ class Tape {
         if (!count) throw std::invalid_argument("Select at least one output");
         std::vector<detail::Index> ids;
         ids.reserve(count);
-        // Materialize passive outputs in a private copy only when needed.
-        // Taking a snapshot must never grow the original recording.
-        std::unique_ptr<detail::Graph> copy;
+        // Number literal outputs after the recording. Only the compacted
+        // snapshot needs storage for them, even with interleaved outputs.
+        const auto size = graph_->nodes.size();
+        std::vector<double> literals;
         for (detail::Index i = 0; i < count; ++i) {
             const auto& output = outputs[i];
             if (output.graph_ && output.graph_ != graph_)
                 throw std::invalid_argument("Different recordings");
-            if (!output.graph_ && !copy) copy = std::make_unique<detail::Graph>(*graph_);
-            ids.push_back(output.slot(copy ? *copy : *graph_));
+            if (output.graph_) {
+                ids.push_back(output.id_);
+            } else {
+                if (literals.size() >= detail::Slot::limit - size)
+                    throw std::length_error("Graph node limit reached");
+                ids.push_back(size + literals.size());
+                literals.push_back(output.literal_);
+            }
         }
-        return Function(std::make_shared<const detail::Program>(copy ? *copy : *graph_,
-                                                                std::move(ids)));
+        return Function(std::make_shared<const detail::Program>(*graph_, std::move(ids), literals));
     }
 
 public:

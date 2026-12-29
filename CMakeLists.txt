@@ -261,6 +261,8 @@ if(ADJOINTFORGE_BUILD_BENCHMARKS)
         target_compile_definitions(adjointforge_custom_benchmark PRIVATE AF_BENCH_ACCELERATION=1)
         target_link_libraries(adjointforge_custom_benchmark PRIVATE AdjointForge::Acceleration)
     endif()
+    add_executable(adjointforge_preparation_benchmark benchmarks/preparation.cpp)
+    target_link_libraries(adjointforge_preparation_benchmark PRIVATE AdjointForge::AdjointForge)
     add_executable(adjointforge_compact_benchmark benchmarks/compact.cpp)
     target_link_libraries(adjointforge_compact_benchmark PRIVATE AdjointForge::AdjointForge)
     if(ADJOINTFORGE_BUILD_ACCELERATION)
@@ -283,6 +285,7 @@ if(ADJOINTFORGE_BUILD_BENCHMARKS)
             COMMAND adjointforge_dense_benchmark
             COMMAND adjointforge_sparse_benchmark
             COMMAND adjointforge_parallel_sparse_benchmark
+            COMMAND adjointforge_preparation_benchmark
             COMMAND adjointforge_compact_benchmark
             COMMAND adjointforge_custom_benchmark
             COMMAND adjointforge_cache_benchmark
@@ -292,12 +295,14 @@ if(ADJOINTFORGE_BUILD_BENCHMARKS)
                     adjointforge_tuning_benchmark adjointforge_jvp_benchmark
                     adjointforge_hvp_benchmark adjointforge_dense_benchmark
                     adjointforge_sparse_benchmark adjointforge_parallel_sparse_benchmark
-                    adjointforge_compact_benchmark adjointforge_custom_benchmark
+                    adjointforge_preparation_benchmark adjointforge_compact_benchmark
+                    adjointforge_custom_benchmark
                     adjointforge_cache_benchmark adjointforge_jit_compile_benchmark
             USES_TERMINAL VERBATIM)
     endif()
     if(BUILD_TESTING)
         add_test(NAME sparse_validation COMMAND adjointforge_sparse_benchmark --smoke)
+        add_test(NAME preparation_validation COMMAND adjointforge_preparation_benchmark --smoke)
         add_test(NAME compact_validation COMMAND adjointforge_compact_benchmark --smoke)
         add_test(NAME custom_validation COMMAND adjointforge_custom_benchmark --smoke)
         add_test(NAME second_order_validation COMMAND adjointforge_second_order_benchmark --smoke)

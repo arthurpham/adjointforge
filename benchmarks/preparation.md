@@ -1,0 +1,49 @@
+# Preparing a large graph
+
+Build the standalone C++17 benchmark with the header-only library.
+
+```sh
+cmake -S . -B build-bench -DADJOINTFORGE_BUILD_BENCHMARKS=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build build-bench --config Release --target adjointforge_preparation_benchmark
+./build-bench/adjointforge_preparation_benchmark
+```
+
+With Visual Studio, run `.\build-bench\Release\adjointforge_preparation_benchmark.exe`.
+The accelerated suite also runs this executable. Use `--smoke` for one
+pass with 8,192 steps and a check on allocation sizes.
+
+## Workload
+
+Start with `y = x` and add `x * (0.5 * 2.0)` 262,144 times using
+recorded constants. Declare a second, unused input after the final step.
+Each row reports one preparation operation.
+
+| Row | Operation |
+| --- | --- |
+| Snapshot | Finalize the running value, a passive negative zero and the same running value again |
+| Prefix | Select the initial input twice with a passive negative zero between them |
+| Load | Decode and validate the full snapshot from a v1 byte vector |
+| Optimize | Fold the scale to one and reuse the common product |
+
+For every pass the benchmark checks the node count, input and output order,
+sign of zero, values and gradient. The first output has derivative
+262,145 with respect to the first input, or one for the prefix.
+Both derivatives with respect to the unused input are zero.
+
+## Measurements
+
+Time is the median of five passes in milliseconds. Recording, creating
+the archive, replay checks and destruction of the result are outside the
+timed interval. The executable replaces ordinary C++ allocation functions
+to track requested bytes. The counter updates are included in the timings.
+The benchmark reports the largest additional live allocation total across
+the passes, including the returned function. It excludes storage live
+before the operation, tracking headers, allocator overhead, alignment
+padding, thread stacks and over-aligned allocations. The graph uses
+default-aligned storage. Process memory can be higher.
+
+The smoke test checks that a full snapshot fits the compact node array
+plus one 32-bit slot per source node, that selecting the first input uses
+bounded space and that loading fits one node array. The budgets allow
+16 KiB for handles, small output arrays and runtime bookkeeping.
+There is no timing threshold.
