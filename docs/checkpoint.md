@@ -26,10 +26,14 @@ int main() {
 ```
 
 The vector and [raw buffer overloads](batch.md#caller-owned-arrays) follow
-the ordinary batch layout. The gradient destination is required. The selected
-output index defaults to zero. Provide one weight per output per row for
+the ordinary batch layout. Call `plan.evaluateBatch(w, xrows, 2, prices)`
+to reuse the workspace for values alone and skip checkpoint storage and
+the reverse pass. When requesting a gradient, the selected output index
+defaults to zero. Provide one weight per output per row for
 `evaluateBatchVjp`. Copies of a plan share an immutable schedule. Create one
 workspace per concurrent caller and keep inputs unchanged for the whole call.
+For many independent rows, [worker pools](parallel.md#large-graphs) can
+share the plan and prepare the workspaces for you.
 
 Every forward value is checked, even on a branch with zero reverse weight.
 Validation errors leave destinations untouched. Numerical failures keep

@@ -2,6 +2,9 @@
 #include <adjointforge/compact.hpp>
 #include <adjointforge/checkpoint.hpp>
 #include <adjointforge/second_order.hpp>
+#ifdef AF_BENCH_PARALLEL
+#include <adjointforge/parallel.hpp>
+#endif
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -148,6 +151,89 @@ void measure(const std::string& name, const std::vector<Scenario>& scenarios,
               << " us/scenario   checksum " << std::setprecision(10) << checksum << '\n';
 }
 
+#ifdef AF_BENCH_PARALLEL
+struct Report {
+    Buffer values, changes, products;
+    void verify(const Report& reference) const {
+        auto check = [](const Buffer& actual, const Buffer& expected) {
+            for (std::size_t i = 0; i < expected.size(); ++i)
+                if (!(std::abs(actual[i] - expected[i]) <= 1e-10 * (1.0 + std::abs(expected[i]))))
+                    throw std::runtime_error("Parallel projection mismatch at " + std::to_string(i));
+        };
+        check(values, reference.values);
+        check(changes, reference.changes);
+        check(products, reference.products);
+    }
+};
+
+template<class Pool, class Run>
+void parallelTiming(const char* operation, Pool& pool, std::size_t samples, std::size_t rows,
+                    const Report& expected, Run run) {
+    const auto missing = std::numeric_limits<double>::quiet_NaN();
+    Report out{Buffer(expected.values.size(), missing), Buffer(expected.changes.size(), missing),
+               Buffer(expected.products.size(), missing)};
+    run(out);
+    out.verify(expected);
+    Buffer times(samples);
+    for (auto& time : times) {
+        const auto start = Clock::now();
+        run(out);
+        const std::chrono::duration<double, std::micro> elapsed = Clock::now() - start;
+        time = elapsed.count()/static_cast<double>(rows);
+    }
+    out.verify(expected);
+    std::sort(times.begin(), times.end());
+    std::cout << operation << ' ' << pool.workers() << ' ' << pool.workspaceBytes()
+              << ' ' << std::setprecision(2) << times[samples/2] << '\n';
+}
+
+void parallel(const af::CheckpointPlan& plan, const std::vector<Scenario>& scenarios,
+              const std::vector<Scenario>& directional, const std::vector<Scenario>& second,
+              const Buffer& direction, std::size_t samples) {
+    const auto rows = scenarios.size();
+    Buffer x, d;
+    Report prices, first, dual, curvature;
+    auto append = [](Buffer& target, const Buffer& source) {
+        target.insert(target.end(), source.begin(), source.end());
+    };
+    for (std::size_t i = 0; i < rows; ++i) {
+        append(x, scenarios[i].input);
+        append(d, direction);
+        append(prices.values, scenarios[i].expected);
+        append(first.changes, scenarios[i].derivative);
+        append(dual.changes, directional[i].derivative);
+        curvature.values.push_back(scenarios[i].expected[2]);
+        append(curvature.products, second[i].derivative);
+    }
+    first.values = dual.values = prices.values;
+    curvature.changes = first.changes;
+    std::cout << "Parallel projection, shared map bytes " << plan.mappingBytes()
+              << "\nOperation Workers PoolScratchBytes MedianUsPerScenario\n";
+    for (std::size_t workers : {1u, 4u}) {
+        {
+            af::ParallelEvaluator pool(plan.valuePlan(), workers);
+            parallelTiming("Values", pool, samples, rows, prices,
+                [&](Report& o) { pool.evaluate(x, rows, o.values); });
+        }
+        {
+            af::ParallelJvpEvaluator pool(plan.valuePlan(), workers);
+            parallelTiming("JVP", pool, samples, rows, dual,
+                [&](Report& o) { pool.evaluate(x, d, rows, o.values, o.changes); });
+        }
+        {
+            af::ParallelEvaluator pool(plan, workers);
+            parallelTiming("Gradient", pool, samples, rows, first,
+                [&](Report& o) { pool.evaluate(x, rows, o.values, &o.changes, 2); });
+        }
+        {
+            af::ParallelHvpEvaluator pool(plan, workers);
+            parallelTiming("HVP", pool, samples, rows, curvature,
+                [&](Report& o) { pool.evaluate(x, d, rows, o.values, o.changes, o.products, 2); });
+        }
+    }
+}
+#endif
+
 void benchmark(bool smoke) {
     const std::size_t days = smoke ? 365 : 30 * 365;
     const std::size_t count = smoke ? 2 : 8;
@@ -227,6 +313,9 @@ void benchmark(bool smoke) {
         y[0] = risk.evaluateHvp(blocks, x, direction, gradient, h, 2);
         std::copy(gradient.begin(), gradient.end(), y.begin()+1);
     });
+#ifdef AF_BENCH_PARALLEL
+    parallel(risk, scenarios, directional, second, direction, samples);
+#endif
 }
 } // namespace
 

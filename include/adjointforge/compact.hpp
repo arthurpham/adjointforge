@@ -6,6 +6,7 @@
 
 namespace adjointforge {
 namespace detail {
+template<class Model, class Scratch, class Job> struct WorkerPool;
 
 // A schedule is independent of the input data. The graph is still evaluated
 // in recording order and is shared with the original Function.
@@ -194,6 +195,8 @@ public:
 // copies of the plan. Each evaluation stream needs a distinct workspace.
 class ValuePlan {
     friend class CheckpointPlan;
+    friend struct detail::WorkerPool<ValuePlan, ValueWorkspace, detail::BatchRequest>;
+    friend struct detail::WorkerPool<ValuePlan, CompactJvpWorkspace, detail::JvpRequest>;
     explicit ValuePlan(std::shared_ptr<const detail::ValueSchedule> schedule)
         : schedule_(std::move(schedule)) {}
 
@@ -244,6 +247,61 @@ class ValuePlan {
         }
     }
 
+    static constexpr Index width() noexcept { return 1; }
+
+    void validate(const CompactJvpWorkspace& w, const detail::JvpRequest& job) const {
+        if (w.schedule_ != schedule_) throw std::invalid_argument("Incompatible compact JVP workspace");
+        detail::validateDirectional(schedule_->function, job.batch, job.directions, job.tangents);
+    }
+    void evaluateRange(CompactJvpWorkspace& w, const detail::JvpRequest& job,
+                       Index row, Index end) const {
+        const auto& f = schedule_->function;
+        const auto& batch = job.batch;
+        const auto n = f.inputCount(), m = f.outputCount();
+        try {
+            std::visit([&](const auto& slot) {
+                for (; row < end; ++row)
+                    directional(*f.program_, w, slot,
+                                n ? batch.inputs.data + row*n : nullptr,
+                                n ? job.directions.data + row*n : nullptr,
+                                batch.values.data + row*m, job.tangents.data + row*m);
+            }, schedule_->mapping);
+        } catch (...) {
+            const double missing = std::numeric_limits<double>::quiet_NaN();
+            const auto remaining = (end - row) * m;
+            std::fill_n(batch.values.data + row*m, remaining, missing);
+            std::fill_n(job.tangents.data + row*m, remaining, missing);
+            throw;
+        }
+    }
+
+    void validate(const ValueWorkspace& w, const detail::BatchRequest& job) const {
+        if (w.schedule_ != schedule_) throw std::invalid_argument("Incompatible value workspace");
+        if (job.gradients) throw std::invalid_argument("Value-only workspace");
+        detail::validateBuffers(schedule_->function, job);
+    }
+    void evaluateRange(ValueWorkspace& w, const detail::BatchRequest& job,
+                       Index row, Index end) const {
+        valuesRange(w.values_, job, row, end);
+    }
+    void valuesRange(std::vector<double>& scratch, const detail::BatchRequest& job,
+                     Index row, Index end) const {
+        const auto& f = schedule_->function;
+        const auto& batch = job.batch;
+        try {
+            std::visit([&](const auto& slot) {
+                for (; row < end; ++row) {
+                    const auto* inputs = f.inputCount() ? batch.inputs.data + row * f.inputCount() : nullptr;
+                    replay(*f.program_, scratch.data(), slot, inputs,
+                           batch.values.data + row * f.outputCount());
+                }
+            }, schedule_->mapping);
+        } catch (...) {
+            detail::invalidateRows(f, row, end, job);
+            throw;
+        }
+    }
+
 public:
     explicit ValuePlan(const Function& f)
         : schedule_(std::make_shared<const detail::ValueSchedule>(f, *f.program_)) {}
@@ -274,26 +332,9 @@ public:
     }
     void evaluateBatchJvp(CompactJvpWorkspace& w, BatchView batch,
                           ConstBufferView directions, BufferView tangents) const {
-        if (w.schedule_ != schedule_) throw std::invalid_argument("Incompatible compact JVP workspace");
-        const auto& f = schedule_->function;
-        detail::validateDirectional(f, batch, directions, tangents);
-        const auto n = f.inputCount(), m = f.outputCount();
-        Index row = 0;
-        try {
-            std::visit([&](const auto& slot) {
-                for (; row < batch.rows; ++row)
-                    directional(*f.program_, w, slot,
-                                n ? batch.inputs.data + row*n : nullptr,
-                                n ? directions.data + row*n : nullptr,
-                                batch.values.data + row*m, tangents.data + row*m);
-            }, schedule_->mapping);
-        } catch (...) {
-            const double missing = std::numeric_limits<double>::quiet_NaN();
-            const auto remaining = (batch.rows - row) * m;
-            std::fill_n(batch.values.data + row*m, remaining, missing);
-            std::fill_n(tangents.data + row*m, remaining, missing);
-            throw;
-        }
+        const detail::JvpRequest job{batch, directions, tangents};
+        validate(w, job);
+        evaluateRange(w, job, 0, batch.rows);
     }
 
     void evaluate(ValueWorkspace& w, const std::vector<double>& inputs,
@@ -305,23 +346,9 @@ public:
         evaluateBatch(w, detail::vectorBatch(inputs, rows, outputs, nullptr, 0).batch);
     }
     void evaluateBatch(ValueWorkspace& w, BatchView batch) const {
-        if (w.schedule_ != schedule_) throw std::invalid_argument("Incompatible value workspace");
-        const auto& f = schedule_->function;
         const detail::BatchRequest job{batch, std::nullopt, 0};
-        detail::validateBuffers(f, job);
-        Index row = 0;
-        try {
-            std::visit([&](const auto& slot) {
-                for (; row < batch.rows; ++row) {
-                    const auto* inputs = f.inputCount() ? batch.inputs.data + row * f.inputCount() : nullptr;
-                    replay(*f.program_, w.values_.data(), slot, inputs,
-                           batch.values.data + row * f.outputCount());
-                }
-            }, schedule_->mapping);
-        } catch (...) {
-            detail::invalidateRows(f, row, batch.rows, job);
-            throw;
-        }
+        validate(w, job);
+        evaluateRange(w, job, 0, batch.rows);
     }
 };
 

@@ -63,6 +63,8 @@ public:
 
 // Gradient, vector-Jacobian and Hessian-vector products with bounded block storage.
 class CheckpointPlan {
+    friend struct detail::WorkerPool<CheckpointPlan, CheckpointWorkspace, detail::BatchRequest>;
+    friend struct detail::WorkerPool<CheckpointPlan, CheckpointHvpWorkspace, detail::HvpRequest>;
     using Index = detail::Index;
     std::shared_ptr<const detail::CheckpointSchedule> plan_;
 
@@ -211,43 +213,61 @@ class CheckpointPlan {
         }
     }
 
-    void runHvp(CheckpointHvpWorkspace& w, const detail::HvpRequest& job) const {
+    static constexpr Index width() noexcept { return 1; }
+
+    void validate(const CheckpointHvpWorkspace& w, const detail::HvpRequest& job) const {
         if (w.primal_.plan_ != plan_) throw std::invalid_argument("Incompatible checkpoint HVP workspace");
         const auto& batch = job.batch;
         const auto& f = plan_->function;
         detail::validateHvp(f, batch, job.directions, job.gradients, job.products, job.output);
-        const auto n = f.inputCount();
-        Index r = 0;
+    }
+    void evaluateRange(CheckpointHvpWorkspace& w, const detail::HvpRequest& job,
+                       Index r, Index end) const {
+        const auto& batch = job.batch;
+        const auto n = plan_->function.inputCount();
         try {
             std::visit([&](const auto& slots) {
-                for (; r < batch.rows; ++r)
+                for (; r < end; ++r)
                     batch.values.data[r] = hvpRow(w, slots, n ? batch.inputs.data + r*n : nullptr,
                         n ? job.directions.data + r*n : nullptr, n ? job.gradients.data + r*n : nullptr,
                         n ? job.products.data + r*n : nullptr, job.output);
             }, plan_->mapping);
         } catch (...) {
-            detail::invalidateHvp(n, job, r, batch.rows);
+            detail::invalidateHvp(n, job, r, end);
             throw;
         }
     }
 
-    void run(CheckpointWorkspace& w, const detail::BatchRequest& job) const {
+    void validate(const CheckpointWorkspace& w, const detail::BatchRequest& job) const {
         if (w.plan_ != plan_) throw std::invalid_argument("Incompatible checkpoint workspace");
         const auto& f = plan_->function;
         detail::validateBuffers(f, job);
+    }
+    void evaluateRange(CheckpointWorkspace& w, const detail::BatchRequest& job,
+                       Index r, Index end) const {
+        if (!job.gradients) return valuePlan().valuesRange(w.live_, job, r, end);
+        const auto& f = plan_->function;
         const auto n = f.inputCount(), m = f.outputCount();
-        Index r = 0;
         try {
             std::visit([&](const auto& slots) {
-                for (; r < job.batch.rows; ++r)
+                for (; r < end; ++r)
                     row(w, slots, n ? job.batch.inputs.data + r*n : nullptr,
                         job.batch.values.data + r*m, n ? job.gradients->data + r*n : nullptr,
                         job.seeds ? job.seeds->data + r*m : nullptr, job.output);
             }, plan_->mapping);
         } catch (...) {
-            detail::invalidateRows(f, r, job.batch.rows, job);
+            detail::invalidateRows(f, r, end, job);
             throw;
         }
+    }
+
+    void runHvp(CheckpointHvpWorkspace& w, const detail::HvpRequest& job) const {
+        validate(w, job);
+        evaluateRange(w, job, 0, job.batch.rows);
+    }
+    void run(CheckpointWorkspace& w, const detail::BatchRequest& job) const {
+        validate(w, job);
+        evaluateRange(w, job, 0, job.batch.rows);
     }
 
 public:
@@ -298,6 +318,13 @@ public:
         runHvp(w, {batch, directions, gradients, products, output});
     }
 
+    void evaluateBatch(CheckpointWorkspace& w, const std::vector<double>& inputs, Index rows,
+                       std::vector<double>& values) const {
+        run(w, detail::vectorBatch(inputs, rows, values, nullptr, 0));
+    }
+    void evaluateBatch(CheckpointWorkspace& w, BatchView batch) const {
+        run(w, {batch, std::nullopt, 0});
+    }
     void evaluateBatch(CheckpointWorkspace& w, const std::vector<double>& inputs, Index rows,
                        std::vector<double>& values, std::vector<double>& gradients,
                        Index output = 0) const {

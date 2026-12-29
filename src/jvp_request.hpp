@@ -4,12 +4,6 @@
 
 namespace adjointforge::detail {
 
-struct JvpRequest {
-    BatchView batch;
-    ConstBufferView directions;
-    BufferView tangents;
-};
-
 inline JvpRequest vectorJvp(const std::vector<double>& inputs,
                             const std::vector<double>& directions, Index rows,
                             std::vector<double>& values, std::vector<double>& tangents) {

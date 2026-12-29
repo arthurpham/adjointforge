@@ -44,6 +44,53 @@ count and the minimum on your production CPU. When the application already
 parallelizes models, prefer a serial accelerator workspace per outer worker
 to avoid oversubscribing the host.
 
+## Large graphs
+
+Pass a [ValuePlan](compact.md) or a [CheckpointPlan](checkpoint.md) to
+distribute independent scenarios while sharing the graph and its slot map.
+Link `AdjointForge::Acceleration` for the worker threads. These plans
+process whole scalar rows. The third constructor argument sets a positive
+minimum row count per worker. It defaults to one since even a single
+scenario can involve hundreds of thousands of operations.
+
+| Pool | Prepared plan | Results per row |
+| --- | --- | --- |
+| `ParallelEvaluator` | `ValuePlan` | All values |
+| `ParallelEvaluator` | `CheckpointPlan` | All values, optionally a selected gradient or weighted VJP |
+| `ParallelJvpEvaluator` | `ValuePlan` | All values and directional derivatives |
+| `ParallelHvpEvaluator` | `CheckpointPlan` | One value, its gradient and Hessian-vector product |
+
+This example evaluates the second output's Hessian times the direction
+`3` at each input point.
+
+```cpp
+#include <adjointforge/parallel.hpp>
+
+int main() {
+    namespace af = adjointforge;
+    af::Recorder r;
+    auto x = r.input(), y = x;
+    for (int i = 0; i < 10000; ++i) y = y + x;
+    const af::CheckpointPlan plan(r.finalize({y, y*x}));
+    af::ParallelHvpEvaluator pool(plan, 4);
+    constexpr std::size_t rows = 32;
+    std::vector<double> points(rows, 2), directions(rows, 3);
+    std::vector<double> values(rows), gradients(rows), products(rows);
+    pool.evaluate(points, directions, rows, values, gradients, products, 1);
+    return products.back() == 60006 ? 0 : 1;
+}
+```
+
+All row pools report the total scratch across configured workers through
+`pool.workspaceBytes()`. Count `plan.mappingBytes()` once, even if a JVP or
+value pool also uses `plan.valuePlan()`. Budget separately for the common
+graph, caller buffers, thread stacks and synchronization. A value-only
+pool rejects gradient and VJP requests before writing any results.
+
+The [projection benchmark](../benchmarks/compact.md#parallel-replay)
+compares one and four workers for each operation. See the ownership and
+failure rules below, including for exceptions from custom functions.
+
 ## Forward-mode scenarios
 
 A `ParallelJvpEvaluator` splits a batch of points and directions among
@@ -152,7 +199,7 @@ joins all background threads. Prepare and run the pool in the default
 floating-point environment described in the acceleration guide.
 
 Validation precedes dispatch. If several batch partitions encounter
-numerical errors, the evaluator waits for workers to finish, preserves
+numerical errors or callback exceptions, the evaluator waits for workers to finish, preserves
 all rows before the first failing row, fills that row and the rest of the
 batch with NaNs and rethrows the exception from the earliest failed row.
 The next batch can reuse the pool. If creating a background thread fails,

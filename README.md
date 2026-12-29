@@ -41,7 +41,7 @@ binary rebuilds and saved graphs. Pin the source revision when integrating a mod
 - [Saving and loading models](docs/serialization.md) and [reusing compiled plans](docs/cache.md)
 - [Compact values and directional derivatives](docs/compact.md),
   [checkpointed gradients and Hessian-vector products](docs/checkpoint.md)
-  and [large projection benchmark](benchmarks/compact.md)
+  with [worker pools](docs/parallel.md#large-graphs) and a [large projection benchmark](benchmarks/compact.md)
 - [Graph optimization](docs/optimization.md) and [performance measurement](benchmarks/README.md)
 
 ## Use one calculation for pricing and risk

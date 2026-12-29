@@ -107,6 +107,9 @@ int main() {
     std::vector<double> entries(sparse.nonzeros()), totals(f.outputCount());
 #ifdef AF_TEST_ACCELERATION
     adjointforge::ParallelSparseJacobian parallelSparse(sparse, 2);
+    adjointforge::ParallelEvaluator compactPool(compact, 2), reversePool(checkpoint, 2);
+    adjointforge::ParallelJvpEvaluator dualPool(compact, 2);
+    adjointforge::ParallelHvpEvaluator secondPool(checkpoint, 2);
     parallelSparse.evaluate(point, totals, entries);
 #endif
     const adjointforge::CustomUnary square([](double a) { return a*a; },
@@ -174,6 +177,11 @@ int main() {
     if (matrix[0] != 0 || matrix[1] != 1 || matrix[2] != 1 || matrix[3] != 0) return 1;
     hvp.evaluate(hwork, scenarios, scenarios, 17, selected, deltas, products);
     if (selected[0] != 9 || products[0] != 3 || products[33] != 3) return 1;
+    compactPool.evaluate(scenarios, 17, prices);
+    reversePool.evaluate(scenarios, 17, prices, &deltas);
+    dualPool.evaluate(scenarios, scenarios, 17, prices, tangents);
+    secondPool.evaluate(scenarios, scenarios, 17, selected, deltas, products);
+    if (prices[33] != 6 || deltas[0] != 3 || tangents[32] != 18 || products[33] != 3) return 1;
     accelerated.evaluate(scratch, scenarios, 17, prices, &deltas);
     if (prices[0] != 9 || deltas[33] != 3) return 1;
     const adjointforge::BatchView packed{17, {scenarios.data(), 34}, {prices.data(), 34}};
