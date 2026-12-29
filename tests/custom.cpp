@@ -172,6 +172,39 @@ void repeated() {
     }
 }
 
+void weighted() {
+    for (const auto& test : weightedCases()) {
+        const auto f = weightedModel(test);
+        const af::SecondOrder model(f);
+        const af::CheckpointPlan blocks(f, 1);
+        auto w = model.createWorkspace();
+        auto h = blocks.createHvpWorkspace();
+        Data point(2), g(2), p(2);
+        model.evaluate(w, point, test.direction, g, p);
+        check(g == point && p == test.expected, "Weighted custom curvature");
+        blocks.evaluateHvp(h, point, test.direction, g, p);
+        check(g == point && p == test.expected, "Checkpointed weighted curvature");
+    }
+
+    af::Recorder r;
+    const auto x = r.input(), y = r.input();
+    const double u = std::ldexp(1.0, -52);
+    const Binary linear(
+        [u](double a, double b) { return (1+u)*b-a; },
+        [u](double, double) { return Binary::Gradient{-1,1+u}; });
+    const auto f = r.finalize(linear(x,y));
+    auto w = f.createWorkspace();
+    Data t(1), value(1);
+    w.setInputs({0,0});
+    f.forward(w);
+    f.jvp(w, {1,1-u}, t);
+    check(t[0] == -u*u, "Rounded away custom tangent");
+    const af::ValuePlan compact(f);
+    auto dual = compact.createJvpWorkspace();
+    compact.evaluateJvp(dual, {0,0}, {1,1-u}, value, t);
+    check(t[0] == -u*u, "Rounded away compact custom tangent");
+}
+
 void extremes() {
     af::Recorder r;
     const auto x = r.input();
@@ -207,5 +240,6 @@ int main() {
     passive();
     contracts();
     repeated();
+    weighted();
     extremes();
 }

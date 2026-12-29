@@ -57,12 +57,38 @@ public:
     }
 };
 
+// With factors between 2^-250 and 2^250, each product is a multiple
+// of 2^-604 and the weighted sum is smaller than 2^752. Even a single
+// bit left by cancellation stays in the normal double range.
+inline bool moderateFactor(double x) noexcept {
+    const double m = std::abs(x);
+    return m >= 0x1p-250 && m <= 0x1p250;
+}
+
+inline double customProduct(double x, double y, double z) {
+    if (moderateFactor(x) && moderateFactor(y) && moderateFactor(z)) return (x*y)*z;
+    return CurvatureScale{}.weight({x, y, z});
+}
+
+inline double weightedCustomDot(double x, double dx, double y, double dy, double seed) {
+    if (moderateFactor(x) && moderateFactor(dx) && moderateFactor(y) &&
+        moderateFactor(dy) && moderateFactor(seed)) {
+        // Use the same compensated sum as the scaled determinant.
+        const double rounded = y * dy;
+        const double error = std::fma(y, dy, -rounded);
+        return (std::fma(x, dx, rounded) + error) * seed;
+    }
+    if (!x || !dx) return customProduct(y, dy, seed);
+    if (!y || !dy) return customProduct(x, dx, seed);
+    return CurvatureScale{}.determinant(x, dx, -y, dy).weight({seed});
+}
+
 // A directional derivative can be finite even when the two products
 // overflow before cancellation. Inputs and partials have been checked.
 inline double customDot(double x, double dx, double y, double dy) {
     if (!y || !dy) return x * dx;
     if (!x || !dx) return y * dy;
-    return CurvatureScale{}.determinant(x, dx, -y, dy).weight({});
+    return weightedCustomDot(x, dx, y, dy, 1.0);
 }
 
 } // namespace adjointforge::detail

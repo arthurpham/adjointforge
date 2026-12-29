@@ -35,6 +35,17 @@ excludes the 32 shared rule objects, their captures and the lookup table.
 A larger rule may save more operations. A small rule can cost more than
 equivalent vector arithmetic since each lane calls it separately.
 
+## Comparing callback costs across revisions
+
+For a fixed workload, compare `Custom scalar` on both builds and repeat
+for the same packed backend. This isolates changes to callback replay
+from changes to the expanded pricing formula. The two nonzero direction
+components exercise the compensated gradient and Hessian products for
+a range of forwards, strikes and deviations. Compare the output checksums
+and use the [separate derivative checker](../docs/custom.md#check-a-rule-before-integration)
+to test the local rule. Keep the CPU, compiler and build flags fixed and
+alternate the order of the two executables between runs.
+
 ## Saving the option strip
 
 The benchmark loads both functions from saved graphs before running the
