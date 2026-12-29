@@ -9,6 +9,7 @@
 #include <adjointforge/acceleration.hpp>
 #include <adjointforge/cache.hpp>
 #include <adjointforge/hvp.hpp>
+#include <adjointforge/parallel.hpp>
 #endif
 #include <cmath>
 #include <cstddef>
@@ -131,6 +132,10 @@ int main() try {
     batches([&](af::BatchView batch, af::BufferView risk) { af::evaluateBatch(f, w, batch, risk); });
 
 #if defined(EXPECT_ACCELERATION) && EXPECT_ACCELERATION
+    const af::CheckpointPlan compact(f);
+    af::ParallelEvaluator workers(compact, 2);
+    batches([&](af::BatchView batch, af::BufferView risk) { workers.evaluate(batch, risk); });
+    check(workers.workspaceBytes() == 2*compact.workspaceBytes(), "Parallel workspace size");
     af::AcceleratorCache cache(2);
     const af::Accelerator plan = cache.get(f);
     af::BatchWorkspace scratch = plan.createWorkspace();

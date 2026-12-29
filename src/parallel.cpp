@@ -155,20 +155,47 @@ struct WorkerPool {
     }
 };
 
-struct ParallelState : WorkerPool<Accelerator, BatchWorkspace, BatchRequest> {
-    ParallelState(const Accelerator& a, Index count, WorkspaceMode mode, Index minimumRows)
-        : WorkerPool(a, count, minimumRows, [&](Index) { return a.createWorkspace(mode); }) {}
+// Type erase only the dispatch of a complete batch. Each pool still
+// owns one concrete plan and a fixed set of its matching workspaces.
+template<class Job>
+struct RowState {
+    using Request = Job;
+    const Index count;
+    const std::uint64_t bytes;
+    RowState(Index workers, std::uint64_t perWorker)
+        : count(workers), bytes(total(workers, perWorker)) {}
+    virtual ~RowState() = default;
+    virtual void evaluate(const Job&) = 0;
+
+    static std::uint64_t total(Index workers, std::uint64_t perWorker) {
+        if (workers && perWorker > (std::numeric_limits<std::uint64_t>::max)()/workers)
+            throw std::length_error("Parallel workspace size overflow");
+        return workers * perWorker;
+    }
 };
 
-struct ParallelHvpState : WorkerPool<HvpAccelerator, HvpWorkspace, HvpRequest> {
-    ParallelHvpState(const HvpAccelerator& a, Index count, Index minimumRows)
-        : WorkerPool(a, count, minimumRows, [&](Index) { return a.createWorkspace(); }) {}
+struct ParallelState : RowState<BatchRequest> { using RowState::RowState; };
+struct ParallelHvpState : RowState<HvpRequest> { using RowState::RowState; };
+struct ParallelJvpState : RowState<JvpRequest> { using RowState::RowState; };
+
+template<class State, class Model, class Scratch>
+struct PreparedPool final : State {
+    using Job = typename State::Request;
+    WorkerPool<Model, Scratch, Job> pool;
+
+    template<class Create>
+    PreparedPool(const Model& model, Index workers, Index minimum, std::uint64_t perWorker, Create create)
+        : State(workers, perWorker), pool(model, workers, minimum, create) {}
+
+    void evaluate(const Job& job) override { pool.evaluate(job); }
 };
 
-struct ParallelJvpState : WorkerPool<JvpAccelerator, JvpWorkspace, JvpRequest> {
-    ParallelJvpState(const JvpAccelerator& a, Index count, Index minimumRows)
-        : WorkerPool(a, count, minimumRows, [&](Index) { return a.createWorkspace(); }) {}
-};
+template<class State, class Model, class Create>
+std::unique_ptr<State> makePool(const Model& model, Index workers, Index minimum,
+                                std::uint64_t perWorker, Create create) {
+    using Scratch = decltype(create(Index{}));
+    return std::make_unique<PreparedPool<State, Model, Scratch>>(model, workers, minimum, perWorker, create);
+}
 
 struct ParallelSparseState {
     using Buffer = std::vector<double>;
@@ -222,13 +249,26 @@ struct ParallelSparseState {
 
 ParallelEvaluator::ParallelEvaluator(const Accelerator& model, std::size_t workers,
                                      WorkspaceMode mode, std::size_t minimumRowsPerWorker)
-    : state_(std::make_unique<detail::ParallelState>(model, workers, mode, minimumRowsPerWorker)) {}
+    : state_(detail::makePool<detail::ParallelState>(model, workers, minimumRowsPerWorker,
+          model.workspaceBytes(mode), [&](std::size_t) { return model.createWorkspace(mode); })) {}
+ParallelEvaluator::ParallelEvaluator(const ValuePlan& model, std::size_t workers,
+                                     std::size_t minimumRowsPerWorker)
+    : state_(detail::makePool<detail::ParallelState>(model, workers, minimumRowsPerWorker,
+          model.workspaceBytes(), [&](std::size_t) { return model.createWorkspace(); })) {}
+ParallelEvaluator::ParallelEvaluator(const CheckpointPlan& model, std::size_t workers,
+                                     std::size_t minimumRowsPerWorker)
+    : state_(detail::makePool<detail::ParallelState>(model, workers, minimumRowsPerWorker,
+          model.workspaceBytes(), [&](std::size_t) { return model.createWorkspace(); })) {}
 ParallelEvaluator::~ParallelEvaluator() = default;
 ParallelEvaluator::ParallelEvaluator(ParallelEvaluator&&) noexcept = default;
 ParallelEvaluator& ParallelEvaluator::operator=(ParallelEvaluator&&) noexcept = default;
 
 std::size_t ParallelEvaluator::workers() const noexcept {
-    return state_ ? state_->workers.size() : 0;
+    return state_ ? state_->count : 0;
+}
+
+std::uint64_t ParallelEvaluator::workspaceBytes() const noexcept {
+    return state_ ? state_->bytes : 0;
 }
 
 void ParallelEvaluator::evaluate(const std::vector<double>& inputs, std::size_t rows,
@@ -262,13 +302,22 @@ void ParallelEvaluator::run(const detail::BatchRequest& job) {
 
 ParallelHvpEvaluator::ParallelHvpEvaluator(const HvpAccelerator& model, std::size_t workers,
                                            std::size_t minimumRowsPerWorker)
-    : state_(std::make_unique<detail::ParallelHvpState>(model, workers, minimumRowsPerWorker)) {}
+    : state_(detail::makePool<detail::ParallelHvpState>(model, workers, minimumRowsPerWorker,
+          model.workspaceBytes(), [&](std::size_t) { return model.createWorkspace(); })) {}
+ParallelHvpEvaluator::ParallelHvpEvaluator(const CheckpointPlan& model, std::size_t workers,
+                                           std::size_t minimumRowsPerWorker)
+    : state_(detail::makePool<detail::ParallelHvpState>(model, workers, minimumRowsPerWorker,
+          model.hvpWorkspaceBytes(), [&](std::size_t) { return model.createHvpWorkspace(); })) {}
 ParallelHvpEvaluator::~ParallelHvpEvaluator() = default;
 ParallelHvpEvaluator::ParallelHvpEvaluator(ParallelHvpEvaluator&&) noexcept = default;
 ParallelHvpEvaluator& ParallelHvpEvaluator::operator=(ParallelHvpEvaluator&&) noexcept = default;
 
 std::size_t ParallelHvpEvaluator::workers() const noexcept {
-    return state_ ? state_->workers.size() : 0;
+    return state_ ? state_->count : 0;
+}
+
+std::uint64_t ParallelHvpEvaluator::workspaceBytes() const noexcept {
+    return state_ ? state_->bytes : 0;
 }
 
 void ParallelHvpEvaluator::evaluate(const std::vector<double>& inputs,
@@ -290,13 +339,22 @@ void ParallelHvpEvaluator::run(const detail::HvpRequest& job) {
 
 ParallelJvpEvaluator::ParallelJvpEvaluator(const JvpAccelerator& model, std::size_t workers,
                                            std::size_t minimumRowsPerWorker)
-    : state_(std::make_unique<detail::ParallelJvpState>(model, workers, minimumRowsPerWorker)) {}
+    : state_(detail::makePool<detail::ParallelJvpState>(model, workers, minimumRowsPerWorker,
+          model.workspaceBytes(), [&](std::size_t) { return model.createWorkspace(); })) {}
+ParallelJvpEvaluator::ParallelJvpEvaluator(const ValuePlan& model, std::size_t workers,
+                                           std::size_t minimumRowsPerWorker)
+    : state_(detail::makePool<detail::ParallelJvpState>(model, workers, minimumRowsPerWorker,
+          model.jvpWorkspaceBytes(), [&](std::size_t) { return model.createJvpWorkspace(); })) {}
 ParallelJvpEvaluator::~ParallelJvpEvaluator() = default;
 ParallelJvpEvaluator::ParallelJvpEvaluator(ParallelJvpEvaluator&&) noexcept = default;
 ParallelJvpEvaluator& ParallelJvpEvaluator::operator=(ParallelJvpEvaluator&&) noexcept = default;
 
 std::size_t ParallelJvpEvaluator::workers() const noexcept {
-    return state_ ? state_->workers.size() : 0;
+    return state_ ? state_->count : 0;
+}
+
+std::uint64_t ParallelJvpEvaluator::workspaceBytes() const noexcept {
+    return state_ ? state_->bytes : 0;
 }
 
 void ParallelJvpEvaluator::evaluate(const std::vector<double>& inputs,

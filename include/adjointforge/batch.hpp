@@ -84,6 +84,12 @@ inline void validateBuffers(const Function& f, const BatchRequest& job) {
         throw std::invalid_argument("Batch buffers overlap a destination");
 }
 
+struct JvpRequest {
+    BatchView batch;
+    ConstBufferView directions;
+    BufferView tangents;
+};
+
 inline BatchView directionalBatch(const std::vector<double>& inputs,
                                   const std::vector<double>& directions, Index rows,
                                   std::vector<double>& values, std::vector<double>& tangents) {

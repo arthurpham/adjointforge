@@ -73,10 +73,25 @@ use their own plan. Applications can share one map for all modes using
 
 ## Hessian-vector products
 
-The final two timings return the premium surplus, its four gradient entries
+The two HVP timings return the premium surplus, its four gradient entries
 and the four entries of the Hessian times the same direction as the JVP
 run. The independent reference differentiates the integrated daily gradient
 in that direction. Reconstructing both the local values and the tangents
 takes extra time. On this model, the default plan uses 60,733 scratch bytes
 per worker including output selection bits, plus the shared 153,316-byte
 map. Ordinary second-order replay uses 4,906,112 scratch bytes per worker.
+
+## Parallel replay
+
+Add `-DADJOINTFORGE_BUILD_ACCELERATION=ON` to the configure command to
+include persistent worker pools. The parallel table measures the same
+eight scenarios with one and four workers, including validation and
+synchronization. Pool construction, a warm-up and the checks against the
+independent model are outside the timed interval. The smoke run supplies
+only two rows, so at most two workers participate.
+
+`PoolScratchBytes` is the sum of all worker buffers. Add the shared map
+once for the whole pool. For example, four HVP workers use 242,932 bytes
+of scratch plus 153,316 bytes for the map on the 30-year model.
+The pools run scalar rows and do not require JIT support. See the
+[parallel guide](../docs/parallel.md#large-graphs) for API details.

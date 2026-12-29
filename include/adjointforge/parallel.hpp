@@ -1,6 +1,7 @@
 #pragma once
 
 #include "hvp.hpp"
+#include "checkpoint.hpp"
 #include "jvp.hpp"
 #include "sparse.hpp"
 
@@ -16,6 +17,11 @@ public:
     ParallelEvaluator(const Accelerator& accelerator, std::size_t workers,
                       WorkspaceMode mode = WorkspaceMode::valuesAndGradients,
                       std::size_t minimumRowsPerWorker = 256);
+    // Compact and checkpointed plans distribute whole scalar rows.
+    ParallelEvaluator(const ValuePlan& model, std::size_t workers,
+                      std::size_t minimumRowsPerWorker = 1);
+    ParallelEvaluator(const CheckpointPlan& model, std::size_t workers,
+                      std::size_t minimumRowsPerWorker = 1);
     ~ParallelEvaluator();
     ParallelEvaluator(const ParallelEvaluator&) = delete;
     ParallelEvaluator& operator=(const ParallelEvaluator&) = delete;
@@ -23,6 +29,7 @@ public:
     ParallelEvaluator& operator=(ParallelEvaluator&&) noexcept;
 
     std::size_t workers() const noexcept;
+    std::uint64_t workspaceBytes() const noexcept;
     void evaluate(BatchView batch);
     void evaluate(BatchView batch, BufferView gradients, std::size_t output = 0);
     void evaluateVjp(BatchView batch, ConstBufferView seeds, BufferView gradients);
@@ -45,6 +52,8 @@ class ParallelHvpEvaluator {
 public:
     ParallelHvpEvaluator(const HvpAccelerator& accelerator, std::size_t workers,
                          std::size_t minimumRowsPerWorker = 256);
+    ParallelHvpEvaluator(const CheckpointPlan& model, std::size_t workers,
+                         std::size_t minimumRowsPerWorker = 1);
     ~ParallelHvpEvaluator();
     ParallelHvpEvaluator(const ParallelHvpEvaluator&) = delete;
     ParallelHvpEvaluator& operator=(const ParallelHvpEvaluator&) = delete;
@@ -52,6 +61,7 @@ public:
     ParallelHvpEvaluator& operator=(ParallelHvpEvaluator&&) noexcept;
 
     std::size_t workers() const noexcept;
+    std::uint64_t workspaceBytes() const noexcept;
     void evaluate(BatchView batch, ConstBufferView directions, BufferView gradients,
                   BufferView products, std::size_t output = 0);
     void evaluate(const std::vector<double>& inputs, const std::vector<double>& directions,
@@ -69,6 +79,8 @@ class ParallelJvpEvaluator {
 public:
     ParallelJvpEvaluator(const JvpAccelerator& accelerator, std::size_t workers,
                          std::size_t minimumRowsPerWorker = 256);
+    ParallelJvpEvaluator(const ValuePlan& model, std::size_t workers,
+                         std::size_t minimumRowsPerWorker = 1);
     ~ParallelJvpEvaluator();
     ParallelJvpEvaluator(const ParallelJvpEvaluator&) = delete;
     ParallelJvpEvaluator& operator=(const ParallelJvpEvaluator&) = delete;
@@ -76,6 +88,7 @@ public:
     ParallelJvpEvaluator& operator=(ParallelJvpEvaluator&&) noexcept;
 
     std::size_t workers() const noexcept;
+    std::uint64_t workspaceBytes() const noexcept;
     void evaluate(BatchView batch, ConstBufferView directions, BufferView tangents);
     void evaluate(const std::vector<double>& inputs, const std::vector<double>& directions,
                   std::size_t rows, std::vector<double>& values, std::vector<double>& tangents);
