@@ -67,6 +67,16 @@ class CustomRegistry {
         return n;
     }
 
+    void requireBindings(const Function& f) const {
+        for (const auto& entry : f.program_->rules)
+            if (!ids_.count(entry.first)) throw std::invalid_argument("Unregistered custom function");
+    }
+
+    void encode(const Function& f, Byte* data) const {
+        detail::archive::writeProgram(*f.program_, format, data,
+            [&](Byte* p, const detail::Node& n) { write(p, n); });
+    }
+
 public:
     CustomRegistry() = default;
     CustomRegistry(const CustomRegistry&) = default;
@@ -84,20 +94,35 @@ public:
     // Built-in graphs retain their ordinary version 1 representation.
     std::vector<std::uint8_t> serialize(const Function& f) const {
         if (!f.customFunctionCount()) return adjointforge::serialize(f);
-        for (const auto& entry : f.program_->rules)
-            if (!ids_.count(entry.first)) throw std::invalid_argument("Unregistered custom function");
-        return detail::archive::writeProgram(*f.program_, format,
-            [&](Byte* p, const detail::Node& n) { write(p, n); });
+        requireBindings(f);
+        std::vector<Byte> bytes(serializedSize(f));
+        encode(f, bytes.data());
+        return bytes;
     }
 
-    Function deserialize(const std::vector<std::uint8_t>& bytes, DeserializeLimits limits = {}) const {
+    std::size_t serializeInto(const Function& f, Byte* data, std::uint64_t capacity) const {
+        if (!f.customFunctionCount()) return adjointforge::serializeInto(f, data, capacity);
+        requireBindings(f);
+        const auto required = serializedSize(f);
+        detail::archive::prepare(data, capacity, required);
+        encode(f, data);
+        return required;
+    }
+
+    Function deserializeFrom(const Byte* data, std::uint64_t count,
+                             DeserializeLimits limits = {}) const {
         namespace wire = detail::archive;
-        if (bytes.size() >= 8 && wire::get(bytes.data() + 4) == wire::version)
-            return adjointforge::deserialize(bytes, limits);
-        auto program = wire::readProgram(bytes, limits, format,
+        const wire::Source source{data, count, limits};
+        if (source.format == wire::version)
+            return Function(wire::readProgram(source, wire::version, wire::readNode));
+        auto program = wire::readProgram(source, format,
             [&](const Byte* p, detail::Graph& graph) { return read(p, graph); });
         if (program->rules.empty()) throw std::invalid_argument("Expected a custom operation");
         return Function(std::move(program));
+    }
+
+    Function deserialize(const std::vector<std::uint8_t>& bytes, DeserializeLimits limits = {}) const {
+        return deserializeFrom(bytes.data(), bytes.size(), limits);
     }
 };
 

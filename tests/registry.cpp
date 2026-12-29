@@ -2,6 +2,7 @@
 #include <adjointforge/checkpoint.hpp>
 #include <adjointforge/optimize.hpp>
 #include <adjointforge/registry.hpp>
+#include <algorithm>
 #include <future>
 #include <memory>
 
@@ -30,7 +31,24 @@ void roundTrip() {
     af::CustomRegistry producer;
     producer.bind(unary, u);
     rejects<Invalid>([&] { (void)producer.serialize(f); });
+    Bytes raw(fixture.size()+2, 0xff);
+    auto* data = raw.data()+1;
+    const auto n = af::serializedSize(f);
+    check(n == fixture.size(), "Registered graph size");
+    rejects<Invalid>([&] { producer.serializeInto(f, data, n); });
+    rejects<Invalid>([&] { af::serializeInto(f, data, n); });
     producer.bind(binary, q);
+    rejects<Invalid>([&] { producer.deserializeFrom(nullptr, n); });
+    rejects<Invalid>([&] { producer.serializeInto(f, nullptr, n); });
+    rejects<std::length_error>([&] { producer.serializeInto(f, data, n-1); });
+    check(raw == Bytes(n+2, 0xff), "Changed destination on invalid input");
+    check(producer.serializeInto(f, data, n+1) == n && raw.front() == 0xff && raw.back() == 0xff &&
+          std::equal(fixture.begin(), fixture.end(), data), "Reused nonzero buffer");
+    rejects<std::length_error>([&] { producer.deserializeFrom(data, n, {3,1,2,n-1}); });
+    rejects<Invalid>([&] { producer.deserializeFrom(data, n+1); });
+    const auto fromBuffer = producer.deserializeFrom(data, n);
+    std::fill(raw.begin(), raw.end(), 0);
+    check(producer.serialize(fromBuffer) == fixture, "Retained archive buffer");
     check(producer.serialize(f) == fixture, "Version 2 wire fixture");
     rejects<Invalid>([&] { (void)af::serialize(f); });
     rejects<Invalid>([&] { (void)af::deserialize(fixture); });
@@ -61,6 +79,9 @@ void roundTrip() {
 
     const auto ordinary = r.finalize({x*x, -0.0, x});
     const auto saved = af::serialize(ordinary);
+    Bytes v1(saved.size(), 0xff);
+    check(producer.serializeInto(ordinary, v1.data(), v1.size()) == v1.size() && v1 == saved &&
+          af::serialize(producer.deserializeFrom(v1.data(),v1.size())) == saved, "Registry v1 buffer");
     check(producer.serialize(ordinary) == saved &&
           af::serialize(producer.deserialize(saved)) == saved, "Registry changed v1 graph");
     const auto folded = af::optimize(r.finalize(q(r.constant(2), r.constant(1))));

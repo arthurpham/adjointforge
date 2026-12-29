@@ -1,6 +1,7 @@
 #include <adjointforge/second_order.hpp>
 #include <adjointforge/compact.hpp>
 #include <adjointforge/custom.hpp>
+#include <adjointforge/registry.hpp>
 #include <adjointforge/checkpoint.hpp>
 #include <adjointforge/sparse.hpp>
 #include <adjointforge/batch.hpp>
@@ -117,6 +118,10 @@ int main() {
     const adjointforge::CustomUnary square([](double a) { return a*a; },
         [](double a) { return 2*a; }, [](double) { return 2.0; });
     const auto custom = recorder.finalize(square(x) + y);
+    adjointforge::CustomRegistry registry;
+    registry.bind(1, square);
+    std::vector<std::uint8_t> archive(adjointforge::serializedSize(f));
+    std::vector<std::uint8_t> customArchive(adjointforge::serializedSize(custom));
     const adjointforge::CheckpointPlan customPlan(custom, 1);
     auto customWorkspace = customPlan.createHvpWorkspace();
     adjointforge::Recorder reserved;
@@ -127,6 +132,9 @@ int main() {
     if (allocations.load() != recordingStart || reserved.nodeCount() != 6145) return 1;
     const auto before = allocations.load();
     for (int i = 1; i <= 1000; ++i) {
+        if (adjointforge::serializeInto(f, archive.data(), archive.size()) != archive.size() ||
+            registry.serializeInto(custom, customArchive.data(), customArchive.size()) !=
+                customArchive.size()) return 1;
         point[0] = i;
         customPlan.evaluateHvp(customWorkspace, point, direction, derivative, product);
         if (derivative[0] != 2*i || derivative[1] != 1 || product[0] != 4 || product[1]) return 1;

@@ -130,23 +130,31 @@ void record(std::size_t steps, std::size_t samples, bool reserve) {
               << std::fixed << std::setprecision(3) << times[samples/2] << '\n';
 }
 
-void save(const af::Function& f, std::size_t samples, const std::vector<std::uint8_t>& reference) {
+void save(const af::Function& f, std::size_t samples, const std::vector<std::uint8_t>& reference,
+          bool reuse) {
     std::vector<double> times(samples);
+    std::vector<std::uint8_t> buffer(reuse ? af::serializedSize(f) : 0, 0xff);
     std::size_t peak = 0;
     for (auto& time : times) {
         const auto initial = heap::current.load();
         heap::peak.store(initial);
         const auto start = Clock::now();
-        const auto bytes = af::serialize(f);
+        if (reuse) {
+            if (af::serializeInto(f, buffer.data(), buffer.size()) != buffer.size())
+                throw std::runtime_error("Incorrect archive size");
+        } else {
+            buffer = af::serialize(f);
+        }
         const std::chrono::duration<double, std::milli> elapsed = Clock::now() - start;
         time = elapsed.count();
         peak = (std::max)(peak, heap::peak.load() - initial);
-        if (bytes != reference) throw std::runtime_error("Graph archive mismatch");
+        if (buffer != reference) throw std::runtime_error("Graph archive mismatch");
+        if (!reuse) std::vector<std::uint8_t>().swap(buffer);
     }
     std::sort(times.begin(), times.end());
-    std::cout << "Save " << f.nodeCount() << ' ' << peak << ' ' << std::fixed
+    std::cout << (reuse ? "SaveInto " : "Save ") << f.nodeCount() << ' ' << peak << ' ' << std::fixed
               << std::setprecision(3) << times[samples/2] << '\n';
-    if (samples == 1 && peak > reference.size() + 16384)
+    if ((reuse && peak) || (samples == 1 && peak > reference.size() + 16384))
         throw std::runtime_error("Graph archive exceeded its heap budget");
 }
 
@@ -160,7 +168,8 @@ void repeated(std::size_t steps, std::size_t samples) {
     });
     const auto f = model.snapshot();
     const auto archive = af::serialize(f);
-    save(f, samples, archive);
+    save(f, samples, archive, false);
+    save(f, samples, archive, true);
     measure("Load", samples, factor, nodes, 24*nodes, [&] { return af::deserialize(archive); });
     measure("Optimize", samples, factor, steps + 5, 17*nodes, [&] { return af::optimize(f); });
 }

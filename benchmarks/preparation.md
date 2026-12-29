@@ -25,6 +25,7 @@ Each row reports one preparation operation.
 | Snapshot | Finalize the running value, a passive negative zero and the same running value again |
 | Prefix | Select the initial input twice with a passive negative zero between them |
 | Save | Serialize the full snapshot to a v1 byte vector and compare it with a reference archive |
+| SaveInto | Write the same bytes to an existing buffer with no further allocation |
 | Load | Decode and validate the full snapshot from a v1 byte vector |
 | Optimize | Fold the scale to one and reuse the common product |
 | Unique | Optimize a chain of 262,144 additions of one input with no common expressions |
@@ -46,7 +47,7 @@ cost varies with the C++ standard library and the final node count. The executab
 to track requested bytes. The counter updates are included in the timings.
 The benchmark reports the largest additional live allocation total across
 the passes, including the returned function. It excludes storage live
-before the operation, tracking headers, allocator overhead, alignment
+before the operation (including the destination of `SaveInto`), tracking headers, allocator overhead, alignment
 padding, thread stacks and over-aligned allocations. The graph uses
 default-aligned storage. Process memory can be higher.
 

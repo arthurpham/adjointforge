@@ -180,23 +180,33 @@ inline Node readNode(const Byte* p, const Graph& graph) {
     return n;
 }
 
+// Caller-provided lengths can come from 64-bit files on a 32-bit host.
+// Reject unaddressable ranges before narrowing or touching the storage.
+inline Index checkedRange(const Byte* data, std::uint64_t size) {
+    if (!data) throw std::invalid_argument("Null graph buffer");
+    const auto first = reinterpret_cast<std::uintptr_t>(data);
+    if (size > static_cast<std::uint64_t>((std::numeric_limits<std::ptrdiff_t>::max)()) ||
+        size > (std::numeric_limits<std::uintptr_t>::max)() - first)
+        throw std::length_error("Graph buffer exceeds addressable storage");
+    return static_cast<Index>(size);
+}
+
+inline void prepare(Byte* data, std::uint64_t capacity, Index required) {
+    if (checkedRange(data, capacity) < required)
+        throw std::length_error("Graph buffer is too small");
+    // Match a freshly sized vector for all reserved bytes and unused operands.
+    std::memset(data, 0, required);
+}
+
 template<class WriteNode>
-inline std::vector<Byte> writeProgram(const Program& program, std::uint32_t format,
-                                      WriteNode write) {
-    if (program.nodes.size() > Slot::limit || program.outputs.size() > Slot::limit)
-        throw std::length_error("Graph exceeds archive field widths");
-    const auto nodes = static_cast<std::uint32_t>(program.nodes.size());
-    const auto outputs = static_cast<std::uint32_t>(program.outputs.size());
-    const auto size = sizeOf(nodes, outputs);
-    std::vector<std::uint8_t> bytes;
-    if (size > bytes.max_size()) throw std::length_error("Graph exceeds byte buffer capacity");
-    bytes.resize(static_cast<std::size_t>(size));
-    auto* p = bytes.data();
+inline void writeProgram(const Program& program, std::uint32_t format,
+                         Byte* data, WriteNode write) {
+    auto* p = data;
     put(p, magic);
     put(p + 4, format);
     put(p + 8, static_cast<std::uint32_t>(program.inputs));
-    put(p + 12, nodes);
-    put(p + 16, outputs);
+    put(p + 12, static_cast<std::uint32_t>(program.nodes.size()));
+    put(p + 16, static_cast<std::uint32_t>(program.outputs.size()));
     p += header;
     for (const auto& n : program.nodes) {
         write(p, n);
@@ -206,27 +216,37 @@ inline std::vector<Byte> writeProgram(const Program& program, std::uint32_t form
         put(p, static_cast<std::uint32_t>(id));
         p += 4;
     }
-    put(p, checksum(bytes.data(), bytes.size() - trailer));
-    return bytes;
+    put(p, checksum(data, static_cast<Index>(p - data)));
 }
 
-template<class ReadNode>
-inline std::shared_ptr<const Program> readProgram(const std::vector<Byte>& bytes,
-                                                  DeserializeLimits limits, std::uint32_t format,
-                                                  ReadNode read) {
-    if (bytes.size() > limits.maxBytes) throw std::length_error("Graph exceeds byte limit");
-    const auto* p = bytes.data();
-    if (bytes.size() < header + trailer ||
-        get(p) != magic || get(p + 4) != format)
-        throw std::invalid_argument("Unsupported graph header");
+struct Source {
+    const Byte* data;
+    Index size;
+    std::uint32_t format;
+    DeserializeLimits limits;
 
+    Source(const Byte* p, std::uint64_t count, DeserializeLimits bounds) : data(p), limits(bounds) {
+        if (count > limits.maxBytes) throw std::length_error("Graph exceeds byte limit");
+        size = checkedRange(p, count);
+        if (size < header + trailer || get(p) != magic)
+            throw std::invalid_argument("Unsupported graph header");
+        format = get(p + 4);
+    }
+};
+
+template<class ReadNode>
+inline std::shared_ptr<const Program> readProgram(const Source& bytes, std::uint32_t format,
+                                                  ReadNode read) {
+    const auto& limits = bytes.limits;
+    if (bytes.format != format) throw std::invalid_argument("Unsupported graph version");
+    const auto* p = bytes.data;
     const auto inputs = get(p + 8), nodes = get(p + 12), outputs = get(p + 16);
     if (!nodes || inputs > nodes || !outputs) throw std::invalid_argument("Invalid graph counts");
     if (nodes > limits.maxNodes || inputs > limits.maxInputs || outputs > limits.maxOutputs)
         throw std::length_error("Graph exceeds count limits");
-    if (sizeOf(nodes, outputs) != bytes.size())
+    if (sizeOf(nodes, outputs) != bytes.size)
         throw std::invalid_argument("Graph length mismatch");
-    const auto payload = bytes.size() - trailer;
+    const auto payload = bytes.size - trailer;
     if (checksum(p, payload) != get(p + payload))
         throw std::invalid_argument("Graph checksum mismatch");
 
@@ -253,16 +273,46 @@ inline std::shared_ptr<const Program> readProgram(const std::vector<Byte>& bytes
 
 } // namespace detail::archive
 
+// Versions 1 and 2 have identical record widths. Size depends only on
+// graph dimensions, even when writing requires custom rule bindings.
+inline std::size_t serializedSize(const Function& f) {
+    namespace wire = detail::archive;
+    if (f.nodeCount() > detail::Slot::limit || f.outputCount() > detail::Slot::limit)
+        throw std::length_error("Graph exceeds archive field widths");
+    const auto size = wire::sizeOf(static_cast<std::uint32_t>(f.nodeCount()),
+                                   static_cast<std::uint32_t>(f.outputCount()));
+    if (size > static_cast<std::uint64_t>((std::numeric_limits<std::ptrdiff_t>::max)()))
+        throw std::length_error("Graph exceeds byte buffer capacity");
+    return static_cast<std::size_t>(size);
+}
+
 inline std::vector<std::uint8_t> serialize(const Function& f) {
     namespace wire = detail::archive;
     if (f.customFunctionCount())
         throw std::invalid_argument("Custom functions require a registry");
-    return wire::writeProgram(*f.program_, wire::version, wire::writeNode);
+    std::vector<std::uint8_t> bytes(serializedSize(f));
+    wire::writeProgram(*f.program_, wire::version, bytes.data(), wire::writeNode);
+    return bytes;
+}
+
+inline std::size_t serializeInto(const Function& f, std::uint8_t* data, std::uint64_t capacity) {
+    namespace wire = detail::archive;
+    if (f.customFunctionCount())
+        throw std::invalid_argument("Custom functions require a registry");
+    const auto required = serializedSize(f);
+    wire::prepare(data, capacity, required);
+    wire::writeProgram(*f.program_, wire::version, data, wire::writeNode);
+    return required;
+}
+
+inline Function deserializeFrom(const std::uint8_t* data, std::uint64_t count,
+                                DeserializeLimits limits = {}) {
+    namespace wire = detail::archive;
+    return Function(wire::readProgram({data, count, limits}, wire::version, wire::readNode));
 }
 
 inline Function deserialize(const std::vector<std::uint8_t>& bytes, DeserializeLimits limits = {}) {
-    namespace wire = detail::archive;
-    return Function(wire::readProgram(bytes, limits, wire::version, wire::readNode));
+    return deserializeFrom(bytes.data(), bytes.size(), limits);
 }
 
 } // namespace adjointforge

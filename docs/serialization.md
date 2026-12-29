@@ -32,6 +32,42 @@ if needed, a new accelerator for the loaded function. Ordinary evaluation
 checks still apply. For example, loading a logarithm does not establish that
 a later input will be positive.
 
+## Application-owned buffers
+
+Use `serializedSize(f)` to plan the exact byte count for either version.
+It checks the graph dimensions and host size limit. It does not check
+callback bindings. For example, an application can reserve a prefix for
+its own message header and write the graph directly into the payload.
+
+```cpp
+#include <adjointforge/serialization.hpp>
+#include <cstdint>
+#include <vector>
+
+adjointforge::Function copyGraph(const adjointforge::Function& f) {
+    namespace af = adjointforge;
+    constexpr std::size_t prefix = 9;
+    std::vector<std::uint8_t> message(prefix + af::serializedSize(f), 0xff);
+    auto* payload = message.data() + prefix;
+    const auto used = af::serializeInto(f, payload, message.size() - prefix);
+    return af::deserializeFrom(payload, used);
+}
+```
+
+`serializeInto(f, data, capacity)` returns the number of bytes written. It
+performs no heap allocation on success and leaves any extra capacity alone.
+The capacity and byte count arguments accept unsigned 64-bit lengths. The
+library checks for null pointers, unaddressable ranges and insufficient
+capacity before writing. Null pointers throw `std::invalid_argument`.
+Invalid lengths or insufficient capacity throw `std::length_error`.
+
+`deserializeFrom(data, count, limits)` accepts a pointer to a complete
+archive, including one in a read-only mapped file or a message buffer.
+Pass the exact byte count. Both APIs work at any byte alignment. The
+caller must supply a valid range for the duration of the call and prevent
+concurrent changes. The decoder allocates its own graph and retains no
+pointer to the source bytes. Once it returns, release or reuse the buffer.
+
 ## Limits and failures
 
 `deserialize(bytes)` defaults to 1,000,000 each for `maxNodes`, `maxInputs`
@@ -40,7 +76,7 @@ together. Serialization of larger graphs is possible within the format and
 host container limits. Set larger decode limits explicitly when appropriate.
 
 Bound the size of the file or message **before** reading it into memory.
-The byte cap covers the supplied vector's length. The decoder checks counts,
+The byte cap covers the supplied archive's length. The decoder checks counts,
 exact length and checksum before allocating graph storage. It then validates
 operands, verifies reachability and rebuilds activity flags in the final node
 array. Budget about 24 additional bytes per node and `sizeof(std::size_t)`

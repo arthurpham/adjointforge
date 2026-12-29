@@ -38,7 +38,7 @@ binary rebuilds and saved graphs. Pin the source revision when integrating a mod
 - [Wide portfolio reports](benchmarks/tiles.md) with repeated output columns
 - [C++17 pricing library example](examples/portfolio/README.md) with a standard-library public header
 - [Portfolio sensitivities](docs/batch.md#portfolio-gradients-with-one-reverse-sweep-per-row) and [multi-output benchmarks](benchmarks/portfolio.md)
-- [Saving and loading models](docs/serialization.md) and [reusing compiled plans](docs/cache.md)
+- [Saving and loading models](docs/serialization.md), [application-owned buffers](docs/serialization.md#application-owned-buffers) and [reusing compiled plans](docs/cache.md)
 - [Compact values and directional derivatives](docs/compact.md),
   [checkpointed gradients and Hessian-vector products](docs/checkpoint.md)
   with [worker pools](docs/parallel.md#large-graphs) and a [large projection benchmark](benchmarks/compact.md)

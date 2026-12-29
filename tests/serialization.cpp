@@ -1,5 +1,6 @@
 #include <adjointforge/serialization.hpp>
 #include <adjointforge/optimize.hpp>
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -45,6 +46,47 @@ void checksum() {
     }
 }
 
+template<class Error, class F>
+void rejectsBuffer(F operation) {
+    try {
+        operation();
+    } catch (const Error&) {
+        return;
+    }
+    throw std::runtime_error("Invalid graph buffer accepted");
+}
+
+void buffers() {
+    af::Recorder r;
+    const auto x = r.input();
+    const auto f = r.finalize({x*x, -0.0, x});
+    const auto ref = af::serialize(f);
+    const auto size = af::serializedSize(f);
+    require(size == ref.size());
+    Bytes data(size+11, 0xa5);
+    auto* out = data.data()+1;
+    rejectsBuffer<std::invalid_argument>([&] { af::serializeInto(f, nullptr, size); });
+    rejectsBuffer<std::invalid_argument>([&] { af::deserializeFrom(nullptr, size); });
+    rejectsBuffer<std::length_error>([&] { af::serializeInto(f, out, size-1); });
+    const auto huge = (std::numeric_limits<std::uint64_t>::max)();
+    rejectsBuffer<std::length_error>([&] { af::serializeInto(f, out, huge); });
+    rejectsBuffer<std::length_error>([&] { af::deserializeFrom(out, huge); });
+    require(data == Bytes(size+11, 0xa5));
+
+    const auto n = af::serializeInto(f, out, data.size()-1);
+    require(n == size && std::equal(ref.begin(), ref.end(), out));
+    require(data.front() == 0xa5 && std::all_of(out+n, out+size+10,
+                                            [](std::uint8_t b) { return b == 0xa5; }));
+    rejectsBuffer<std::invalid_argument>([&] { af::deserializeFrom(out, size+1); });
+    rejectsBuffer<std::invalid_argument>([&] { af::deserializeFrom(out, size-1); });
+    rejectsBuffer<std::length_error>([&] { af::deserializeFrom(out, size, {4,1,3,size-1}); });
+    // A length that would truncate to the correct size on Win32.
+    rejectsBuffer<std::length_error>([&] { af::deserializeFrom(out, (1ull << 32) + size); });
+    auto copy = af::deserializeFrom(out, size, {4,1,3,size});
+    std::fill(data.begin(), data.end(), 0);
+    require(af::serialize(copy) == ref);
+}
+
 void v1Fixture() {
     // One product returned twice. Fixed little-endian v1 bytes and CRC-32
     // calculated independently, including the duplicate output IDs.
@@ -73,6 +115,8 @@ void v1Fixture() {
 
 void roundTrip(const af::Function& f, const std::vector<double>& inputs) {
     const auto bytes = af::serialize(f);
+    Bytes raw(bytes.size(), 0xff);
+    require(af::serializeInto(f, raw.data(), raw.size()) == raw.size() && raw == bytes);
     const auto copy = af::deserialize(bytes);
     require(af::serialize(copy) == bytes);
     require(copy.inputCount() == f.inputCount() && copy.outputCount() == f.outputCount());
@@ -226,6 +270,7 @@ void malformed() {
 
 int main() {
     checksum();
+    buffers();
     v1Fixture();
     allOperations();
     literalOutputs();
