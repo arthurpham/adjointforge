@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <iomanip>
 #include <iostream>
@@ -18,7 +19,7 @@
 // executable only. The graph uses default-aligned storage. Bookkeeping
 // headers, allocator overhead and any process-level caches are excluded.
 namespace heap {
-struct alignas(std::max_align_t) Header { std::size_t size; };
+struct alignas(__STDCPP_DEFAULT_NEW_ALIGNMENT__) Header { std::size_t size; };
 std::atomic<std::size_t> current{0}, peak{0};
 
 void* allocate(std::size_t bytes) {
@@ -129,6 +130,26 @@ void record(std::size_t steps, std::size_t samples, bool reserve) {
               << std::fixed << std::setprecision(3) << times[samples/2] << '\n';
 }
 
+void save(const af::Function& f, std::size_t samples, const std::vector<std::uint8_t>& reference) {
+    std::vector<double> times(samples);
+    std::size_t peak = 0;
+    for (auto& time : times) {
+        const auto initial = heap::current.load();
+        heap::peak.store(initial);
+        const auto start = Clock::now();
+        const auto bytes = af::serialize(f);
+        const std::chrono::duration<double, std::milli> elapsed = Clock::now() - start;
+        time = elapsed.count();
+        peak = (std::max)(peak, heap::peak.load() - initial);
+        if (bytes != reference) throw std::runtime_error("Graph archive mismatch");
+    }
+    std::sort(times.begin(), times.end());
+    std::cout << "Save " << f.nodeCount() << ' ' << peak << ' ' << std::fixed
+              << std::setprecision(3) << times[samples/2] << '\n';
+    if (samples == 1 && peak > reference.size() + 16384)
+        throw std::runtime_error("Graph archive exceeded its heap budget");
+}
+
 void repeated(std::size_t steps, std::size_t samples) {
     const double factor = static_cast<double>(steps + 1);
     const Recording model(steps, true);
@@ -139,6 +160,7 @@ void repeated(std::size_t steps, std::size_t samples) {
     });
     const auto f = model.snapshot();
     const auto archive = af::serialize(f);
+    save(f, samples, archive);
     measure("Load", samples, factor, nodes, 24*nodes, [&] { return af::deserialize(archive); });
     measure("Optimize", samples, factor, steps + 5, 17*nodes, [&] { return af::optimize(f); });
 }

@@ -24,12 +24,13 @@ Each row reports one preparation operation.
 | Reserved | Record the same model with one call to `reserveNodes` before the first input |
 | Snapshot | Finalize the running value, a passive negative zero and the same running value again |
 | Prefix | Select the initial input twice with a passive negative zero between them |
+| Save | Serialize the full snapshot to a v1 byte vector and compare it with a reference archive |
 | Load | Decode and validate the full snapshot from a v1 byte vector |
 | Optimize | Fold the scale to one and reuse the common product |
 | Unique | Optimize a chain of 262,144 additions of one input with no common expressions |
 | Constants | Fold 262,144 additions of a recorded one and multiply the resulting scale by the input |
 
-For every pass the benchmark checks the node count, input and output order,
+For each replay the benchmark checks the node count, input and output order,
 sign of zero, values and gradient. The first output has derivative
 262,145 with respect to the first input, or one for the prefix.
 Both derivatives with respect to the unused input are zero.
@@ -51,7 +52,7 @@ default-aligned storage. Process memory can be higher.
 
 The smoke test checks that a full snapshot fits the compact node array
 plus one 32-bit slot per source node, that selecting the first input uses
-bounded space and that loading fits one node array. For the three
+bounded space, that saving fits one archive and that loading fits one node array. For the three
 optimization workloads, the checks allow 17, 29 and 19 bytes per source
 node respectively. Each check allows another 16 KiB for handles, pages,
 small output arrays and runtime bookkeeping.
