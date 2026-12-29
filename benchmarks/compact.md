@@ -81,6 +81,20 @@ takes extra time. On this model, the default plan uses 60,733 scratch bytes
 per worker including output selection bits, plus the shared 153,316-byte
 map. Ordinary second-order replay uses 4,906,112 scratch bytes per worker.
 
+## Dense matrices
+
+The Jacobian cases compute all five outputs and their 5 × 4 matrix of
+first derivatives. The Hessian cases compute the 4 × 4 matrix for premium
+surplus, output index 2. The independent reference integrates survival and
+its derivatives along each input basis direction. The benchmark checks
+every entry before timing and uses the same eight scenarios.
+
+The Jacobian uses the gradient workspace, and the Hessian uses the HVP
+workspace. Both reuse caller-allocated matrices. Include those 160 and
+128 bytes respectively when budgeting a complete invocation. See the
+[API example](../docs/checkpoint.md#dense-matrices) for layout and
+failure behavior.
+
 ## Parallel replay
 
 Add `-DADJOINTFORGE_BUILD_ACCELERATION=ON` to the configure command to

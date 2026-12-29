@@ -180,6 +180,11 @@ int main() {
         const double value = checkpoint.evaluateHvp(checkpointSecond, point, direction, derivative, product);
         if (value != 3*i || derivative[0] != 3 || derivative[1] != i) return 1;
         if (product[0] != -1 || product[1] != 2) return 1;
+        checkpoint.hessian(checkpointSecond, point, matrix);
+        if (matrix[0] != 0 || matrix[1] != 1 || matrix[2] != 1 || matrix[3] != 0) return 1;
+        checkpoint.jacobian(blocks, point, totals, matrix);
+        if (totals[0] != 3*i || totals[1] != i+3 || matrix[0] != 3 || matrix[1] != i ||
+            matrix[2] != 1 || matrix[3] != 1) return 1;
         model.hessian(second, point, matrix);
         if (matrix[0] != 0 || matrix[1] != 1 || matrix[2] != 1 || matrix[3] != 0) return 1;
         w.setInputs({double(i), 3.0});

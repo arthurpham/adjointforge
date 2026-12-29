@@ -94,6 +94,18 @@ def projection(lines, times, sizes):
         test = timed(rows, compact, key+name, times)
         require(math.isclose(ref, test, rel_tol=1e-10, abs_tol=1e-9), f"{op} checksum mismatch")
 
+    if any(line.startswith("Dense projection,") for line in lines):
+        rows = table(lines, "Dense projection,", "Dense projection, inputs 4, outputs 5, Hessian output 2")
+        for op, source in (("Jacobian", "gradient"), ("Hessian", "hvp")):
+            key = f"projection/{op.lower()}/"
+            reference = timed(rows, "Ordinary " + op, key + "ordinary", times)
+            result = timed(rows, "Checkpoint " + op, key + "checkpoint", times)
+            require(math.isclose(reference, result, rel_tol=1e-10, abs_tol=1e-9),
+                    f"{op} checksum mismatch")
+            for mode in ("ordinary", "checkpoint"):
+                sizes[key+mode+"_scratch"] = sizes[f"projection/{source}/{mode}_scratch"]
+        require(next(rows, "").partition(" ")[0] not in ("Ordinary", "Checkpoint"), "Unexpected matrix row")
+
 
 def custom_calls(lines, times, sizes, target):
     rows = table(lines, "Call strip,", rf"Call strip, strikes 32, rows 257, samples {SAMPLES}")
@@ -280,6 +292,12 @@ def validate_sizes(times, sizes):
             require(value <= limit, f"Invalid native code budget for {key}")
     if "preparation/record_ms" in times:
         check_extended_sizes(sizes)
+    for op, source in (("jacobian", "gradient"), ("hessian", "hvp")):
+        for mode in ("ordinary", "checkpoint"):
+            key = f"projection/{op}/{mode}_scratch"
+            if key in sizes:
+                require(sizes[key] == sizes[f"projection/{source}/{mode}_scratch"],
+                        "Inconsistent matrix scratch")
 
 
 def reference_key(key):
@@ -381,6 +399,9 @@ def speedups(times):
     for op in PROJECTIONS:
         mode = "compact" if op in ("values", "jvp") else "checkpoint"
         expected.update(f"projection/{op}/{case}_us" for case in ("ordinary", mode))
+    if "projection/jacobian/ordinary_us" in times:
+        expected.update(f"projection/{op}/{mode}_us" for op in ("jacobian", "hessian")
+                        for mode in ("ordinary", "checkpoint"))
     packed = "packed-" + (backends[-1] if backends else "scalar")
     expected.update(f"calls/{target}/{case}_us" for target in ("scalar", packed)
                     for case in ("expanded", "custom"))

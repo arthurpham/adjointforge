@@ -125,6 +125,11 @@ Operation CodeBytes MedianUs
 Product 0 312
 Difference 4320029 7000"""
 FULL = "\n".join((LOG, PREP, POOLS, ARCHIVE, CACHE, GROUPS, BUDGET))
+MATRICES = """Dense projection, inputs 4, outputs 5, Hessian output 2
+Ordinary Jacobian 5712 us/scenario checksum -28020
+Checkpoint Jacobian 9600 us/scenario checksum -28020
+Ordinary Hessian 16100 us/scenario checksum 8226252
+Checkpoint Hessian 32200 us/scenario checksum 8226252"""
 GRADIENT = "vector_math/SSE2/JIT/vectorMath/price_gradient_ns"
 POOL = "parallel_sparse/pool_4/portfolio_us"
 PLATFORM = "Windows-Win32"
@@ -256,6 +261,21 @@ class ReportTests(unittest.TestCase):
         for threshold in (-1, float("nan"), float("inf")):
             with self.assertRaises(ValueError):
                 report(threshold=threshold)
+
+    def test_projection_matrices(self):
+        full = FULL + "\n" + MATRICES
+        current = report(full, report(FULL))
+        self.assertEqual(len(current["comparison"]["added"]), 4)
+        self.assertEqual(current["speedups"]["projection/hessian/checkpoint_us"], 0.5)
+        self.assertEqual(current["bytes"]["projection/jacobian/checkpoint_scratch"], 20784)
+        self.assertEqual(current["bytes"]["projection/hessian/checkpoint_scratch"], 60733)
+        for log in (full + "\n" + MATRICES, full.replace("8226252", "42", 1),
+                    full.replace("Checkpoint Jacobian", "Ordinary Jacobian")):
+            with self.assertRaises(ValueError):
+                report(log)
+        current["bytes"]["projection/jacobian/ordinary_scratch"] += 1
+        with self.assertRaises(ValueError):
+            report(full, current)
 
     def test_extended_metrics(self):
         for log in (FULL, "  " + FULL.replace("\n", "\r\n  ").replace(" ", "   ")):

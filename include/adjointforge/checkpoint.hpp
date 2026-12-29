@@ -125,6 +125,14 @@ class CheckpointPlan {
         if (values)
             for (Index j = 0; j < p.outputs.size(); ++j) values[j] = live[slot[p.outputs[j]]];
 
+        reverse(w, slot, inputs, gradient, seeds, output, true);
+    }
+
+    template<class Slots>
+    void reverse(CheckpointWorkspace& w, const Slots& slot, const double* inputs,
+                 double* gradient, const double* seeds, Index output, bool lastResident) const {
+        const auto& p = *plan_->function.program_;
+        auto& live = w.live_;
         // Reuse the same slots for adjoints in reverse lifetime order.
         std::fill(live.begin(), live.end(), 0.0);
         if (seeds) {
@@ -138,7 +146,7 @@ class CheckpointPlan {
         const auto add = accumulator(p, slot, live);
         for (Index k = plan_->blocks; k-- > 0;) {
             const auto part = block(w, slot, inputs, k);
-            if (k + 1 < plan_->blocks) part.forward(p); // last block is still resident
+            if (!lastResident || k + 1 < plan_->blocks) part.forward(p);
             for (Index i = part.end; i-- > part.begin;) {
                 const double seed = live[slot[i]];
                 // A last-use operand may have donated this very slot.
@@ -152,16 +160,20 @@ class CheckpointPlan {
 
     template<class Slots>
     double hvpRow(CheckpointHvpWorkspace& w, const Slots& slot, const double* inputs,
-                  const double* directions, double* gradient, double* product, Index output) const {
+                  const double* directions, double* gradient, double* product, Index output,
+                  bool samePoint = false) const {
         const auto& p = *plan_->function.program_;
         auto& bar = w.primal_.live_;
         auto& db = w.tangent_.live_;
         for (Index j = 0; j < p.inputs; ++j) db[j] = detail::inputValue(directions[j]);
         for (Index j = 0; j < p.inputs; ++j) bar[j] = detail::inputValue(inputs[j]);
-        w.paths_.prepare(p, slot, bar.data(), &p.outputs[output]);
-        if (plan_->branches && p.inputs) std::copy_n(inputs, p.inputs, bar.data());
+        // All columns of one Hessian use identical branches and output.
+        if (!samePoint) {
+            w.paths_.prepare(p, slot, bar.data(), &p.outputs[output]);
+            if (plan_->branches && p.inputs) std::copy_n(inputs, p.inputs, bar.data());
+        }
         const auto forward = [&](const Block<Slots>& v, const Block<Slots>& d) {
-            v.forward(p);
+            if (!samePoint || plan_->blocks > 1) v.forward(p);
             for (Index i = v.begin; i < v.end; ++i) {
                 d.local[i - d.begin] = p.nodes[i].active && w.paths_.needed(i)
                     ? detail::checked(detail::tangentNode(p, i, v, d)) : 0.0;
@@ -201,7 +213,7 @@ class CheckpointPlan {
                 }
             }
             if (p.inputs) {
-                std::copy_n(bar.data(), p.inputs, gradient);
+                if (gradient) std::copy_n(bar.data(), p.inputs, gradient);
                 std::copy_n(db.data(), p.inputs, product);
             }
             return value;
@@ -288,6 +300,67 @@ public:
         return (static_cast<std::uint64_t>(plan_->blocks) * plan_->slots + plan_->block) * sizeof(double);
     }
     std::uint64_t mappingBytes() const noexcept { return plan_->mappingBytes(); }
+
+    // Evaluate all outputs and their row-major Jacobian at one point.
+    void jacobian(CheckpointWorkspace& w, const std::vector<double>& inputs,
+                  std::vector<double>& values, std::vector<double>& matrix) const {
+        if (w.plan_ != plan_) throw std::invalid_argument("Incompatible checkpoint workspace");
+        const auto n = plan_->function.inputCount(), m = plan_->function.outputCount();
+        if (n > matrix.max_size() / m) throw std::length_error("Jacobian exceeds vector capacity");
+        if (inputs.size() != n || values.size() != m || matrix.size() != m*n ||
+            &inputs == &values || &inputs == &matrix || &values == &matrix)
+            throw std::invalid_argument("Invalid Jacobian buffers");
+        for (double x : inputs) detail::inputValue(x);
+        try {
+            std::visit([&](const auto& slots) {
+                row(w, slots, inputs.data(), values.data(), matrix.data(), nullptr, 0);
+                if (!n) return;
+                // The first pass captured all block boundaries. Later rows
+                // reconstruct only the local values needed for each pullback.
+                for (Index i = 1; i < m; ++i)
+                    reverse(w, slots, inputs.data(), matrix.data()+i*n, nullptr, i, plan_->blocks == 1);
+            }, plan_->mapping);
+        } catch (...) {
+            const auto nan = std::numeric_limits<double>::quiet_NaN();
+            std::fill(values.begin(), values.end(), nan);
+            std::fill(matrix.begin(), matrix.end(), nan);
+            throw;
+        }
+    }
+
+    // Reuse each row of the destination for a basis direction and then
+    // its product. Transpose at the end to retain the computed orientation
+    // even if mixed partials differ slightly in floating-point arithmetic.
+    void hessian(CheckpointHvpWorkspace& w, const std::vector<double>& inputs,
+                 std::vector<double>& matrix, Index output = 0) const {
+        if (w.primal_.plan_ != plan_) throw std::invalid_argument("Incompatible checkpoint HVP workspace");
+        if (output >= plan_->function.outputCount()) throw std::out_of_range("Output index");
+        const auto n = plan_->function.inputCount();
+        if (n && n > matrix.max_size() / n) throw std::length_error("Hessian exceeds vector capacity");
+        if (inputs.size() != n || matrix.size() != n*n || &inputs == &matrix)
+            throw std::invalid_argument("Invalid Hessian buffers");
+        for (double x : inputs) detail::inputValue(x);
+        try {
+            std::visit([&](const auto& slots) {
+                if (!n) {
+                    // A constant function still needs a checked forward evaluation.
+                    row(w.primal_, slots, nullptr, nullptr, nullptr, nullptr, output);
+                    return;
+                }
+                for (Index col = 0; col < n; ++col) {
+                    auto* basis = matrix.data() + col*n;
+                    std::fill_n(basis, n, 0.0);
+                    basis[col] = 1.0;
+                    hvpRow(w, slots, inputs.data(), basis, nullptr, basis, output, col != 0);
+                }
+            }, plan_->mapping);
+            for (Index i = 0; i < n; ++i)
+                for (Index j = 0; j < i; ++j) std::swap(matrix[i*n+j], matrix[j*n+i]);
+        } catch (...) {
+            std::fill(matrix.begin(), matrix.end(), std::numeric_limits<double>::quiet_NaN());
+            throw;
+        }
+    }
 
     double evaluateHvp(CheckpointHvpWorkspace& w, const std::vector<double>& inputs,
                        const std::vector<double>& direction, std::vector<double>& gradient,

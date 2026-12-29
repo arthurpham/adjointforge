@@ -100,6 +100,12 @@ void replay(const af::Function& f) {
     auto h = blocks.createHvpWorkspace();
     const auto price = blocks.evaluateHvp(h, {2, 5}, {1, -3}, gradient, product);
     check(price == 10 && gradient == Data{5, 2} && product == Data{-3, 1}, "Checkpoint HVP");
+    auto first = blocks.createWorkspace();
+    Data matrix(4);
+    blocks.jacobian(first, {2,5}, outputs, matrix);
+    check(outputs == Data{10,-3} && matrix == Data{5,2,1,-1}, "Checkpoint Jacobian");
+    blocks.hessian(h, {2,5}, matrix);
+    check(matrix == Data{0,1,1,0}, "Checkpoint Hessian");
 }
 
 // Exercise the same caller-owned buffers and failure contract on both targets.
