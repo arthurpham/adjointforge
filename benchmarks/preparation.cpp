@@ -246,9 +246,9 @@ void constants(std::size_t steps, std::size_t samples) {
 }
 
 void run(bool smoke) {
-    const std::size_t samples = smoke ? 1 : 5;
+    const std::size_t samples = smoke ? 1 : 7;
     const std::size_t steps = smoke ? 8192 : 262144;
-    std::cout << "Graph preparation, steps " << steps
+    std::cout << "Graph preparation, steps " << steps << ", samples " << samples
               << "\nOperation ResultNodes PeakAdditionalBytes MedianMs\n";
     record(steps, samples, false);
     record(steps, samples, true);

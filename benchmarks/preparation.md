@@ -40,7 +40,7 @@ Both derivatives with respect to the unused input are zero.
 
 ## Measurements
 
-Time is the median of five passes in milliseconds. Recording time
+Time is the median of seven passes in milliseconds. Recording time
 includes creating the recorder and any reservation. The composed case
 uses an existing block. The smoke test compares its serialized result
 byte for byte with the directly recorded graph. The remaining rows

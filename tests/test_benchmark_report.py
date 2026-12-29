@@ -83,6 +83,48 @@ scalar interpreted standard 1 999 999 0 0 -5193
 {COMPILES}
 [100%] Built target adjointforge_measure
 """
+PREP = """Graph preparation, steps 262144, samples 7
+Operation ResultNodes PeakAdditionalBytes MedianMs
+Record 524293 37748840 24.00
+Reserved 524293 12583136 12.00
+Composed 524293 12583168 3.00
+Snapshot 524294 14680384 9.564
+Prefix 3 236 0.000
+Schedule 524294 524388 2.5
+Save 524294 8388740 8.00
+SaveInto 524294 0 7.00
+Load 524294 12583208 16.775
+Optimize 262149 8472888 35.583
+Unique 262147 7373044 25.741
+Constants 5 4761656 16.264"""
+POOLS = """Parallel projection, shared map bytes 153316
+Operation Workers PoolScratchBytes MedianUsPerScenario
+Values 1 88 600
+JVP 1 176 1724.80
+Gradient 1 20784 2444.65
+HVP 1 60733 7200
+Values 4 352 200
+JVP 4 704 827.16
+Gradient 4 83136 1055.25
+HVP 4 242932 3000"""
+ARCHIVE = """Call strip archives
+Model Bytes SaveUs LoadUs
+Expanded 7756 8.00 12.00
+Custom 1100 2.00 3.00"""
+CACHE = """Cold HVP cache, 4 requests, 12289 nodes per model, samples 7, SSE2 JIT
+Keys Callers MedianUs
+4 1 7200
+4 4 3200
+1 4 1800"""
+GROUPS = """Shared JIT preparation, steps 8192, samples 7
+Model Backend SeparateBytes SharedBytes SeparateUs SharedUs
+Arithmetic SSE2 4145182 2629642 5800 3625
+Mixed SSE2 4771708 2942901 6800 4000"""
+BUDGET = """SSE2 HVP budget, nodes 180001
+Operation CodeBytes MedianUs
+Product 0 312
+Difference 4320029 7000"""
+FULL = "\n".join((LOG, PREP, POOLS, ARCHIVE, CACHE, GROUPS, BUDGET))
 GRADIENT = "vector_math/SSE2/JIT/vectorMath/price_gradient_ns"
 POOL = "parallel_sparse/pool_4/portfolio_us"
 PLATFORM = "Windows-Win32"
@@ -214,6 +256,76 @@ class ReportTests(unittest.TestCase):
         for threshold in (-1, float("nan"), float("inf")):
             with self.assertRaises(ValueError):
                 report(threshold=threshold)
+
+    def test_extended_metrics(self):
+        for log in (FULL, "  " + FULL.replace("\n", "\r\n  ").replace(" ", "   ")):
+            current = report(log, report())
+            self.assertEqual(len(current["comparison"]["added"]), 32)
+            self.assertEqual(current["comparison"]["dropped"], [])
+            self.assertEqual(current["comparison"]["regressions"], [])
+            self.assertEqual(current["times"]["preparation/schedule_ms"], 2.5)
+            self.assertEqual(current["bytes"]["preparation/schedule_peak"], 524388)
+            self.assertEqual(current["bytes"]["preparation/prefix_peak"], 236)
+            self.assertNotIn("preparation/prefix_ms", current["times"])
+            self.assertEqual(current["bytes"]["preparation/saveinto_peak"], 0)
+            self.assertEqual(current["bytes"]["projection_pool/hvp/pool_4_scratch"], 242932)
+            self.assertEqual(current["speedups"]["projection_pool/hvp/pool_4_us"], 2.4)
+            self.assertEqual(current["speedups"]["archive/custom/save_us"], 4)
+            self.assertEqual(current["speedups"]["preparation/composed_ms"], 4)
+            self.assertEqual(current["speedups"]["cold_cache/SSE2/JIT/keys_4_callers_4_us"], 2.25)
+            self.assertNotIn("cold_cache/SSE2/JIT/keys_1_callers_4_us", current["speedups"])
+            self.assertEqual(current["speedups"]["jit_group/mixed/SSE2/shared_us"], 1.7)
+            self.assertEqual(current["bytes"]["jit_budget/SSE2/product_code"], 0)
+            self.assertNotIn("jit_budget/SSE2/product_us", current["speedups"])
+            repeat = report(log, current)
+            self.assertEqual(set(repeat["comparison"]["change_bytes"].values()), {0})
+            self.assertEqual(set(repeat["comparison"]["change_percent"].values()), {0})
+
+    def test_extended_validation(self):
+        with self.assertRaises(ValueError):
+            tracker.report(LOG, PLATFORM, "current", require_extended=True)
+        for text in (FULL + "\n" + PREP, FULL + "\n" + ARCHIVE, FULL + "\n" + "Difference 1 2",
+                     FULL.replace(CACHE, ""), FULL.replace(BUDGET, ""), FULL.replace(GROUPS, "")):
+            with self.assertRaises(ValueError):
+                report(text)
+        for good, bad in [("262144, samples 7", "262144, samples 5"), ("Prefix 3", "Prefix 4"),
+                          ("12583168 3.00", "12583168 0"), ("SaveInto 524294 0", "SaveInto 524294 2"),
+                          ("4 242932 3000", "4 60733 3000"), ("Custom 1100", "Custom 1101"),
+                          ("12289 nodes", "12288 nodes"), ("4 4 3200", "4 4 inf"),
+                          ("samples 7, SSE2 JIT", "samples 7, AVX2 JIT"),
+                          ("4771708", "4771709"), ("4145182 2629642", "4145182 892916"),
+                          ("Product 0", "Product 9"), ("Difference 4320029", "Difference 0")]:
+            with self.subTest(field=good), self.assertRaises(ValueError):
+                report(FULL.replace(good, bad))
+
+    def test_extended_baseline(self):
+        for key in ["archive/expanded", "preparation/saveinto_peak", "projection_pool/jvp/pool_4_scratch",
+                    "jit_budget/SSE2/product_code", "jit_group/arithmetic/SSE2/shared_code"]:
+            old = report(FULL)
+            old["bytes"][key] += 1
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                report(FULL, old)
+        old = report(FULL)
+        del old["times"]["preparation/composed_ms"]
+        with self.assertRaises(ValueError):
+            report(FULL, old)
+        changes = report(FULL.replace("524388 2.5", "525388 3.5"), report(FULL))["comparison"]
+        self.assertEqual(changes["regressions"], ["preparation/schedule_ms"])
+        self.assertEqual(changes["change_bytes"]["preparation/schedule_peak"], 1000)
+
+    def test_extended_interpreted(self):
+        skipped = " skipped (native code unavailable)"
+        no_jit = FULL.replace(JIT, "SSE2 JIT pair" + skipped).replace(BUDGET, "")
+        no_jit = no_jit.replace(COMPILES, "\n".join(" ".join(line.split()[:3]) + skipped
+                                                   for line in COMPILES.splitlines()))
+        no_jit = no_jit.replace(GROUPS, "\n".join(GROUPS.splitlines()[:2]) +
+                                "\nArithmetic SSE2" + skipped + "\nMixed SSE2" + skipped)
+        no_jit = no_jit.replace(CACHE, CACHE.replace("SSE2 JIT", "SSE2 interpreted"))
+        data = report(no_jit, report(FULL))
+        self.assertNotIn("jit_group/mixed/SSE2/shared_us", data["times"])
+        self.assertIn("jit_budget/SSE2/product_us", data["comparison"]["dropped"])
+        self.assertIn("cold_cache/SSE2/interpreted/keys_4_callers_1_us", data["comparison"]["added"])
+        self.assertEqual(data["comparison"]["regressions"], [])
 
     def test_cli(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -72,7 +72,7 @@ jobs:
         run: |
           args=()
           if [[ -n "${BENCHMARK_BASELINE:-}" ]]; then args+=(--baseline "$BENCHMARK_BASELINE"); fi
-          python tools/benchmark_report.py --log benchmark.log --platform "${{ matrix.target }}" \
+          python tools/benchmark_report.py --require-extended --log benchmark.log --platform "${{ matrix.target }}" \
             --revision "$GITHUB_SHA" --output benchmark.json "${args[@]}"
       - name: Save benchmark data
         if: env.MEASURE == 'true'

@@ -46,7 +46,13 @@ Models record(std::size_t steps) {
     return models;
 }
 
-double coldBatch(const Models& models, std::size_t steps, bool parallel, bool shared) {
+struct ColdTarget {
+    af::Backend backend = af::Backend::automatic;
+    bool native = false;
+};
+
+double coldBatch(const Models& models, std::size_t steps, bool parallel, bool shared,
+                 ColdTarget& target) {
     af::AcceleratorCache cache(callers);
     std::array<std::optional<af::HvpAccelerator>, callers> plans;
     auto prepare = [&](std::size_t i) {
@@ -69,6 +75,10 @@ double coldBatch(const Models& models, std::size_t steps, bool parallel, bool sh
     const std::chrono::duration<double, std::micro> elapsed = Clock::now() - begin;
     std::size_t bytes = 0;
     for (std::size_t i = 0; i < callers; ++i) {
+        if (target.backend == af::Backend::automatic)
+            target = {plans[i]->backend(), plans[i]->compiledHvp()};
+        if (target.backend != plans[i]->backend() || target.native != plans[i]->compiledHvp())
+            throw std::runtime_error("Inconsistent cold cache target");
         auto w = plans[shared ? 0 : i]->createWorkspace();
         std::vector<double> x(9,1), y(9), g(9), p(9);
         plans[i]->evaluate(w, x, x, x.size(), y, g, p);
@@ -91,15 +101,17 @@ double coldBatch(const Models& models, std::size_t steps, bool parallel, bool sh
 void concurrent(bool smoke) {
     const std::size_t steps = smoke ? 64 : 4096;
     const auto models = record(steps);
+    ColdTarget target;
     std::array<std::vector<double>, 3> times;
     const auto count = smoke ? 1u : samples;
     for (std::size_t i = 0; i < count; ++i)
         for (std::size_t j = 0; j < times.size(); ++j) {
             const auto test = (i+j)%times.size();
-            times[test].push_back(coldBatch(models, steps, test != 0, test == 2));
+            times[test].push_back(coldBatch(models, steps, test != 0, test == 2, target));
         }
     std::cout << "Cold HVP cache, " << callers << " requests, " << models[0].nodeCount()
-              << " nodes per model\nKeys Callers MedianUs\n";
+              << " nodes per model, samples " << count << ", " << af::backendName(target.backend)
+              << (target.native ? " JIT" : " interpreted") << "\nKeys Callers MedianUs\n";
     for (std::size_t k = 0; k < times.size(); ++k) {
         auto& t = times[k];
         std::sort(t.begin(), t.end());

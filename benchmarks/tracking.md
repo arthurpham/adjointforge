@@ -2,7 +2,7 @@
 
 Use `tools/benchmark_report.py` with Python 3.9 or later. It reads a full
 [`adjointforge_measure` run](README.md#run-the-acceleration-suite) and tracks
-five workloads with independent reference checks.
+the following workloads with independent checks.
 
 | Workload | Median | Speedup reference |
 | --- | --- | --- |
@@ -11,6 +11,12 @@ five workloads with independent reference checks.
 | [Insurance projection](compact.md) | Microseconds per scenario for values, JVP, gradient or HVP | Ordinary replay of the same operation |
 | [Custom calls](custom.md) | Microseconds per scenario for value, gradient and HVP | Expanded formula on the same backend |
 | [JIT compilation](jit_compile.md) | Microseconds per fresh plan, by graph, sweep and SIMD width | Compare latency directly across builds |
+| [Graph preparation](preparation.md) | Milliseconds per operation | Reserved direct recording for recording methods, new byte vector for saving |
+| [Parallel projection](compact.md) | Microseconds per scenario and total pool scratch | One worker for the same operation |
+| [Call strip archives](custom.md) | Microseconds per save or load | Expanded graph |
+| [Cold HVP cache](cache.md) | Microseconds for four requests | One caller for four keys. One-key requests have no timing reference |
+| [Shared JIT plans](jit_compile.md#sharing-one-plan) | Microseconds for three operations together | Three independent plans |
+| [Code budget](jit_compile.md#large-graph-fallback) | Microseconds to prepare each large SSE2 plan | Compare the same operation across builds |
 
 ## Find CI measurements
 
@@ -60,8 +66,13 @@ Positive latency changes mean slower execution. A speedup of `2.0x` means
 half the latency of that run's corresponding reference. A dash in the JIT
 speedup column indicates that compilation has no interpreted reference.
 
-Expand the byte table to check scratch per worker, the shared slot map
-and generated code. Compare the same backend and operation. Byte changes
+Expand the byte table to check scratch per worker, total scratch per
+pool, the shared slot map, generated code, archives and peak additional
+heap during preparation. A zero for `preparation/saveinto_peak` means that
+writing into existing storage needed no extra heap. A zero for
+`jit_budget/SSE2/product_code` indicates fallback before evaluation.
+The prefix benchmark can round to zero milliseconds, so only its peak
+allocation is compared. Compare the same backend and operation. Byte changes
 are signed integer differences. They do not trigger the latency threshold.
 When a runner selects a different SIMD width, the packed call strip results
 appear as separate added and dropped metrics.
@@ -77,19 +88,24 @@ baseline exits 2 in either mode.
 
 ## JSON format
 
-Schema 2 requires all five full seven-sample workloads, including explicit
-skip lines for unavailable backends or JIT plans. Smoke runs, incomplete
-tables, mismatched checksums and nonfinite measurements are rejected.
-Other benchmark tables remain in the original log. Schema 1 reports lack
-the three new workloads, so CI starts a fresh baseline with version 2.
+The original schema 2 logs cover the first five workloads. The current
+preparation table declares seven samples and identifies a run with the
+additional tables. The reporter still accepts earlier schema 2 logs and
+compares matching metrics in their JSON. Use `--require-extended`, as CI
+does, to require all current tables. Explicit skip lines account for
+unavailable backends or JIT plans. The budget table requires the SSE2
+JIT. Smoke runs, incomplete tables, mismatched checksums and nonfinite
+measurements are rejected. Schema 1 baselines are incompatible.
 
 - `times` maps each metric ID to its median. For example,
   `vector_math/AVX2/JIT/vectorMath/price_gradient_ns` records the cost of
   price plus gradient and `parallel_sparse/pool_4/portfolio_us` records
   four-worker portfolio latency.
 - `speedups` divides the corresponding reference latency by each median.
-  JIT construction timings have no speedup entry.
-- `bytes` records scratch, shared map and native code sizes separately.
+  Timings without a reference, such as individual JIT sweeps, have no
+  speedup entry. The cache key includes the SIMD backend and JIT mode.
+- `bytes` records scratch, shared map, native code, archive and peak heap
+  sizes separately.
   For example, `projection/hvp/checkpoint_scratch` is the per-worker cost
   of a checkpointed HVP. `jit/mixed/SSE2/hvp_code` is the size of the
   generated regions for the mixed compilation workload.
