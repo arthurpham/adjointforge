@@ -17,8 +17,9 @@ Hessian-vector product, dense Hessian, [sparse Jacobian](sparse.md),
 [compact replay](compact.md), [packed reverse](packed_reverse.md), [worker dispatch](workers.md),
 [loop reduction](reduction.md), [compact aggregation](aggregation.md),
 [repeated payment blocks](../docs/repeated.md),
-[custom options](custom.md), plan cache
-and [JIT construction](jit_compile.md) benchmarks in sequence. Each executable verifies results against its own
+[custom options](custom.md), plan cache,
+[JIT construction](jit_compile.md) and [financial workloads](finance/README.md)
+in sequence. Each executable verifies results against its own
 reference before reporting success. Timings are informational. Use a
 quiet deployment host to compare backends and repeat runs to estimate
 variation.

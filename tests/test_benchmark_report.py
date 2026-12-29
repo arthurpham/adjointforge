@@ -201,6 +201,33 @@ POOL = "parallel_sparse/pool_4/portfolio_us"
 PLATFORM = "Windows-Win32"
 
 
+def finance_log(target="SSE2", native=True):
+    lines = ["Financial workloads, fresh processes"]
+    for case, rows, values, risks, checks in (("curves", 4097, 4097, 147492, 144),
+                                             ("calibration", 567, 567, 3402, 3402),
+                                             ("cva", 65536, 21, 10, 10),
+                                             ("bermudan", 513, 513, 11286, 88),
+                                             ("portfolio", 129, 129, 2064, 64)):
+        control = "analytic" if case == "calibration" else "price"
+        for method, n, ms in [(control, 1, 1), ("bumps", 1, 16), ("jit", 1, 8),
+                              ("jit", 4, 4), ("vector", 1, 6), ("vector", 4, 2)]:
+            plan = method in ("jit", "vector")
+            compiled = plan and native
+            price = method == "price"
+            width = 2 if plan and target == "SSE2" else 1
+            lines.append(json.dumps(dict(
+                suite="finance", case=case, method=method, backend=target if plan else "double",
+                compiled=compiled, width=width, workers=n, rows=rows, smoke=False,
+                nodes=128 if plan else 0, code_bytes=3456 if compiled else 0,
+                map_bytes=512 if width > 1 else 0, peak_bytes=8000000,
+                workspace_bytes=n*2048 if plan else 0, setup_ms=0, first_ms=19,
+                samples_ms=[10, 20, ms, 0.1, 0.2, 0.3, 21] if ms < 10 else [17, 18, ms, 6, 14, 11, 19],
+                median_ms=ms, value_checks=values, risk_checks=0 if price else checks,
+                values_count=values, risks_count=0 if price else risks, value_sum=7.1,
+                risk_sum=0 if price else -45.0, max_value_error=2e-13, max_risk_error=0)))
+    return "\n".join(lines + ["End financial workloads"])
+
+
 def process_log(scalar=False, compile_plans=True):
     backend = "scalar" if scalar else "SSE2"
     shared = 0 if scalar else 524300
@@ -279,6 +306,8 @@ class ReportTests(unittest.TestCase):
         scalar = LOG.replace(VECTOR[VECTOR.index("SSE2 interpreted"):VECTOR.index("AVX2 skipped")],
                              "SSE2 skipped (backend unavailable)\n")
         scalar = scalar.replace(COMPILES, "").replace(CALLS, CALLS.replace("SSE2", "scalar"))
+        fallback = report(scalar + "\n" + finance_log(target="scalar", native=False))
+        self.assertEqual(fallback["bytes"]["finance/cva/scalar/interpreted/standard/pool_1_map"], 0)
         peaks = report(scalar + "\n" + process_log(scalar=True))
         self.assertEqual(peaks["bytes"]["process/scalar/hvp/pool_4_peak"], 48758784)
         added = report(LOG, report(scalar))
@@ -391,7 +420,7 @@ Interleaved 524294 2097432 5.603"""
         self.assertEqual(current["bytes"]["transfer/interleaved_peak"], 2097432)
         complete = "\n".join((ENVIRONMENT, log, MATRICES, SPARSE_PROJECTION, MIDPOINT, MID_HESSIAN,
                               SPARSE_PLANNING, REPEATED, REDUCTION, AGGREGATION, REVERSE, WORKERS,
-                              process_log()))
+                              process_log(), finance_log()))
         tracker.report(complete, PLATFORM, "current", require_extended=True)
         unavailable = complete.replace("48758784", "unavailable")
         tracker.report(unavailable, "other", "current", require_extended=True)
@@ -399,7 +428,7 @@ Interleaved 524294 2097432 5.603"""
             with self.subTest(platform=platform), self.assertRaises(ValueError):
                 tracker.report(unavailable, platform, "current", require_extended=True)
         for incomplete in (complete.replace(ENVIRONMENT, ""), complete.replace(REPEATED, ""),
-                           complete.replace(process_log(), ""),
+                           complete.replace(process_log(), ""), complete.replace(finance_log(), ""),
                            complete.replace(block, ""), complete.replace(MATRICES, ""),
                            complete.replace(REVERSE, ""), complete.replace(WORKERS, ""),
                            complete.replace(REDUCTION, ""), complete.replace(AGGREGATION, ""),
@@ -428,6 +457,54 @@ Interleaved 524294 2097432 5.603"""
         for before, after in changes.items():
             with self.subTest(before=before), self.assertRaises(ValueError):
                 report(shared.replace(str(after), str(before)))
+
+    def test_financial_workloads(self):
+        log = LOG + finance_log()
+        data = report(log, report())
+        self.assertEqual(len(data["comparison"]["added"]), 30)
+        self.assertEqual(sum(k.startswith("finance/") for k in data["bytes"]), 90)
+        prefix = "finance/portfolio/SSE2/JIT/vectorMath/pool_4"
+        self.assertEqual(data["times"][prefix + "_ms"], 2)
+        self.assertEqual(data["speedups"][prefix + "_ms"], 8)
+        self.assertEqual(data["speedups"]["finance/calibration/double/analytic_ms"], 16)
+        self.assertNotIn("finance/cva/double/price_ms", data["speedups"])
+        for tag, size in (("_scratch", 8192), ("_code", 3456), ("_peak", 8000000), ("_map", 512)):
+            self.assertEqual(data["bytes"][prefix + tag], size)
+            old = report(log)
+            del old["bytes"][prefix + tag]
+            with self.assertRaises(ValueError):
+                report(log, old)
+        changed = report(log.replace("8000000", "8004096"), data)
+        self.assertEqual(changed["comparison"]["change_bytes"][prefix + "_peak"], 4096)
+        self.assertEqual(report("  " + log.replace("\n", "\r\n  "))["times"], data["times"])
+        fallback = report(LOG + finance_log(native=False), data)
+        self.assertIn(prefix + "_ms", fallback["comparison"]["dropped"])
+        self.assertIn(prefix.replace("JIT", "interpreted") + "_ms", fallback["comparison"]["added"])
+        self.assertEqual(len(report(LOG, data)["comparison"]["dropped"]), 30)
+
+    def test_financial_log_validation(self):
+        lines = finance_log().splitlines()
+        for field, invalid in (("method", "simd"), ("smoke", True), ("workers", True), ("rows", 35),
+                               ("risks_count", 1), ("value_checks", 0), ("risk_checks", 1),
+                               ("backend", "scalar"), ("width", 4), ("nodes", 0), ("code_bytes", 0),
+                               ("map_bytes", 77), ("workspace_bytes", -1), ("peak_bytes", 0),
+                               ("compiled", False), ("value_sum", 33), ("risk_sum", 0),
+                               ("max_value_error", -1), ("max_risk_error", float("nan")),
+                               ("median_ms", 3), ("setup_ms", -2), ("first_ms", 0), ("samples_ms", [8]),
+                               ("samples_ms", [8, 8, 8, 8, 8, 8, float("inf")])):
+            modified = lines.copy()
+            item = json.loads(modified[3])
+            item[field] = invalid
+            modified[3] = json.dumps(item)
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                report(LOG + "\n".join(modified))
+        for bad in (lines[:-1], lines + lines, lines[:2] + lines[3:], lines[:1] + ["{}"] + lines[2:]):
+            with self.assertRaises(ValueError):
+                report(LOG + "\n".join(bad))
+        data = report(LOG + finance_log())
+        del data["times"]["finance/curves/double/price_ms"]
+        with self.assertRaises(ValueError):
+            report(LOG, data)
 
     def test_process_peaks(self):
         log = process_log()

@@ -25,7 +25,9 @@ cmake --build build-finance --config Release --target adjointforge_measure_finan
 
 For Visual Studio add `-A x64` or `-A Win32` when configuring and use a
 separate build directory per architecture. The last target launches 30 fresh
-processes in sequence. It runs both serial controls and the `jit` and
+processes in sequence. The full [acceleration suite](../README.md) runs
+the same commands and [tracks the medians and byte counts](../tracking.md).
+Both targets run the serial controls and the `jit` and
 `vector` methods with one and four workers for each case.
 
 Run an individual measurement as
@@ -68,7 +70,7 @@ roots, so enabling vector transcendental functions has no direct benefit.
   when applicable. Fixed trade definitions precede setup. `first_ms` measures
   the first complete call. Use their sum for the measured cost through first
   result. Neither includes starting the executable.
-* `samples_ms` contains five further calls. `median_ms` is their median
+* `samples_ms` contains seven further calls. `median_ms` is their median
   in milliseconds for **the entire workload** in the table. The timing
   includes the fit, or generating random numbers and reducing simulated
   results, where applicable. Output poisoning, checksums, reference checks
