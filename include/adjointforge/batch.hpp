@@ -127,15 +127,14 @@ inline void invalidateRows(const Function& f, Index row, Index end, const BatchR
         std::fill_n(job.gradients->data + row * n, (end - row) * n, missing);
 }
 
-inline void scalarRows(const Function& f, Workspace& w, const BatchRequest& job,
-                       Index row, Index end) {
+template<class Evaluate>
+inline void scalarRows(const Function& f, const BatchRequest& job, Index row, Index end,
+                       Evaluate evaluate) {
     const auto n = f.inputCount(), m = f.outputCount();
     try {
         for (; row < end; ++row) {
-            w.setInputs(n ? job.batch.inputs.data + row * n : nullptr, n);
-            f.forward(w);
-            if (job.seeds) f.reverse(w, job.seeds->data + row * m, m);
-            else if (job.gradients) f.reverse(w, job.output);
+            const auto& w = evaluate(n ? job.batch.inputs.data + row * n : nullptr,
+                                     job.seeds ? job.seeds->data + row * m : nullptr);
             for (Index k = 0; k < m; ++k)
                 job.batch.values.data[row * m + k] = w.value(k);
             if (job.gradients) {
@@ -151,7 +150,13 @@ inline void scalarRows(const Function& f, Workspace& w, const BatchRequest& job,
 
 inline void scalarBatch(const Function& f, Workspace& w, const BatchRequest& job) {
     validateBatch(f, w, job);
-    scalarRows(f, w, job, 0, job.batch.rows);
+    scalarRows(f, job, 0, job.batch.rows, [&](const double* x, const double* seeds) -> const Workspace& {
+        w.setInputs(x, f.inputCount());
+        f.forward(w);
+        if (seeds) f.reverse(w, seeds, f.outputCount());
+        else if (job.gradients) f.reverse(w, job.output);
+        return w;
+    });
 }
 } // namespace detail
 

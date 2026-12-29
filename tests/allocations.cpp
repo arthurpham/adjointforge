@@ -25,6 +25,7 @@
 namespace {
 std::atomic<std::size_t> allocations{0};
 thread_local unsigned failOn = 0;
+thread_local std::size_t packedBytes = 0;
 }
 
 void* operator new(std::size_t size) {
@@ -41,7 +42,9 @@ void operator delete(void* p, std::size_t) noexcept { ::operator delete(p); }
 void operator delete[](void* p, std::size_t) noexcept { ::operator delete(p); }
 
 void* operator new(std::size_t size, std::align_val_t align) {
+    if (failOn && --failOn == 0) throw std::bad_alloc();
     ++allocations;
+    if (align == std::align_val_t{64}) packedBytes += size;
     const auto alignment = static_cast<std::size_t>(align);
 #ifdef _WIN32
     if (void* p = _aligned_malloc(size ? size : 1, alignment)) return p;
@@ -232,7 +235,27 @@ int main() {
     const auto payment = chain.input();
     for (int step = 0; step < 256; ++step) balance = balance*0.5 + payment;
     const adjointforge::Accelerator projection(chain.finalizeAndReset(balance), target, mode);
+    // Account for actual aligned allocations, including the scalar
+    // backend. Recovery must fit in these same numeric arrays.
+    packedBytes = 0;
     auto projectionWork = projection.createWorkspace();
+    if (packedBytes != projection.workspaceBytes()) return 1;
+    auto valueScratch = projection.createWorkspace(adjointforge::WorkspaceMode::valuesOnly);
+    if (packedBytes != projection.workspaceBytes() +
+                       projection.workspaceBytes(adjointforge::WorkspaceMode::valuesOnly)) return 1;
+    packedBytes = 0;
+    auto directionalScratch = jvp.createWorkspace();
+    auto curvatureScratch = hvp.createWorkspace();
+    if (packedBytes != jvp.workspaceBytes() + hvp.workspaceBytes()) return 1;
+    for (unsigned fail : {1u, 2u}) {
+        failOn = fail;
+        try {
+            (void)projection.createWorkspace();
+            return 1;
+        } catch (const std::bad_alloc&) {
+            failOn = 0;
+        }
+    }
     auto prepared = native.createWorkspace();
     auto forward = native.createWorkspace(adjointforge::WorkspaceMode::valuesOnly);
     std::vector<double> scenarios(34, 3.0), prices(34), deltas(34);

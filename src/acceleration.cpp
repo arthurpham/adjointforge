@@ -1,7 +1,28 @@
 #include "execution.hpp"
+#include <new>
 
 namespace adjointforge {
 namespace detail {
+
+namespace {
+constexpr auto alignment = std::align_val_t{64};
+}
+
+void PackedDelete::operator()(double* data) const noexcept {
+    ::operator delete(data, alignment);
+}
+
+// Keep each internal SIMD vector within one cache line. Caller buffers
+// remain unaligned. Check the byte product before narrowing on Win32.
+PackedBuffer packedBuffer(std::uint64_t count) {
+    if (!count) return {};
+    if (count > static_cast<Index>((std::numeric_limits<std::ptrdiff_t>::max)()) / sizeof(double))
+        throw std::length_error("Packed workspace too large");
+    const auto n = static_cast<Index>(count);
+    auto* data = static_cast<double*>(::operator new(n * sizeof(double), alignment));
+    std::uninitialized_value_construct_n(data, n);
+    return PackedBuffer(data);
+}
 
 // Keep the checked scalar definitions for transcendental functions, scaled
 // partials and repeated-operand FMA. This leaves SIMD arithmetic independent
@@ -69,8 +90,8 @@ Backend Accelerator::backend() const noexcept { return plan_->target.backend; }
 std::size_t Accelerator::width() const noexcept { return plan_->target.width; }
 
 std::uint64_t Accelerator::workspaceBytes(WorkspaceMode mode) const noexcept {
-    const auto derivatives = mode == WorkspaceMode::valuesOnly ? 0 : plan_->adjointSlots();
-    return plan_->function.workspaceBytes(mode) + (plan_->packedSlots() + derivatives) * sizeof(double);
+    const auto derivatives = mode == WorkspaceMode::valuesOnly ? 0 : plan_->batchSlots(true);
+    return (plan_->batchSlots(false) + derivatives) * sizeof(double);
 }
 
 std::uint64_t Accelerator::mappingBytes() const noexcept {
@@ -78,14 +99,36 @@ std::uint64_t Accelerator::mappingBytes() const noexcept {
 }
 
 BatchWorkspace::BatchWorkspace(std::shared_ptr<const detail::Execution> plan, WorkspaceMode mode)
-    : plan_(std::move(plan)), scalar_(plan_->function.createWorkspace(mode)),
-      values_(plan_->slots()), // The compressed allocation is never larger than values_.
-      adjoints_(scalar_.supportsDerivatives() ? static_cast<std::size_t>(plan_->adjointSlots()) : 0) {}
+    : plan_(std::move(plan)), values_(detail::packedBuffer(plan_->batchSlots(false))),
+      adjoints_(detail::packedBuffer(mode == WorkspaceMode::valuesOnly ? 0 : plan_->batchSlots(true))) {
+    plan_->initialize(values_.get(), adjoints_.get());
+}
+
+detail::ScalarRow BatchWorkspace::scalar(bool gradients) noexcept {
+    auto* v = values_.get();
+    auto* adj = gradients ? adjoints_.get() : nullptr;
+    if (plan_->target.kernel) {
+        // Even the narrowest packed value buffer holds two full scalar
+        // arrays. The compact adjoint buffer can be much smaller than one.
+        const auto n = plan_->function.nodeCount();
+        if (gradients) adj = v + n;
+        overwritten_ = (std::max)(overwritten_, gradients ? 2*n : n);
+    }
+    return {plan_->program, v, adj};
+}
+
+void BatchWorkspace::prepare() noexcept {
+    if (overwritten_ && plan_->native) {
+        // A failed scalar retry can also have written this prefix. Restore
+        // any native literals it touched before the next packed request.
+        const auto end = 1 + (overwritten_-1)/plan_->target.width;
+        plan_->constants(values_.get(), end);
+    }
+    overwritten_ = 0;
+}
 
 BatchWorkspace Accelerator::createWorkspace(WorkspaceMode mode) const {
-    BatchWorkspace scratch(plan_, mode);
-    plan_->initialize(scratch.values_, scratch.adjoints_);
-    return scratch;
+    return BatchWorkspace(plan_, mode);
 }
 
 void Accelerator::evaluate(BatchWorkspace& w, const std::vector<double>& inputs,
@@ -121,7 +164,8 @@ void Accelerator::run(BatchWorkspace& w, const detail::BatchRequest& job) const 
 
 void Accelerator::validate(const BatchWorkspace& w, const detail::BatchRequest& job) const {
     if (w.plan_ != plan_) throw std::invalid_argument("Incompatible accelerator workspace");
-    detail::validateBatch(plan_->function, w.scalar_, job);
+    if (job.gradients && !w.supportsDerivatives()) throw std::invalid_argument("Value-only workspace");
+    detail::validateBuffers(plan_->function, job);
 }
 
 // The complete batch is checked before any worker receives its partition.
@@ -135,8 +179,9 @@ void Accelerator::evaluateRange(BatchWorkspace& w, const detail::BatchRequest& j
     const auto& p = *f.program_;
     const auto lanes = width();
     const auto m = f.outputCount();
-    if (plan_->target.kernel) {
-        detail::Block block{p, w.values_.data(), job.gradients ? w.adjoints_.data() : nullptr,
+    if (plan_->target.kernel && end - row >= lanes) {
+        w.prepare();
+        detail::Block block{p, w.values_.get(), job.gradients ? w.adjoints_.get() : nullptr,
                             job.output, plan_->native.get(), nullptr, nullptr, nullptr, nullptr,
                             nullptr, plan_->math, nullptr, plan_->reverse()};
         // Publish only complete, successful blocks. If any lane failed,
@@ -157,8 +202,13 @@ void Accelerator::evaluateRange(BatchWorkspace& w, const detail::BatchRequest& j
             throw;
         }
     }
-    if (row < end)
-        detail::scalarRows(f, w.scalar_, job, row, end);
+    if (row < end) {
+        auto scalar = w.scalar(job.gradients.has_value());
+        detail::scalarRows(f, job, row, end, [&](const double* x, const double* seeds) {
+            scalar.run(x, job.output, seeds);
+            return scalar;
+        });
+    }
 }
 
 } // namespace adjointforge

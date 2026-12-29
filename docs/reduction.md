@@ -160,7 +160,9 @@ gradients use [batch evaluation](batch.md).
 
 ## Storage
 
-Workers claim whole groups. Each chunk broadcasts the shared prefix once.
+Workers claim whole groups. Each chunk broadcasts the shared prefix
+when SIMD starts and refreshes it if SIMD resumes after a scalar tail
+or retry. These scalar rows [reuse the packed value array](acceleration.md#scalar-tails-and-recovery).
 For up to 16 combined sums and gradients, a multi-worker reducer accumulates
 each group in a local array and writes its finished result once. This
 avoids repeated writes to shared cache lines between adjacent groups. The

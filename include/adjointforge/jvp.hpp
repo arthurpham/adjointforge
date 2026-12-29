@@ -6,12 +6,12 @@ namespace adjointforge {
 namespace detail { struct JvpRequest; }
 
 // One forward-mode stream. The packed array stores values followed by
-// tangents. The scalar workspace handles partial blocks and recovery.
+// tangents. Partial blocks and retries borrow the value area.
 class JvpWorkspace {
     friend class JvpAccelerator;
     std::shared_ptr<const detail::Execution> plan_;
-    Workspace scalar_;
-    std::vector<double> packed_;
+    detail::PackedBuffer packed_;
+    bool overwritten_ = false;
     explicit JvpWorkspace(std::shared_ptr<const detail::Execution> plan);
 public:
     JvpWorkspace(JvpWorkspace&&) noexcept = default;

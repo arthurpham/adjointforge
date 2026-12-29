@@ -64,7 +64,7 @@ single-threaded. The models exercise different parts of the evaluator.
 
 | Column | Units and scope |
 | --- | --- |
-| Full B | Numeric workspace bytes for values and derivatives, including scalar fallback. |
+| Full B | Numeric workspace bytes for values and derivatives. Scalar tails reuse these buffers. |
 | Price B | Numeric workspace bytes for the value-only timing. |
 | Code bytes | Native instructions reported by `codeBytes()`. Interpreted runs report zero. This excludes the graph and workspace. |
 | Setup | Microseconds for one full workspace creation plus accelerator construction and any code generation. Recording, input generation and output allocation are excluded. |

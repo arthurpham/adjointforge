@@ -90,8 +90,7 @@ inline double compute(const Node& n, double a, double b, double c, bool exponent
 }
 
 // Input slots already contain their values before either pass.
-inline double evaluateNode(const std::vector<Node>& nodes, Index i,
-                           const std::vector<double>& v) {
+inline double evaluateNode(const std::vector<Node>& nodes, Index i, const double* v) {
     const auto& n = nodes[i];
     if (n.op == Op::input) return v[i];
     if (n.op == Op::constant) return n.literal;

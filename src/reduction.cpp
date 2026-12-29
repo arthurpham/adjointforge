@@ -241,13 +241,10 @@ struct ReductionModel {
     }
 
     void scalar(ReductionScratch& scratch, const double* row, double* total) const {
-        auto& w = scratch.work.scalar_;
-        const auto& f = plan.plan_->function;
+        const auto w = scratch.work.scalar(options.gradientOutput.has_value());
         if (varying && row != scratch.inputs.data() + shared)
             std::copy_n(row, varying, scratch.inputs.data() + shared);
-        w.setInputs(scratch.inputs.data(), f.inputCount());
-        f.forward(w);
-        if (options.gradientOutput) f.reverse(w, *options.gradientOutput);
+        w.run(scratch.inputs.data(), options.gradientOutput.value_or(0));
         if (aggregation)
             aggregate<1>(total, [&](Index k) { return std::array<double, 1>{w.value(k)}; });
         else
@@ -261,12 +258,15 @@ struct ReductionModel {
         auto& w = scratch.work;
         const auto lanes = plan.width();
         if (shared) std::copy_n(job.shared.data, shared, scratch.inputs.data());
-        if (exec.target.kernel)
+        const auto broadcast = [&] {
+            w.prepare();
             for (Index j = 0; j < shared; ++j)
-                std::fill_n(w.values_.data() + j * lanes, lanes, job.shared.data[j]);
+                std::fill_n(w.values_.get() + j * lanes, lanes, job.shared.data[j]);
+        };
+        if (exec.target.kernel) broadcast();
 
         PackedReduction reduction{shared, nullptr, nullptr};
-        Block block{exec.program, w.values_.data(), options.gradientOutput ? w.adjoints_.data() : nullptr,
+        Block block{exec.program, w.values_.get(), options.gradientOutput ? w.adjoints_.get() : nullptr,
                     options.gradientOutput.value_or(0), exec.native.get(), nullptr,
                     nullptr, nullptr, nullptr, nullptr, exec.math, &reduction, exec.reverse()};
         // Small adjacent groups can share a cache line. Accumulate in
@@ -291,6 +291,9 @@ struct ReductionModel {
                     batch = job.varying.data + i * varying;
                 }
 
+                // Scalar tails and retries borrow the value buffer. Refresh
+                // the shared prefix before another group uses packed rows.
+                if (w.overwritten_ && n == lanes) broadcast();
                 block.rowInputs = batch;
                 if (n != lanes || !exec.target.kernel || !exec.tryPacked(block)) {
                     // Nothing was accumulated by a failed block. Reuse the
@@ -299,7 +302,7 @@ struct ReductionModel {
                         scalar(scratch, varying ? batch + j * varying : nullptr, total);
                 } else if (aggregation) {
                     const auto source = [&](Index k) {
-                        return w.values_.data() + exec.program.outputs[k] * lanes;
+                        return w.values_.get() + exec.program.outputs[k] * lanes;
                     };
                     switch (lanes) {
                     case 2: aggregate<2>(total, source); break;

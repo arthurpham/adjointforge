@@ -31,9 +31,10 @@ void combinations(af::Backend backend, af::Compilation mode, af::MathMode math) 
     consistent(reverse);
     consistent(forward);
     const auto packed = full.width() > 1 ? (f.nodeCount() + (full.compiled() ? 1u : 0u))*full.width() : 0;
-    const auto bytes = sizeof(double)*(f.nodeCount() + packed);
+    const auto bytes = sizeof(double)*(packed ? packed : f.nodeCount());
     check(reverse.workspaceBytes(af::WorkspaceMode::valuesOnly) == bytes &&
-          reverse.workspaceBytes() == 2*bytes && forward.workspaceBytes() == 2*bytes,
+          reverse.workspaceBytes() == 2*bytes && forward.workspaceBytes() == 2*bytes &&
+          full.workspaceBytes() == 2*bytes + 2*f.nodeCount()*full.width()*sizeof(double),
           "View allocated second-order buffers");
 
     const Index rows = 4*full.width() + 1;

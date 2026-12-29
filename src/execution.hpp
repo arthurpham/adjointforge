@@ -6,6 +6,22 @@
 
 namespace adjointforge::detail {
 
+PackedBuffer packedBuffer(std::uint64_t count);
+
+struct ScalarRow {
+    const Program& p;
+    double* v;
+    double* adj;
+
+    void run(const double* x, Index output, const double* seeds = nullptr) const {
+        rowInputs(p, v, x);
+        rowForward(p, v);
+        if (adj) rowReverse(p, v, adj, output, seeds);
+    }
+    double value(Index k) const noexcept { return v[p.outputs[k]]; }
+    double gradient(Index k) const noexcept { return adj[k]; }
+};
+
 struct Target {
     Backend backend;
     Index width;
@@ -92,29 +108,31 @@ struct Execution {
         return (static_cast<std::uint64_t>(adjointCount()) + extra) * target.width;
     }
 
+    std::uint64_t batchSlots(bool derivatives) const noexcept {
+        if (!target.kernel) return function.nodeCount();
+        return derivatives ? adjointSlots() : packedSlots();
+    }
+
     std::uint64_t hvpSlots() const noexcept {
-        if (!target.kernel) return 0;
+        if (!target.kernel) return std::uint64_t{2} * function.nodeCount();
         return packedSlots() + static_cast<std::uint64_t>(function.nodeCount()) * target.width;
     }
 
-    Index slots(bool hvp = false) const {
-        const auto count = hvp ? hvpSlots() : packedSlots();
-        if (count > std::vector<double>().max_size())
-            throw std::length_error("Packed workspace too large");
-        return static_cast<Index>(count);
-    }
-
-    void initialize(std::vector<double>& values, double* derivatives) const {
-        if (!native) return;
-        // Generated regions use only slot addresses. Constants are immutable
-        // across evaluations and a dedicated -0.0 vector flips sign bits.
+    void constants(double* values, Index end) const noexcept {
         const auto& nodes = program.nodes;
         const auto lanes = target.width;
-        for (detail::Index i = 0; i < nodes.size(); ++i)
-            if (nodes[i].op == detail::Op::constant)
-                std::fill_n(values.data() + i * lanes, lanes, nodes[i].literal);
-        const auto extra = nodes.size() * lanes;
-        std::fill_n(values.data() + extra, lanes, -0.0);
+        for (Index i = program.inputs; i < end; ++i)
+            if (nodes[i].op == Op::constant)
+                std::fill_n(values + i * lanes, lanes, nodes[i].literal);
+    }
+
+    void initialize(double* values, double* derivatives) const noexcept {
+        if (!native) return;
+        // Generated regions use slot addresses. Keep a dedicated sign
+        // vector after the primal buffer, outside the scalar retry area.
+        const auto lanes = target.width;
+        constants(values, program.nodes.size());
+        std::fill_n(values + program.nodes.size() * lanes, lanes, -0.0);
         // The adjoint clear stops before the unit and optional zero
         // vectors. Both are read-only for the life of this workspace.
         if (derivatives) {
@@ -124,9 +142,6 @@ struct Execution {
         }
     }
 
-    void initialize(std::vector<double>& values, std::vector<double>& adjoints) const {
-        initialize(values, adjoints.empty() ? nullptr : adjoints.data());
-    }
 };
 
 } // namespace adjointforge::detail

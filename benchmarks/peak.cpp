@@ -1,0 +1,137 @@
+// Run exactly one plan and pool per process. A process high-water mark
+// would otherwise include larger configurations from earlier samples.
+#include <adjointforge/parallel.hpp>
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstdint>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <vector>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <psapi.h>
+#endif
+
+namespace {
+namespace af = adjointforge;
+using Size = std::size_t;
+using Buffer = std::vector<double>;
+using Clock = std::chrono::steady_clock;
+
+std::uint64_t peakBytes() {
+#ifdef _WIN32
+    PROCESS_MEMORY_COUNTERS counters{};
+    if (GetProcessMemoryInfo(GetCurrentProcess(), &counters, sizeof(counters)))
+        return counters.PeakWorkingSetSize;
+#elif defined(__linux__)
+    // Reading the current executable's peak avoids inheriting a large
+    // resident set from the parent process at fork.
+    std::ifstream status("/proc/self/status");
+    std::string field;
+    std::uint64_t kib = 0;
+    while (status >> field) {
+        if (field == "VmHWM:" && status >> kib) return kib*1024;
+        std::getline(status, field);
+    }
+#endif
+    return 0;
+}
+
+af::Function projection(Size steps) {
+    af::Recorder r;
+    r.reserveNodes(3 + 2*steps);
+    auto balance = r.input(), growth = r.input(), payment = r.input();
+    for (Size i = 0; i < steps; ++i) balance = balance*growth + payment;
+    return r.finalizeAndReset(balance);
+}
+
+struct Scenarios {
+    static constexpr Size rows = 129;
+    std::string_view mode;
+    double n;
+    Buffer x, d, values, g, t, h;
+
+    Scenarios(std::string_view operation, Size steps)
+        : mode(operation), n(static_cast<double>(steps)), x(3*rows, 1.0), d(3*rows),
+          values(rows), g(x.size()), t(rows), h(x.size()) {
+        for (Size i = 0; i < rows; ++i) {
+            x[3*i] = static_cast<double>(i+1);
+            d[3*i+2] = 1.0;
+        }
+    }
+
+    // Only the payment varies along the direction. At unit growth, each
+    // payment contributes one unit to every subsequent opening balance.
+    void check() const {
+        const double pairs = n*(n-1)/2;
+        for (Size i = 0; i < rows; ++i) {
+            const Size k = 3*i;
+            if (values[i] != x[k]+n ||
+                (mode == "jvp" && t[i] != n) ||
+                ((mode == "reverse" || mode == "hvp") &&
+                 (g[k] != 1.0 || g[k+1] != n*x[k]+pairs || g[k+2] != n)) ||
+                (mode == "hvp" && (h[k] != 0 || h[k+1] != pairs || h[k+2] != 0)))
+                throw std::runtime_error("Incorrect projection or derivative");
+        }
+    }
+
+    template<class Pool, class Run>
+    void measure(const Pool& pool, af::Backend backend, std::uint64_t map, Run run) const {
+        std::array<double, 3> samples{};
+        run();
+        check();
+        for (double& sample : samples) {
+            const auto start = Clock::now();
+            run();
+            sample = std::chrono::duration<double, std::milli>(Clock::now()-start).count();
+            check();
+        }
+        std::sort(samples.begin(), samples.end());
+        const auto peak = peakBytes();
+        std::cout << "Operation Backend Workers Rows Workspace_bytes Map_bytes Peak_process_bytes Median_ms\n"
+                  << mode << ' ' << af::backendName(backend) << ' ' << pool.workers() << ' '
+                  << rows << ' ' << pool.workspaceBytes() << ' ' << map << ' ';
+        if (peak) std::cout << peak;
+        else std::cout << "unavailable";
+        std::cout << ' ' << std::fixed << std::setprecision(6) << samples[1] << '\n';
+    }
+
+    void evaluate(const af::Function& f, Size workers) {
+        if (mode == "jvp") {
+            af::JvpAccelerator plan(f);
+            af::ParallelJvpEvaluator pool(plan, workers, 1);
+            measure(pool, plan.backend(), 0, [&] { pool.evaluate(x, d, rows, values, t); });
+        } else if (mode == "hvp") {
+            af::HvpAccelerator plan(f);
+            af::ParallelHvpEvaluator pool(plan, workers, 1);
+            measure(pool, plan.backend(), 0, [&] { pool.evaluate(x, d, rows, values, g, h); });
+        } else {
+            const bool grad = mode == "reverse";
+            af::Accelerator plan(f);
+            af::ParallelEvaluator pool(plan, workers, grad ? af::WorkspaceMode::valuesAndGradients
+                                                          : af::WorkspaceMode::valuesOnly, 1);
+            measure(pool, plan.backend(), plan.mappingBytes(),
+                    [&] { pool.evaluate(x, rows, values, grad ? &g : nullptr); });
+        }
+    }
+};
+} // namespace
+
+int main(int argc, char** argv) {
+    const bool smoke = argc == 4 && std::string_view(argv[3]) == "--smoke";
+    if (argc != 3 && !smoke) return 2;
+    const std::string_view operation(argv[1]), workers(argv[2]);
+    if ((operation != "values" && operation != "reverse" && operation != "jvp" && operation != "hvp") ||
+        (workers != "1" && workers != "4")) return 2;
+    const Size steps = smoke ? 257 : 65536;
+    Scenarios data(operation, steps);
+    data.evaluate(projection(steps), workers == "1" ? 1 : 4);
+}

@@ -70,11 +70,27 @@ including when you use a [loop reducer](reduction.md). The map belongs
 to the plan even if the request only needs values. See the [projection
 benchmark](../benchmarks/packed_reverse.md) for a worked example.
 
+## Scalar tails and recovery
+
+A final partial SIMD block or a checked retry uses the same workspace
+as the preceding full block. For N nodes, a packed value array holds
+at least 2N doubles, even on SSE2. Scalar prices use its first N doubles.
+Scalar reverse replay borrows the next N for adjoints. Native literals
+overwritten by either sweep are restored before the next SIMD block,
+including after an exception. The sign and unit vectors stay intact.
+
+This saves 8N bytes per worker for values and 16N for gradients compared
+with a separate scalar workspace. Packed arrays are aligned to 64 bytes.
+Caller buffers have the same [alignment rules](batch.md) as before.
+Rebuild all consumers with the matching headers and library when upgrading.
+The private [workspace layout](api-stability.md#package-selection-and-binaries)
+has changed.
+
 ## Budgeting for price-only workloads
 
 Both `Function` and `Accelerator` accept `WorkspaceMode::valuesOnly`.
-This omits the adjoint buffers, including scalar scratch for tails and
-errors. The default supports both prices and derivatives.
+This omits the adjoint buffers. The default supports both prices and
+derivatives.
 
 ```cpp
 const auto mode = af::WorkspaceMode::valuesOnly;

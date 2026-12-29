@@ -183,7 +183,7 @@ def packed_reverse(lines, times, sizes, target):
     require(not next(rows, "").partition(" ")[0].isdigit(), "Unexpected reverse row")
 
 
-def check_reverse_sizes(key, sizes):
+def check_reverse_sizes(key, sizes, check_scratch):
     _, backend, mode, label = key.split("/")
     prefix = key.rsplit("/", 1)[0] + "/"
     width = LANES[backend] if backend != "scalar" else 0
@@ -193,8 +193,8 @@ def check_reverse_sizes(key, sizes):
     # unit and zero vectors follow the adjoints in generated code.
     nodes = 8195
     scratch = 16*nodes + 8*width*(nodes + 5 + 3*compiled)
+    check_scratch(key, {workers*scratch}, 16*nodes*workers if width else 0)
     require(sizes.get(prefix + "map") == (4*nodes if width else 0) and
-            sizes.get(key[:-3] + "_scratch") == workers*scratch and
             (sizes.get(prefix + "native_code") != 0) == compiled,
             "Incorrect packed reverse storage")
     return {prefix + "map", prefix + "native_code", key[:-3] + "_scratch"}
@@ -221,7 +221,7 @@ def aggregation(lines, times, sizes, target):
     require(next(rows, "").partition(" ")[0] not in AGGREGATIONS, "Unexpected aggregation row")
 
 
-def check_aggregation_size(key, sizes):
+def check_aggregation_size(key, sizes, check_scratch):
     _, backend, mode, label = key.split("/")
     lanes = LANES[backend]
     packed = lanes if backend != "scalar" else 0
@@ -230,7 +230,8 @@ def check_aggregation_size(key, sizes):
     nodes = 2677 if expanded else 181
     workspace = 16 * (nodes*(1+packed) + (packed if compiled else 0))
     worker = workspace + 8*(36+12*lanes)
-    scratch = (4 if label == "native4_ms" else 1)*worker + 8*9*589
+    workers = 4 if label == "native4_ms" else 1
+    scratch = workers*worker + 8*9*589
     if label == "manual_ms":
         scratch = workspace + 8*(32*121+589)
     code = sizes.get(key[:-3] + "_code")
@@ -239,8 +240,8 @@ def check_aggregation_size(key, sizes):
         # The expanded graph has 1,060 live adjoint slots. Retain the
         # dense measurement for comparisons with older schema-2 reports.
         allowed.add(scratch - 8*packed*(nodes - 1060 - compiled))
-    require((code != 0) == compiled and sizes.get(key[:-3] + "_scratch") in allowed,
-            "Incorrect aggregation workspace or code size")
+    check_scratch(key, allowed, 16*nodes*workers if packed else 0)
+    require((code != 0) == compiled, "Incorrect aggregation code size")
     if not expanded:
         require(code == sizes.get(key.rsplit("/", 1)[0] + "/manual_code"), "Inconsistent compact plan")
 
@@ -517,6 +518,16 @@ def simd_backends(times):
 def validate_sizes(times, sizes):
     require(isinstance(sizes, dict), "Missing benchmark byte counts")
     expected = {"projection/slot_map"}
+    # Earlier schema-2 builds allocated separate scalar recovery arrays.
+    # Require one consistent layout across all methods and worker counts.
+    layouts = {False, True}
+
+    def check_scratch(key, separate, saved):
+        observed = sizes.get(key[:-3] + "_scratch")
+        valid = {reuse for reuse in layouts if observed in {n - reuse*saved for n in separate}}
+        require(valid, f"Incorrect or inconsistent workspace size for {key}")
+        layouts.intersection_update(valid)
+
     if any(key.startswith("repeated/") for key in times):
         expected.add("repeated/batch")
         require(sizes.get("repeated/batch") == 704, "Incorrect recurrence batch size")
@@ -530,18 +541,20 @@ def validate_sizes(times, sizes):
                 if key.endswith("/JIT_ms"):
                     expected.add(key[:-3] + "_code")
                     workspace += 16*width
-                require(sizes.get(scratch) == workspace, "Incorrect recurrence workspace size")
+                check_scratch(key, {workspace}, 134*32 if width else 0)
     for key in times:
         if key.startswith("reverse/"):
-            expected.update(check_reverse_sizes(key, sizes))
+            expected.update(check_reverse_sizes(key, sizes, check_scratch))
         if key.startswith("aggregation/"):
             expected.update({key[:-3] + "_scratch", key[:-3] + "_code"})
-            check_aggregation_size(key, sizes)
+            check_aggregation_size(key, sizes, check_scratch)
         if key.startswith("reduction/"):
             scratch = key[:-3] + "_scratch"
             expected.add(scratch)
             method = key[:-3].split("/")[-1]
-            require(sizes.get(scratch) == reduction_sizes(key)[method], "Incorrect loop workspace size")
+            workers = 4 if method == "reduced4" else 1
+            saved = 16*353*workers if key.split("/")[1] != "scalar" else 0
+            check_scratch(key, {reduction_sizes(key)[method]}, saved)
         if key.startswith(("projection/", "calls/", "sparse_projection/")):
             expected.add(key[:-3] + "_scratch")
         if key.startswith(("jit/", "calls/packed-", "jit_group/", "jit_budget/")):

@@ -81,8 +81,10 @@ The two read-only buffers can share storage. Destinations must be disjoint
 from each other and the inputs.
 
 Prepare a workspace per concurrent caller. Plan copies share native code.
-`workspaceBytes()` covers scalar fallback and both packed arrays. A native
-plan adds two vector constants. `compiled()` reports any native region,
+For N nodes and W lanes, `workspaceBytes()` reports `16 * N * W` bytes
+plus `16 * W` for two native constants when present. Scalar execution
+uses `16 * N`. A partial block or scalar retry reuses the packed value
+array, leaving passive tangent zeros intact. `compiled()` reports any native region,
 while `compiledJvp()` reports a native tangent region. Operations without
 native code use packed or lane-wise rules. A failed vector group runs again
 in scalar row order to distinguish a genuine numerical error from an

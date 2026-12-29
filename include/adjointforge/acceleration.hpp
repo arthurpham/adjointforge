@@ -19,6 +19,11 @@ const char* backendName(Backend target) noexcept;
 
 namespace detail {
 struct Execution;
+struct ScalarRow;
+struct PackedDelete {
+    void operator()(double* data) const noexcept;
+};
+using PackedBuffer = std::unique_ptr<double[], PackedDelete>;
 struct ReductionModel;
 struct ParallelState;
 template<class Model, class Scratch, class Job> struct WorkerPool;
@@ -28,11 +33,13 @@ class BatchWorkspace {
     friend struct detail::ReductionModel;
     friend class Accelerator;
     std::shared_ptr<const detail::Execution> plan_;
-    Workspace scalar_;
-    std::vector<double> values_, adjoints_;
+    detail::PackedBuffer values_, adjoints_;
+    std::size_t overwritten_ = 0;
+    detail::ScalarRow scalar(bool gradients) noexcept;
+    void prepare() noexcept;
     BatchWorkspace(std::shared_ptr<const detail::Execution> plan, WorkspaceMode mode);
 public:
-    bool supportsDerivatives() const noexcept { return scalar_.supportsDerivatives(); }
+    bool supportsDerivatives() const noexcept { return adjoints_ != nullptr; }
     BatchWorkspace(BatchWorkspace&&) noexcept = default;
     BatchWorkspace& operator=(BatchWorkspace&&) = delete;
 };

@@ -10,8 +10,8 @@ namespace detail { struct HvpRequest; }
 class HvpWorkspace {
     friend class HvpAccelerator;
     std::shared_ptr<const detail::Execution> plan_;
-    SecondOrderWorkspace scalar_;
-    std::vector<double> values_, adjoints_;
+    detail::PackedBuffer values_, adjoints_;
+    detail::SecondOrderRow scalar() noexcept;
     explicit HvpWorkspace(std::shared_ptr<const detail::Execution> plan);
 public:
     HvpWorkspace(HvpWorkspace&&) noexcept = default;
