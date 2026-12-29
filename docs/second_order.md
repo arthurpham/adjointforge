@@ -4,7 +4,8 @@ Include `<adjointforge/second_order.hpp>` and link the header-only C++17
 target `AdjointForge::AdjointForge`. A `SecondOrder` model shares the recorded
 function. It can also use an optimized or [deserialized](serialization.md)
 function. This interface uses the scalar CPU backend. For multiple scenarios or accelerated dense Hessians use the
-[batched HVP interface](hvp.md).
+[batched HVP interface](hvp.md). To reduce per-worker storage for a long
+model, see [checkpointed matrices](checkpoint.md#dense-matrices).
 
 ## One direction
 

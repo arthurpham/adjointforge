@@ -75,6 +75,50 @@ graph without comparisons or cancellations needs no path bits. Each
 selection, minimum or maximum adds one branch bit. Round each bit array
 up to a whole byte.
 
+## Dense matrices
+
+Use the same workspaces for a full Jacobian or a selected output's Hessian
+at one point. With M outputs and N inputs, supply M values and M × N
+Jacobian entries, or N × N Hessian entries. Matrices use row-major order.
+
+```cpp
+#include <adjointforge/checkpoint.hpp>
+#include <vector>
+
+int main() {
+    namespace af = adjointforge;
+    af::Recorder r;
+    const auto x = r.input(), y = r.input();
+    const af::CheckpointPlan plan(r.finalize({x*y, x*x + y}));
+    auto w = plan.createWorkspace();
+    auto second = plan.createHvpWorkspace();
+    std::vector<double> values(2), j(4), h(4);
+    plan.jacobian(w, {2,5}, values, j);
+    plan.hessian(second, {2,5}, h, 1);
+    return values == std::vector<double>{10,9} &&
+           j == std::vector<double>{5,2,4,1} &&
+           h == std::vector<double>{2,0,0,0} ? 0 : 1;
+}
+```
+
+`jacobian` records the forward checkpoints once and reuses them for
+each output row. `hessian` defaults to output zero and uses one
+Hessian-vector product per input. The columns share the derivative path
+for this point. Each unit direction temporarily occupies a row of the
+destination. The final transpose preserves computed column order even
+when mixed partials differ slightly through rounding.
+
+Use distinct input and destination vectors. Wrong dimensions, aliases,
+incompatible workspaces, output index errors and nonfinite inputs leave
+destinations untouched. Evaluation failures set **all** entries in the
+destinations to quiet NaNs and rethrow. An input-free model still
+evaluates its outputs and requires an empty matrix.
+
+Successful calls use the existing workspace without further library heap
+allocation. Include the caller's matrix in the memory budget. Check size
+products before allocating, especially on Win32. For wider models,
+consider [sparse Jacobians](sparse.md) or one direction at a time.
+
 ## Memory and time
 
 The [slot map](compact.md) records where each live value resides. A checkpoint

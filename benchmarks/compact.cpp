@@ -239,7 +239,7 @@ void benchmark(bool smoke) {
     const std::size_t count = smoke ? 2 : 8;
     const std::size_t samples = smoke ? 1 : 7;
     const Buffer direction{0.5, -0.25, 0.125, -0.0625};
-    std::vector<Scenario> scenarios, directional, second;
+    std::vector<Scenario> scenarios, directional, second, jacobians, hessians;
     for (std::size_t i = 0; i < count; ++i) {
         const double t = static_cast<double>(i) / static_cast<double>(count - 1);
         Buffer x{0.001 + 0.004 * t, 0.0001 + 0.0002 * t, -0.01 + 0.06 * t, 0.003 + 0.002 * t};
@@ -249,6 +249,18 @@ void benchmark(bool smoke) {
         directional.push_back({x, expected, tangent});
         gradient.insert(gradient.begin(), expected[2]);
         second.push_back({x, gradient, product});
+        // Assemble both dense references from analytical basis derivatives.
+        const auto n = x.size();
+        Buffer jacobian(expected.size()*n), hessian(n*n);
+        for (std::size_t col = 0; col < n; ++col) {
+            Buffer basis(n);
+            basis[col] = 1;
+            reference(x, days, basis, gradient, tangent, product);
+            for (std::size_t j = 0; j < tangent.size(); ++j) jacobian[j*n+col] = tangent[j];
+            for (std::size_t j = 0; j < n; ++j) hessian[j*n+col] = product[j];
+        }
+        jacobians.push_back({x, expected, jacobian});
+        hessians.push_back({x, {}, hessian});
     }
     const auto f = policy(days);
     const auto start = Clock::now();
@@ -312,6 +324,22 @@ void benchmark(bool smoke) {
     measure("Checkpoint HVP", second, samples, true, [&](const Buffer& x, Buffer& y, Buffer& h) {
         y[0] = risk.evaluateHvp(blocks, x, direction, gradient, h, 2);
         std::copy(gradient.begin(), gradient.end(), y.begin()+1);
+    });
+    std::cout << "Dense projection, inputs 4, outputs 5, Hessian output 2\n";
+    measure("Ordinary Jacobian", jacobians, samples, true, [&](const Buffer& x, Buffer& y, Buffer& j) {
+        full.setInputs(x);
+        f.forward(full);
+        f.jacobian(full, j);
+        for (std::size_t i = 0; i < y.size(); ++i) y[i] = full.value(i);
+    });
+    measure("Checkpoint Jacobian", jacobians, samples, true, [&](const Buffer& x, Buffer& y, Buffer& j) {
+        risk.jacobian(checkpoint, x, y, j);
+    });
+    measure("Ordinary Hessian", hessians, samples, true, [&](const Buffer& x, Buffer&, Buffer& h) {
+        model.hessian(scratch, x, h, 2);
+    });
+    measure("Checkpoint Hessian", hessians, samples, true, [&](const Buffer& x, Buffer&, Buffer& h) {
+        risk.hessian(blocks, x, h, 2);
     });
 #ifdef AF_BENCH_PARALLEL
     parallel(risk, scenarios, directional, second, direction, samples);

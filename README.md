@@ -41,8 +41,9 @@ binary rebuilds and saved graphs. Pin the source revision when integrating a mod
 - [Portfolio sensitivities](docs/batch.md#portfolio-gradients-with-one-reverse-sweep-per-row) and [multi-output benchmarks](benchmarks/portfolio.md)
 - [Saving and loading models](docs/serialization.md), [application-owned buffers](docs/serialization.md#application-owned-buffers) and [reusing compiled plans](docs/cache.md)
 - [Compact values and directional derivatives](docs/compact.md),
-  [checkpointed gradients and Hessian-vector products](docs/checkpoint.md)
-  with [worker pools](docs/parallel.md#large-graphs) and a [large projection benchmark](benchmarks/compact.md)
+  [checkpointed gradients and Hessian-vector products](docs/checkpoint.md),
+  [dense derivative matrices](docs/checkpoint.md#dense-matrices),
+  [worker pools](docs/parallel.md#large-graphs) and a [large projection benchmark](benchmarks/compact.md)
 - [Graph optimization](docs/optimization.md) and [performance measurement](benchmarks/README.md)
 
 ## Use one calculation for pricing and risk

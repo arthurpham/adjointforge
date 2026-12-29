@@ -37,6 +37,10 @@ no memory, overwrites every entry and leaves the final row in `w.gradient(j)`.
 For one row, call `f.reverse(w, i)`. For a weighted sum of rows, call
 `f.reverse(w, weights)` to avoid building the full matrix.
 
+For long graphs, [checkpointed matrices](checkpoint.md#dense-matrices)
+reuse forward checkpoints across rows and recompute local values to reduce
+the per-worker storage.
+
 For a model with many independent or locally connected outputs, use a
 [sparse Jacobian](sparse.md) to group rows with disjoint input dependencies.
 It returns a compressed row layout and a reusable execution plan.

@@ -21,7 +21,8 @@ host that loads several libraries into the same process.
    accumulator and unqualified math calls with `using std::exp;`. Keep dates,
    calendars, indices, ownership and data loading outside the recording.
    Wrap an existing routine with [custom derivative callbacks](custom.md)
-   when it already exposes the needed local sensitivities.
+   when it already exposes the needed local sensitivities. Reuse an existing
+   multi-output recording with [`Recorder::call`](composition.md).
 3. Identify which parameters should change without recording again. Declare
    them with separate `input()` calls in a fixed order. Prefer named fields or
    an enum to positional indices in application code. A recorded double
@@ -29,7 +30,9 @@ host that loads several libraries into the same process.
 4. Save the finalized function alongside its input mapping. Share it read-only
    across requests. Cache by model version, schedule, dimensions and all
    embedded constants. Rebuild when any of these change. Avoid caching graphs
-   by trade ID alone.
+   by trade ID alone. [Application-owned buffers](serialization.md#application-owned-buffers)
+   support direct archive reads and writes. Keep [custom IDs](registry.md)
+   and model parameters versioned together.
 5. Allocate a workspace once per worker. Give nested calls a different
    workspace. A copied function accepts the original workspace. A re-recorded
    or optimized function needs its own. Use `f.accepts(w)` for a compatibility
@@ -77,8 +80,9 @@ model is loaded, then store the handles with the model. The same
 | All three batch operations | One `getHvp` result with [`firstOrder()` and `jvp()`](hvp.md#reuse-the-compiled-sweeps) |
 | Full Hessian at one input point | The same second-order plan and [`hessian`](hvp.md#dense-hessian-at-a-single-point) |
 | Many independent second-order scenarios on spare cores | A [`ParallelHvpEvaluator`](parallel.md#second-order-scenarios) with the second-order plan |
-| First derivatives on long graphs with limited memory | [`CheckpointPlan`](checkpoint.md) and `evaluateBatch` or `evaluateBatchVjp` |
-| Price-only replay constrained by scratch memory | A separate [`ValuePlan`](compact.md) using the header-only core |
+| Gradients or Hessian-vector products on long graphs | [`CheckpointPlan`](checkpoint.md) with `evaluateBatch`, `evaluateBatchVjp` or `evaluateBatchHvp` |
+| Dense matrices on long graphs | [`CheckpointPlan::jacobian` or `hessian`](checkpoint.md#dense-matrices) |
+| Values and directional derivatives with limited scratch | A [`ValuePlan`](compact.md), also available through `CheckpointPlan::valuePlan()` |
 
 For an input move `d`, the product is the vector `H d`. The quadratic
 price adjustment is half the dot product of `d` with that vector. Use the

@@ -8,7 +8,7 @@ the following workloads with independent checks.
 | --- | --- | --- |
 | [Log-return options](vector_math.md) | Nanoseconds per scenario for price or price plus gradient | Scalar replay of the same operation |
 | [Issuer curves](parallel_sparse.md) | Microseconds per portfolio for prices and the sparse Jacobian | Serial sparse replay |
-| [Insurance projection](compact.md) | Microseconds per scenario for values, JVP, gradient or HVP | Ordinary replay of the same operation |
+| [Insurance projection](compact.md) | Microseconds per scenario for values, JVP, gradient, HVP, Jacobian or Hessian | Ordinary replay of the same operation |
 | [Custom calls](custom.md) | Microseconds per scenario for value, gradient and HVP | Expanded formula on the same backend |
 | [JIT compilation](jit_compile.md) | Microseconds per fresh plan, by graph, sweep and SIMD width | Compare latency directly across builds |
 | [Graph preparation](preparation.md) | Milliseconds per operation | Reserved direct recording for recording methods, new byte vector for saving |
