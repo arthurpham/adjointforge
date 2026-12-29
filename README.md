@@ -94,6 +94,8 @@ target_link_libraries(pricing PRIVATE AdjointForge::AdjointForge)
   `using std::exp;` and call `exp(x)` so overload resolution works with both
   doubles and active scalars. Each scalar keeps its recording alive. Use one
   thread per recorder. Mixing recordings throws `std::invalid_argument`.
+  [Reserve recording storage](docs/optimization.md#reserve-recording-storage)
+  to reduce allocation peaks when the graph size is predictable.
 - **Finalize** a nonempty output list. The resulting `Function` owns an immutable
   snapshot. It remains valid when the recorder is extended or destroyed. Unused
   operations are discarded. All inputs retain declaration order, including

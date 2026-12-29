@@ -119,6 +119,12 @@ int main() {
     const auto custom = recorder.finalize(square(x) + y);
     const adjointforge::CheckpointPlan customPlan(custom, 1);
     auto customWorkspace = customPlan.createHvpWorkspace();
+    adjointforge::Recorder reserved;
+    reserved.reserveNodes(6145);
+    const auto recordingStart = allocations.load();
+    auto input = reserved.input(), accumulated = input;
+    for (int i = 0; i < 2048; ++i) accumulated += input * 0.5;
+    if (allocations.load() != recordingStart || reserved.nodeCount() != 6145) return 1;
     const auto before = allocations.load();
     for (int i = 1; i <= 1000; ++i) {
         point[0] = i;

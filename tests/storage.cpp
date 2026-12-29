@@ -17,6 +17,30 @@ int main() {
     } catch (const std::length_error&) {}
     if (id != Slot::limit - 1) return 1;
 
+    af::Recorder sized;
+    if (sized.nodeCount() != 0) return 1;
+    const auto a = sized.input();
+    auto b = a * 2;
+    const auto before = sized.finalize(b);
+    if (sized.nodeCount() != 3 || before.nodeCount() != 3) return 1;
+    sized.reserveNodes(5000);
+    const auto capacity = sized.nodeCapacity();
+    sized.reserveNodes(2);
+    if (capacity < 5000 || sized.nodeCapacity() != capacity) return 1;
+    try {
+        sized.reserveNodes(0x100000000ull);
+        return 1;
+    } catch (const std::length_error&) {}
+    if (sized.nodeCount() != 3 || sized.nodeCapacity() != capacity) return 1;
+    for (int i = 0; i < 2048; ++i) b += a;
+    if (sized.nodeCapacity() != capacity || sized.nodeCount() != 2051) return 1;
+    if (sized.evaluate(b, {1}).value != 2050 || sized.nodeCount() != 2051) return 1;
+    auto old = before.createWorkspace();
+    old.setInputs({1});
+    before.forward(old);
+    if (old.value() != 2 || sized.finalize({a, 0}).nodeCount() != 2 ||
+        sized.nodeCount() != 2051) return 1;
+
     // Cross the 16-bit boundary and process a deep graph without recursion.
     af::Recorder recorder;
     auto x = recorder.input();
