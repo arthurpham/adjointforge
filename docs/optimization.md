@@ -69,6 +69,33 @@ a million distinct active nodes needs about 28.1 MB beyond the original
 function, including the 24 MB result. See the [preparation benchmark](../benchmarks/preparation.md)
 for workloads with different amounts of repetition and folding.
 
+## Reserve recording storage
+
+For a fixed loop or a model that is repeatedly recorded, call
+`reserveNodes` once before the loop to avoid growing the node buffer in
+several allocations. An estimate can come from an earlier recording.
+
+```cpp
+adjointforge::Recorder r;
+constexpr std::size_t steps = 100000;
+r.reserveNodes(1 + 3*steps);
+auto x = r.input(), y = x;
+for (std::size_t i = 0; i < steps; ++i) y += x * 0.5;
+const auto f = r.finalize(y);
+```
+
+Each iteration adds a literal, a product and a sum. `r.nodeCount()`
+includes all recorded inputs, constants and operations, even those later
+pruned. `r.nodeCapacity()` reports how many nodes fit in the current
+buffer. Finalizing with passive outputs leaves both counts unchanged.
+
+A reservation sets a minimum capacity. Smaller requests leave storage
+unchanged and larger models can continue growing. Scalar handles and
+existing functions remain valid across reallocation. Requests beyond
+the graph or container limit throw `std::length_error` before conversion
+to the platform size type. An unavailable allocation may still throw
+`std::bad_alloc`. Account for captures and rule storage separately.
+
 ## Snapshot memory
 
 `finalize` scans through the last selected recorded node and uses a 32-bit

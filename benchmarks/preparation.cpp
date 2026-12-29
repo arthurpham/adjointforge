@@ -82,19 +82,62 @@ void measure(const char* operation, std::size_t samples, double factor, std::siz
         throw std::runtime_error("Graph preparation exceeded its heap budget");
 }
 
+struct Recording {
+    af::Recorder recorder;
+    af::Scalar x, y;
+
+    Recording(std::size_t steps, bool reserve) {
+        if (reserve) recorder.reserveNodes(2*steps + 5);
+        x = recorder.input();
+        const auto scale = recorder.constant(0.5) * recorder.constant(2.0);
+        y = x;
+        for (std::size_t i = 0; i < steps; ++i) y += x * scale;
+        (void)recorder.input(); // Unused, but still part of the signature.
+    }
+
+    af::Function snapshot() const { return recorder.finalize({y, -0.0, y}); }
+};
+
+void record(std::size_t steps, std::size_t samples, bool reserve) {
+    const std::size_t nodes = 2*steps + 5;
+    std::vector<double> times(samples);
+    std::size_t peak = 0;
+    for (auto& time : times) {
+        const auto initial = heap::current.load();
+        heap::peak.store(initial);
+        const auto start = Clock::now();
+        const Recording model(steps, reserve);
+        const std::chrono::duration<double, std::milli> elapsed = Clock::now() - start;
+        time = elapsed.count();
+        const auto bytes = heap::peak.load() - initial;
+        peak = (std::max)(peak, bytes);
+        const auto f = model.snapshot();
+        if (model.recorder.nodeCount() != nodes || model.recorder.nodeCapacity() < nodes ||
+            f.nodeCount() != nodes+1) throw std::runtime_error("Incorrect recording size");
+        auto w = f.createWorkspace();
+        w.setInputs({2,5});
+        f.forward(w);
+        f.reverse(w);
+        const auto factor = static_cast<double>(steps + 1);
+        if (w.value() != factor*2 || w.gradient(0) != factor || w.gradient(1) != 0)
+            throw std::runtime_error("Incorrect recorded function");
+        if (reserve && bytes > model.recorder.nodeCapacity()*sizeof(af::detail::Node) + 16384)
+            throw std::runtime_error("Unexpected recording reallocation");
+    }
+    std::sort(times.begin(), times.end());
+    std::cout << (reserve ? "Reserved " : "Record ") << nodes << ' ' << peak << ' '
+              << std::fixed << std::setprecision(3) << times[samples/2] << '\n';
+}
+
 void repeated(std::size_t steps, std::size_t samples) {
     const double factor = static_cast<double>(steps + 1);
-    af::Recorder r;
-    const auto x = r.input();
-    const auto scale = r.constant(0.5) * r.constant(2.0);
-    auto y = x;
-    for (std::size_t i = 0; i < steps; ++i) y += x * scale;
-    (void)r.input(); // The second input stays in the signature even when unused.
-    const std::size_t nodes = 2*steps + 6;
-    auto snapshot = [&] { return r.finalize({y, -0.0, y}); };
-    measure("Snapshot", samples, factor, nodes, 28*nodes, snapshot);
-    measure("Prefix", samples, 1, 3, 512, [&] { return r.finalize({x, -0.0, x}); });
-    const auto f = snapshot();
+    const Recording model(steps, true);
+    const std::size_t nodes = model.recorder.nodeCount() + 1;
+    measure("Snapshot", samples, factor, nodes, 28*nodes, [&] { return model.snapshot(); });
+    measure("Prefix", samples, 1, 3, 512, [&] {
+        return model.recorder.finalize({model.x, -0.0, model.x});
+    });
+    const auto f = model.snapshot();
     const auto archive = af::serialize(f);
     measure("Load", samples, factor, nodes, 24*nodes, [&] { return af::deserialize(archive); });
     measure("Optimize", samples, factor, steps + 5, 17*nodes, [&] { return af::optimize(f); });
@@ -129,6 +172,8 @@ void run(bool smoke) {
     const std::size_t steps = smoke ? 8192 : 262144;
     std::cout << "Graph preparation, steps " << steps
               << "\nOperation ResultNodes PeakAdditionalBytes MedianMs\n";
+    record(steps, samples, false);
+    record(steps, samples, true);
     repeated(steps, samples);
     unique(steps, samples);
     constants(steps, samples);

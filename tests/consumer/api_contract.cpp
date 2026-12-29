@@ -125,6 +125,8 @@ void batches(Evaluate evaluate) {
 
 int main() try {
     af::Tape tape;
+    tape.reserveNodes(16);
+    check(tape.nodeCount() == 0 && tape.nodeCapacity() >= 16, "Recording reservation");
     const af::Tape::Var x = tape.input();
     const af::Tape::Result legacy = tape.evaluate(x.exp(), {0.0});
     check(legacy.value == 1 && legacy.gradient == Data{1}, "Tape compatibility");

@@ -43,6 +43,16 @@ public:
     Tape(const Tape&) = delete;
     Tape& operator=(const Tape&) = delete;
 
+    // Count recording nodes before pruning or folding. Handles use indices,
+    // so growing the buffer also preserves previously returned Scalars.
+    std::size_t nodeCount() const noexcept { return graph_->nodes.size(); }
+    std::size_t nodeCapacity() const noexcept { return graph_->nodes.capacity(); }
+    void reserveNodes(std::uint64_t count) {
+        if (count > detail::Slot::limit || count > graph_->nodes.max_size())
+            throw std::length_error("Recording capacity exceeds graph size limit");
+        graph_->nodes.reserve(static_cast<std::size_t>(count));
+    }
+
     Var input() {
         auto id = graph_->append({detail::Op::input, graph_->inputs});
         ++graph_->inputs;

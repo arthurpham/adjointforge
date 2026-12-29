@@ -20,6 +20,8 @@ Each row reports one preparation operation.
 
 | Row | Operation |
 | --- | --- |
+| Record | Record with the default container growth policy |
+| Reserved | Record the same model with one call to `reserveNodes` before the first input |
 | Snapshot | Finalize the running value, a passive negative zero and the same running value again |
 | Prefix | Select the initial input twice with a passive negative zero between them |
 | Load | Decode and validate the full snapshot from a v1 byte vector |
@@ -34,9 +36,12 @@ Both derivatives with respect to the unused input are zero.
 
 ## Measurements
 
-Time is the median of five passes in milliseconds. Recording, creating
-the archive, replay checks and destruction of the result are outside the
-timed interval. The executable replaces ordinary C++ allocation functions
+Time is the median of five passes in milliseconds. Recording time
+includes creating the recorder and any reservation. The remaining rows
+start with an existing recording, snapshot or archive. Replay checks
+and destruction of the result are outside the timed interval. The
+524,293-node recording just exceeds a power of two. The default growth
+cost varies with the C++ standard library and the final node count. The executable replaces ordinary C++ allocation functions
 to track requested bytes. The counter updates are included in the timings.
 The benchmark reports the largest additional live allocation total across
 the passes, including the returned function. It excludes storage live
