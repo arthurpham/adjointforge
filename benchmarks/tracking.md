@@ -26,6 +26,13 @@ the following workloads with independent checks.
 | [Shared JIT plans](jit_compile.md#sharing-one-plan) | Microseconds for three operations together | Three independent plans |
 | [Code budget](jit_compile.md#large-graph-fallback) | Microseconds to prepare each large SSE2 plan | Compare the same operation across builds |
 
+The [peak memory benchmark](peak.md) adds up to 13 byte counts to this
+report. The suite launches eight replay processes for values, reverse,
+JVP and HVP with one and four workers. One more process measures a
+single four-worker pool in three stages. Two processes measure cold
+construction of one and four JIT plans. The reporter checks workspace
+and map sizes for the selected backend before recording the peaks.
+
 ## Find CI measurements
 
 Open the workflow run summary to see the timing table. CI looks for the
@@ -93,6 +100,20 @@ pool, the shared slot map, generated code, archives and peak additional
 heap during preparation. A zero for `preparation/saveinto_peak` means that
 writing into existing storage needed no extra heap. A zero for
 `jit_budget/SSE2/product_code` indicates fallback before evaluation.
+
+Entries under `process/` are resident high-water marks for the entire
+executable. For example, `process/AVX2/reverse/pool_4_peak` includes
+four workspaces plus the graph, runtime and touched stack pages.
+The `ramp/active_1_peak`, `active_2_peak` and `active_4_peak` readings
+are cumulative within one process. A skipped compilation has no entry.
+Platforms without process counters can return `unavailable` for every
+reading. Extended reports for the three CI platforms require process
+counters. Partial counter failures are rejected. The raw log retains the
+individual process times, including startup for the activation test.
+These timings use a different sample count and stay outside the
+seven-sample latency comparison. Repeat on the same host to assess
+variation, especially for concurrent compilation.
+
 The prefix benchmark can round to zero milliseconds, so only its peak
 allocation is compared. Compare the same backend and operation. Byte changes
 are signed integer differences. They do not trigger the latency threshold.
@@ -133,7 +154,7 @@ measurements are rejected. Schema 1 baselines are incompatible.
   Timings without a reference, such as individual JIT sweeps, have no
   speedup entry. The cache key includes the SIMD backend and JIT mode.
 - `bytes` records scratch, shared map, native code, archive and peak heap
-  sizes separately.
+  sizes separately. It also includes process peaks when available.
   For example, `projection/hvp/checkpoint_scratch` is the per-worker cost
   of a checkpointed HVP. `jit/mixed/SSE2/hvp_code` is the size of the
   generated regions for the mixed compilation workload.

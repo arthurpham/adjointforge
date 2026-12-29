@@ -201,6 +201,28 @@ POOL = "parallel_sparse/pool_4/portfolio_us"
 PLATFORM = "Windows-Win32"
 
 
+def process_log(scalar=False, compile_plans=True):
+    backend = "scalar" if scalar else "SSE2"
+    shared = 0 if scalar else 524300
+    scratch = (1048600, 2097200, 2097200, 4194400) if scalar else (2097200, 2097280, 4194400, 8388800)
+    lines = ["Process peaks, nodes 131075, fresh processes"]
+    for op, size in zip(("values", "reverse", "jvp", "hvp"), scratch):
+        mapping = shared if op in ("values", "reverse") else 0
+        for n in (1, 4):
+            lines.append("Operation Backend Workers Rows Workspace_bytes Map_bytes Peak_process_bytes Median_ms")
+            lines.append(f"{op} {backend} {n} 129 {n*size} {mapping} 48758784 16.25")
+    lines += ["Pool_ms 0.125", "Backend Workers Active Rows Workspace_bytes Peak_process_bytes First_ms Median_ms"]
+    for active in (1, 2, 4):
+        lines.append(f"{backend} 4 {active} {32*active} {4*scratch[1]} 48758784 7.25 6.89")
+    for n in (1, 4):
+        if scalar or not compile_plans:
+            lines.append("Native compilation unavailable")
+        else:
+            lines.append("Operation Backend Workers Nodes Code_bytes Map_bytes Peak_process_bytes Build_ms")
+            lines.append(f"compile SSE2 {n} 131075 {n*6750000} {n*shared} 48758784 25.9")
+    return "\n".join(lines + ["End process peaks"])
+
+
 def report(text=LOG, baseline=None, threshold=20):
     return tracker.report(text, PLATFORM, "current", baseline, threshold)
 
@@ -257,6 +279,8 @@ class ReportTests(unittest.TestCase):
         scalar = LOG.replace(VECTOR[VECTOR.index("SSE2 interpreted"):VECTOR.index("AVX2 skipped")],
                              "SSE2 skipped (backend unavailable)\n")
         scalar = scalar.replace(COMPILES, "").replace(CALLS, CALLS.replace("SSE2", "scalar"))
+        peaks = report(scalar + "\n" + process_log(scalar=True))
+        self.assertEqual(peaks["bytes"]["process/scalar/hvp/pool_4_peak"], 48758784)
         added = report(LOG, report(scalar))
         self.assertIn(GRADIENT, added["comparison"]["added"])
         self.assertEqual(len(added["comparison"]["change_percent"]), 16)
@@ -366,9 +390,16 @@ Interleaved 524294 2097432 5.603"""
         self.assertEqual(current["speedups"]["transfer/ordered_ms"], 2)
         self.assertEqual(current["bytes"]["transfer/interleaved_peak"], 2097432)
         complete = "\n".join((ENVIRONMENT, log, MATRICES, SPARSE_PROJECTION, MIDPOINT, MID_HESSIAN,
-                              SPARSE_PLANNING, REPEATED, REDUCTION, AGGREGATION, REVERSE, WORKERS))
+                              SPARSE_PLANNING, REPEATED, REDUCTION, AGGREGATION, REVERSE, WORKERS,
+                              process_log()))
         tracker.report(complete, PLATFORM, "current", require_extended=True)
+        unavailable = complete.replace("48758784", "unavailable")
+        tracker.report(unavailable, "other", "current", require_extended=True)
+        for platform in ("Linux-x64", "Windows-x64", "Windows-Win32"):
+            with self.subTest(platform=platform), self.assertRaises(ValueError):
+                tracker.report(unavailable, platform, "current", require_extended=True)
         for incomplete in (complete.replace(ENVIRONMENT, ""), complete.replace(REPEATED, ""),
+                           complete.replace(process_log(), ""),
                            complete.replace(block, ""), complete.replace(MATRICES, ""),
                            complete.replace(REVERSE, ""), complete.replace(WORKERS, ""),
                            complete.replace(REDUCTION, ""), complete.replace(AGGREGATION, ""),
@@ -397,6 +428,39 @@ Interleaved 524294 2097432 5.603"""
         for before, after in changes.items():
             with self.subTest(before=before), self.assertRaises(ValueError):
                 report(shared.replace(str(after), str(before)))
+
+    def test_process_peaks(self):
+        log = process_log()
+        data = report(LOG + log, report())
+        prefix = "process/SSE2/"
+        keys = [k for k in data["bytes"] if k.startswith(prefix)]
+        self.assertEqual(len(keys), 13)
+        self.assertEqual(data["times"], report()["times"])
+        self.assertEqual(data["bytes"][prefix + "reverse/pool_4_peak"], 48758784)
+        self.assertEqual(data["bytes"][prefix + "ramp/active_2_peak"], 48758784)
+        self.assertEqual(data["bytes"][prefix + "compile/plans_4_peak"], 48758784)
+        changed = report(LOG + log.replace("48758784", "48754688"), data)
+        self.assertEqual(changed["comparison"]["change_bytes"][prefix + "jvp/pool_1_peak"], -4096)
+        no_jit = report(LOG + process_log(compile_plans=False), data)
+        self.assertIn(prefix + "compile/plans_1_peak", no_jit["comparison"]["dropped_bytes"])
+        self.assertEqual(report(LOG + log.replace("48758784", "unavailable")), report())
+        for key in ("active_4", "pool_1"):
+            old = report(LOG + log)
+            del old["bytes"][next(k for k in keys if k.endswith(key + "_peak"))]
+            with self.assertRaises(ValueError):
+                report(LOG, old)
+
+    def test_process_peak_validation(self):
+        log = process_log()
+        for old, new in (("129", "128"), ("SSE2", "AVX2"), ("2097280", "2097281"),
+                         ("524300", "0"), ("48758784", "0"), ("48758784", "unavailable"),
+                         ("16.25", "nan"), ("7.25", "0"), ("Pool_ms 0.125", "Pool_ms -1"),
+                         ("27000000", "26999996"), ("27000000", "27000001"),
+                         ("6750000", "16777217"), ("4 2 64", "4 2 32"), ("End process peaks", "")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                report(LOG + log.replace(old, new, 1))
+        with self.assertRaises(ValueError):
+            report(LOG + log + "\n" + log)
 
     def test_worker_dispatch(self):
         log = LOG + WORKERS

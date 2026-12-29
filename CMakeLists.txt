@@ -373,6 +373,20 @@ if(ADJOINTFORGE_BUILD_BENCHMARKS)
             COMMAND adjointforge_preparation_benchmark
             COMMAND adjointforge_compact_benchmark
             COMMAND adjointforge_workers_benchmark
+            # A high-water mark persists for the lifetime of a process.
+            COMMAND ${CMAKE_COMMAND} -E echo "Process peaks, nodes 131075, fresh processes"
+            COMMAND adjointforge_peak_benchmark values 1
+            COMMAND adjointforge_peak_benchmark values 4
+            COMMAND adjointforge_peak_benchmark reverse 1
+            COMMAND adjointforge_peak_benchmark reverse 4
+            COMMAND adjointforge_peak_benchmark jvp 1
+            COMMAND adjointforge_peak_benchmark jvp 4
+            COMMAND adjointforge_peak_benchmark hvp 1
+            COMMAND adjointforge_peak_benchmark hvp 4
+            COMMAND adjointforge_peak_benchmark ramp 4
+            COMMAND adjointforge_peak_benchmark compile 1
+            COMMAND adjointforge_peak_benchmark compile 4
+            COMMAND ${CMAKE_COMMAND} -E echo "End process peaks"
             COMMAND adjointforge_packed_reverse_benchmark
             COMMAND adjointforge_aggregation_benchmark
             COMMAND adjointforge_reduction_benchmark
@@ -388,6 +402,7 @@ if(ADJOINTFORGE_BUILD_BENCHMARKS)
                     adjointforge_sparse_benchmark adjointforge_parallel_sparse_benchmark
                     adjointforge_preparation_benchmark adjointforge_compact_benchmark
                     adjointforge_workers_benchmark adjointforge_packed_reverse_benchmark
+                    adjointforge_peak_benchmark
                     adjointforge_aggregation_benchmark adjointforge_reduction_benchmark
                     adjointforge_repeated adjointforge_custom_benchmark
                     adjointforge_cache_benchmark adjointforge_jit_compile_benchmark
