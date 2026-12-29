@@ -56,11 +56,8 @@ inline std::vector<RepeatedCase> repeatedCases() {
     };
 }
 
-inline af::Function repeatedModel(const RepeatedCase& test) {
-    // At the origin the value and both partials are zero. Along (x,x)
-    // the curvature is the sum of all four Hessian entries.
-    const auto h = test.partials;
-    const Binary quadraticForm(
+inline Binary quadraticForm(Binary::Hessian h) {
+    return Binary(
         [h](double x, double y) {
             return 0.5*((h.dxx*x+h.dxy*y)*x + (h.dxy*x+h.dyy*y)*y);
         },
@@ -68,9 +65,44 @@ inline af::Function repeatedModel(const RepeatedCase& test) {
             return Binary::Gradient{h.dxx*x+h.dxy*y, h.dxy*x+h.dyy*y};
         },
         [h](double, double) { return h; });
+}
+
+inline af::Function repeatedModel(const RepeatedCase& test) {
+    // At the origin the value and both partials are zero. Along (x,x)
+    // the curvature is the sum of all four Hessian entries.
     af::Recorder r;
     auto x = r.input();
-    return r.finalize(test.seed*quadraticForm(x,x));
+    return r.finalize(test.seed*quadraticForm(test.partials)(x,x));
+}
+
+struct WeightedCase {
+    Binary::Hessian partials;
+    double seed;
+    Data direction, expected;
+};
+
+inline std::vector<WeightedCase> weightedCases() {
+    // (1+u)*(1-u) rounds to 1, but its residual survives subtraction.
+    const double u = std::ldexp(1.0, -52);
+    const double lo = std::ldexp(1.0, -250), hi = std::ldexp(1.0, 250);
+    const double a = std::ldexp(1.0, 800), b = std::ldexp(1.0, 500);
+    const double large = std::ldexp(1.0, 900), tiny = std::ldexp(1.0, -900);
+    return {
+        {{-1, 1+u, 0}, 1, {1,1-u}, {-u*u,1+u}},
+        {{0, 1+u, -1}, -2, {1-u,1}, {-2*(1+u),2*u*u}},
+        {{lo, lo, -lo}, lo, {2*lo,lo}, {3*lo*lo*lo,lo*lo*lo}},
+        {{hi, hi, -hi}, hi, {hi,-hi}, {0,2*hi*hi*hi}},
+        {{a, a, 0}, std::ldexp(1.0, -400), {b,-b}, {0,large}},
+        {{1/a, 1/a, 0}, std::ldexp(1.0, 400), {1/b,-1/b}, {0,tiny}},
+        {{a, 0, -a}, std::ldexp(1.0, -400), {b,b}, {large,-large}},
+        {{0, 1/a, 0}, std::ldexp(1.0, 400), {-1/b,0}, {0,-tiny}}
+    };
+}
+
+inline af::Function weightedModel(const WeightedCase& test) {
+    af::Recorder r;
+    const auto x = r.input(), y = r.input();
+    return r.finalize(test.seed*quadraticForm(test.partials)(x,y));
 }
 
 inline af::Function model() {

@@ -59,7 +59,16 @@ combines both partials. For example, `cost(x,x)` has derivative `16*x` and
 second derivative `16`. The library combines `dxx + 2*dxy + dyy` with
 compensated addition and applies the direction and incoming weight using
 scaled products. Callbacks still need to supply finite partials of their
-own. See the [Black option example](../examples/custom_option.hpp)
+own.
+
+Products of local derivatives, directions and weights use ordinary double
+arithmetic in a range where scaling cannot be necessary. For example, a
+Hessian row combines two products with a compensated sum. When the five
+nonzero factors have magnitudes between `2^-250` and `2^250`, even a
+residual left by cancellation stays in range after weighting. Outside
+this range the implementation can separate mantissas and exponents to
+avoid intermediate overflow and underflow. The final derivatives must
+still fit in finite doubles. See the [Black option example](../examples/custom_option.hpp)
 for a rule with a captured strike.
 
 ## Check a rule before integration

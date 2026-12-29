@@ -141,6 +141,23 @@ void repeated(af::Backend target) {
     }
 }
 
+void weighted(af::Backend target) {
+    for (const auto& test : weightedCases()) {
+        const af::HvpAccelerator h(weightedModel(test), target, jit);
+        auto w = h.createWorkspace();
+        Data point(2*rows), d(2*rows), expected(2*rows), v(rows), g(2*rows), p(2*rows);
+        for (Index i = 0; i < rows; ++i) {
+            const double scale = i%3 == 0 ? 1 : (i%3 == 1 ? -1 : 0);
+            for (Index j = 0; j < 2; ++j) {
+                d[2*i+j] = scale*test.direction[j];
+                expected[2*i+j] = scale*test.expected[j];
+            }
+        }
+        h.evaluate(w, point, d, rows, v, g, p);
+        check(g == point && p == expected, "Weighted packed curvature");
+    }
+}
+
 void sparse() {
     const af::SparseJacobian plan(model());
     af::ParallelSparseJacobian pool(plan, 3);
@@ -157,6 +174,7 @@ int main() {
         checkRows(f, target, af::Compilation::interpret);
         checkRows(f, target, jit);
         repeated(target);
+        weighted(target);
         errors(target);
     }
     sparse();

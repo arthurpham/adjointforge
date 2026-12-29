@@ -80,7 +80,7 @@ inline std::pair<double, double> powerCurvature(double x, double y, double z, do
 // Recover the rounding error in both additions before weighting. Otherwise
 // cancellation of the two largest terms can erase the entire derivative.
 inline double repeatedCurvature(const CustomRule::Hessian& h, double seed, double dx) {
-    if (!h.dxy && !h.dyy) return CurvatureScale{}.weight({seed, dx, h.dxx});
+    if (!h.dxy && !h.dyy) return customProduct(seed, dx, h.dxx);
     const auto sum = [](double a, double b, double c) {
         const auto residual = [](double x, double y, double s) {
             // FastTwoSum with the larger magnitude first.
@@ -93,7 +93,7 @@ inline double repeatedCurvature(const CustomRule::Hessian& h, double seed, doubl
         return total + (residual(a, b, ab) + residual(ab, c, total));
     };
     const double value = sum(h.dxx, h.dyy, 2*h.dxy);
-    if (std::isfinite(value)) return CurvatureScale{}.weight({seed, dx, value});
+    if (std::isfinite(value)) return customProduct(seed, dx, value);
     // Four finite terms fit after scaling by a quarter. Restore the
     // exponent together with the seed and direction to avoid overflow.
     return CurvatureScale{}.weight({seed, dx, 4.0, sum(0.25*h.dxx, 0.25*h.dyy, 0.5*h.dxy)});
@@ -115,8 +115,8 @@ inline void addCurvature(const std::vector<Node>& nodes, Index i,
         if (a == b) {
             add(a, repeatedCurvature(h, seed, d[a]));
         } else {
-            add(a, CurvatureScale{}.determinant(h.dxx, d[a], -h.dxy, d[b]).weight({seed}));
-            add(b, CurvatureScale{}.determinant(h.dxy, d[a], -h.dyy, d[b]).weight({seed}));
+            add(a, weightedCustomDot(h.dxx, d[a], h.dxy, d[b], seed));
+            add(b, weightedCustomDot(h.dxy, d[a], h.dyy, d[b], seed));
         }
         return;
     }
