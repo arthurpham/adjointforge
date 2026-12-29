@@ -147,6 +147,14 @@ int main() try {
     Data matrix(4);
     hvp.hessian(hw, {3, 2}, matrix);
     check(matrix == Data{0, 1, 1, 0}, "Dense Hessian");
+    auto shared = hvp.firstOrder().createWorkspace();
+    batches([&](af::BatchView batch, af::BufferView risk) {
+        hvp.firstOrder().evaluate(shared, batch, risk);
+    });
+    auto directional = hvp.jvp().createWorkspace();
+    Data prices(2), changes(2);
+    hvp.jvp().evaluate(directional, {3, 2}, {1, 2}, 1, prices, changes);
+    check(prices == Data{6, 1} && changes == Data{8, -1}, "Shared directional plan");
 #endif
 } catch (const std::exception& e) {
     std::cerr << "Consumer API contract failed: " << e.what() << '\n';

@@ -39,6 +39,11 @@ when the arithmetic is identical. An automatic request and a pinned backend
 also get separate entries. The cache keeps each resident program alive. Fallback to the
 interpreter is cached too. Call `clear()` to retry after an environment change.
 
+When the application needs all three operations, use `getHvp` once and
+call [`firstOrder()` and `jvp()`](hvp.md#reuse-the-compiled-sweeps) on the
+result. These handles use the same code and occupy a single cache entry.
+Explicit calls to `get` and `getJvp` still prepare independent plans.
+
 All types share one least-recently-used list. Each kind of plan uses its
 own entry for the same function. A hit moves the requested plan to the
 front. The first constructor argument bounds the total number of entries.

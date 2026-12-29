@@ -20,6 +20,8 @@ public:
 
 // Return every output and its directional derivative for each scenario.
 class JvpAccelerator {
+    friend class HvpAccelerator;
+    explicit JvpAccelerator(const std::shared_ptr<const detail::Execution>& plan) noexcept : plan_(plan) {}
     friend struct detail::WorkerPool<JvpAccelerator, JvpWorkspace, detail::JvpRequest>;
     std::shared_ptr<const detail::Execution> plan_;
     void validate(const JvpWorkspace& scratch, const detail::JvpRequest& job) const;

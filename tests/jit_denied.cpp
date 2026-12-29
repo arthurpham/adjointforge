@@ -45,6 +45,11 @@ int main() {
     const af::HvpAccelerator second(f, af::Backend::sse2, af::Compilation::jit);
     if (second.compiled() || second.compiledHvp() || second.backend() != af::Backend::sse2 || releases != requests)
         return 2;
+    const auto attempts = requests;
+    const auto shared = second.firstOrder();
+    const auto jvp = second.jvp();
+    if (requests != attempts || shared.compiled() || jvp.compiled() ||
+        shared.backend() != af::Backend::sse2 || jvp.backend() != af::Backend::sse2) return 6;
     auto work = second.createWorkspace();
     std::vector<double> product(input.size());
     const af::JvpAccelerator first(f, af::Backend::sse2, af::Compilation::jit);

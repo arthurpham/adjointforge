@@ -82,6 +82,8 @@ int main() {
     const auto native = plans.get(f, target, mode);
     const auto hvp = plans.getHvp(f, target, mode);
     auto hwork = hvp.createWorkspace();
+    auto sharedReverse = hvp.firstOrder().createWorkspace();
+    auto sharedForward = hvp.jvp().createWorkspace();
     const auto jvp = plans.getJvp(f, target, mode);
     auto jwork = jvp.createWorkspace();
     std::vector<double> tangents(34);
@@ -168,6 +170,9 @@ int main() {
     adjointforge::evaluateBatch(f, w, inputs, 2, values, &gradients);
     if (values[2] != 12 || gradients[0] != 2 || gradients[3] != 3) return 1;
 #ifdef AF_TEST_ACCELERATION
+    hvp.firstOrder().evaluate(sharedReverse, scenarios, 17, prices, &deltas);
+    hvp.jvp().evaluate(sharedForward, scenarios, scenarios, 17, prices, tangents);
+    if (prices[0] != 9 || deltas[0] != 3 || tangents[0] != 18 || tangents[33] != 6) return 1;
     // A hit moves the entry to the front without allocating a new list node.
     plans.get(f, target, mode).evaluate(prepared, scenarios, 17, prices);
     plans.getHvp(f, target, mode).hessian(hwork, point, matrix);

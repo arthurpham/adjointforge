@@ -62,6 +62,37 @@ and SIMD width W the four sweeps require `32 * N * (1 + W)` bytes plus
 `16 * W` if native code is available. Scalar execution uses `32 * N`.
 Plan data, allocation overhead and caller buffers are separate.
 
+## Reuse the compiled sweeps
+
+Applications that also need ordinary gradients or Jacobian-vector products
+can prepare the HVP plan once. The following handles share the program,
+CPU selection, math mode and all generated code.
+
+```cpp
+const auto first = model.firstOrder();
+const auto directional = model.jvp();
+auto batch = first.createWorkspace();
+auto dual = directional.createWorkspace();
+```
+
+`firstOrder()` returns an [Accelerator](acceleration.md) for all values,
+selected gradients or weighted gradients. `jvp()` returns a
+[JvpAccelerator](jvp.md) for all values and directional derivatives.
+Creating either handle is allocation-free. Both can outlive the original
+plan and work with the [parallel evaluators](parallel.md).
+
+Use a separate workspace of the corresponding type for each concurrent
+call. Each workspace stores only the data its operation needs. Repeated
+calls to the same accessor on the same plan can reuse a workspace.
+An independently prepared plan has a separate workspace identity.
+
+Count `codeBytes()` **once** across the handles. Each reports the size of
+the entire shared plan, and `compiled()` describes that plan. Use
+`compiledJvp()` for native tangent coverage. A failed HVP compilation
+leaves both handles on the same interpreter. When only a first-order
+operation is needed, a standalone plan can compile less code and may
+still fit the code budget. See the [startup benchmark](../benchmarks/jit_compile.md#sharing-one-plan).
+
 ## Execution and numerical behavior
 
 SSE2, AVX2 and AVX-512 evaluate independent rows in parallel. The compiler

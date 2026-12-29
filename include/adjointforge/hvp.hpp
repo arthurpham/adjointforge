@@ -1,6 +1,6 @@
 #pragma once
 
-#include "acceleration.hpp"
+#include "jvp.hpp"
 #include "second_order.hpp"
 
 namespace adjointforge {
@@ -43,6 +43,11 @@ public:
     std::size_t codeBytes() const noexcept;
     std::uint64_t workspaceBytes() const noexcept;
     HvpWorkspace createWorkspace() const;
+
+    // Share the complete plan, including any native code. These handles
+    // use their own smaller workspaces and keep the plan alive.
+    Accelerator firstOrder() const noexcept { return Accelerator(plan_); }
+    JvpAccelerator jvp() const noexcept { return JvpAccelerator(plan_); }
 
     // A dense row-major matrix at one point. SIMD lanes span columns.
     void hessian(HvpWorkspace& w, const std::vector<double>& inputs,

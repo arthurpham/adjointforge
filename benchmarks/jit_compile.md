@@ -41,3 +41,16 @@ Compare the same workload, SIMD backend and sweep on the same host with
 the same toolchain. Compiler options, virtual memory policies and CPU load
 can all influence setup time. For repeated evaluation of the same model,
 reuse a prepared plan or measure the [plan cache](cache.md).
+
+## Sharing one plan
+
+The second table prepares all three operations together. `SeparateUs`
+measures construction of three independent plans. `SharedUs` measures
+construction of an HVP plan and its [two handles](../docs/hvp.md#reuse-the-compiled-sweeps).
+Both columns are medians, with the measurement order alternating between
+samples. The same numerical checks run on the warm-up and final sample.
+
+`SeparateBytes` sums the three code sizes. `SharedBytes` counts the full
+HVP plan once. These numbers exclude the workspaces, which each operation
+still needs for evaluation. This comparison applies when an application
+uses all three operations on the same model.

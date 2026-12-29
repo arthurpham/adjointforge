@@ -20,12 +20,12 @@ C++ runtimes. The example is also built in the main project when both
    executable code. Authenticate external models before decoding and keep
    a separate schema for input order, units and model identity.
 2. Create a `Portfolio` from the saved model once per version. It checks
-   dimensions, applies decoder limits and owns a two-entry cache. One entry
-   holds the price and gradient plan from `get`, the other the Hessian-vector
-   product (HVP) plan from `getHvp`. Both request JIT compilation and fall
-   back to interpretation when needed. Use `Compilation::interpret` for both
-   calls if dynamic code is prohibited.
-3. Call `makeSession()` once per worker. The sessions share both plans and
+   dimensions, applies decoder limits and caches one Hessian-vector product
+   (HVP) plan from `getHvp`. Its `firstOrder()` handle reuses the same
+   code for prices and gradients. The HVP plan requests JIT compilation
+   and falls back to interpretation when needed. Use `Compilation::interpret`
+   if dynamic code is prohibited.
+3. Call `makeSession()` once per worker. The sessions share the plan and
    any generated code. Each owns its prepared workspaces and can outlive
    the portfolio. Use each session from only one thread at a time.
 4. Preallocate one price per scenario. Inputs, gradients, shocks and products

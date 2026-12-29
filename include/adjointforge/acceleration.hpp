@@ -36,6 +36,8 @@ public:
 };
 
 class Accelerator {
+    friend class HvpAccelerator;
+    explicit Accelerator(const std::shared_ptr<const detail::Execution>& plan) noexcept : plan_(plan) {}
     friend struct detail::WorkerPool<Accelerator, BatchWorkspace, detail::BatchRequest>;
     std::shared_ptr<const detail::Execution> plan_;
     void validate(const BatchWorkspace& scratch, const detail::BatchRequest& job) const;
