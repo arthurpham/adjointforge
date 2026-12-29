@@ -5,6 +5,7 @@
 #include <adjointforge/checkpoint.hpp>
 #include <adjointforge/second_order.hpp>
 #include <adjointforge/serialization.hpp>
+#include <adjointforge/registry.hpp>
 #if defined(EXPECT_ACCELERATION) && EXPECT_ACCELERATION
 #include <adjointforge/acceleration.hpp>
 #include <adjointforge/cache.hpp>
@@ -66,10 +67,13 @@ void replay(const af::Function& f) {
                                  [](double) { return 2.0; });
     af::Recorder recorder;
     const auto custom = recorder.finalize(square(recorder.input()));
-    auto workspace = custom.createWorkspace();
+    af::CustomRegistry registry;
+    registry.bind(17, square);
+    const auto restored = registry.deserialize(registry.serialize(custom));
+    auto workspace = restored.createWorkspace();
     workspace.setInputs({4});
-    custom.forward(workspace);
-    custom.reverse(workspace);
+    restored.forward(workspace);
+    restored.reverse(workspace);
     check(custom.customFunctionCount() == 1 && workspace.value() == 16 &&
           workspace.gradient(0) == 8, "Custom function");
 

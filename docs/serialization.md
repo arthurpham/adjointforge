@@ -57,10 +57,12 @@ sources separately before loading them.
 
 ## User-defined functions
 
-Version 1 has no wire tag for [custom callbacks](custom.md). Serialization
-rejects graphs containing live callbacks with `std::invalid_argument`
-before allocating an archive. Store the model configuration separately and
-record those calls again in the application.
+Plain `serialize` and `deserialize` use version 1. Calling `serialize` with
+a live [custom callback](custom.md) throws `std::invalid_argument` before
+allocating an archive. To save and restore those graphs, bind the callbacks
+to stable numeric IDs in an application-owned [CustomRegistry](registry.md).
+Its version 2 format stores IDs and arities. Keep the corresponding model
+configuration separately.
 
 ## Binary format, version 1
 
@@ -70,7 +72,7 @@ unsigned 32-bit integers. There is no padding. Literals use IEEE 754 binary64.
 | Offset in bytes | Field |
 | --- | --- |
 | 0 | Four ASCII bytes `AFGR` |
-| 4 | Unsigned 32-bit version, currently 1 |
+| 4 | Unsigned 32-bit version, 1 for this format |
 | 8 | Input count |
 | 12 | Node count N, including all inputs |
 | 16 | Output count M |

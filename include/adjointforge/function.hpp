@@ -85,6 +85,7 @@ class Function {
     friend class CheckpointPlan;
     friend class SparseJacobian;
     friend class AcceleratorCache;
+    friend class CustomRegistry;
     friend class SecondOrder;
     friend Function optimize(const Function&);
     friend std::vector<std::uint8_t> serialize(const Function&);
