@@ -3,6 +3,7 @@
 #include "jit_memory.hpp"
 #include <algorithm>
 #include <array>
+#include <cstring>
 #include <limits>
 #include <new>
 
@@ -20,6 +21,7 @@ class Encoder {
     const bool fused_;
     const Program& p_;
     std::vector<Byte> code_;
+    Index used_ = 0;
 
     // First two pointer arguments under the Windows and System V ABIs.
 #if defined(_WIN32)
@@ -30,62 +32,76 @@ class Encoder {
     static constexpr Byte plus = 0x58, minus = 0x5c, times = 0x59, divide = 0x5e;
     static constexpr Byte root = 0x51, bitXor = 0x57;
 
-    void emit(Byte b) {
-        if (code_.size() == maxBytes) throw std::length_error("JIT code budget exceeded");
-        code_.push_back(b);
+    void grow(Index extra) {
+        if (extra > maxBytes - used_) throw std::length_error("JIT code budget exceeded");
+        // Grow the initialized part in chunks, so a mostly interpreted
+        // graph only touches pages needed by its native regions.
+        constexpr Index chunk = 64u * 1024u;
+        if (used_ + extra > code_.capacity()) {
+            const Index next = (std::max)(used_ + extra, code_.capacity() * 2);
+            code_.reserve((std::min)(maxBytes, next));
+        }
+        code_.resize((std::min)({maxBytes, code_.capacity(), used_ + chunk}));
+    }
+
+    // Write each fixed-size instruction fragment with one bounds check.
+    template<class... Bytes>
+    void emit(Bytes... bytes) {
+        constexpr Index length = sizeof...(Bytes);
+        static_assert(length <= 16);
+        if (length > code_.size() - used_) grow(length);
+        const Byte data[]{static_cast<Byte>(bytes)...};
+        std::memcpy(code_.data() + used_, data, length);
+        used_ += length;
     }
 
     // VEX.vvvv and EVEX.vvvv encode the complemented first source. The
     // reserved field on moves and square roots must remain all ones.
-    void prefix(Byte opcode, Byte left = 0) {
+    template<class... Tail>
+    void instruction(Byte opcode, Byte left, Tail... tail) {
         const auto source = static_cast<Byte>(0xfd ^ (left << 3));
-        if (lanes_ == 2) { emit(0x66); emit(0x0f); }
-        else if (lanes_ == 4) { emit(0xc5); emit(source); }
-        else {
-            // VPXORD supplies sign-bit XOR with AVX-512F alone.
-            emit(0x62); emit(0xf1);
-            emit(opcode == bitXor ? static_cast<Byte>(source & 0x7f) : source);
-            emit(0x48);
-            if (opcode == bitXor) opcode = 0xef;
-        }
-        emit(opcode);
+        if (lanes_ == 2) emit(0x66, 0x0f, opcode, tail...);
+        else if (lanes_ == 4) emit(0xc5, source, opcode, tail...);
+        else if (opcode == bitXor)
+            emit(0x62, 0xf1, source & 0x7f, 0x48, 0xef, tail...); // VPXORD needs only AVX-512F.
+        else emit(0x62, 0xf1, source, 0x48, opcode, tail...);
     }
 
     void memory(Byte opcode, Byte reg, Byte base, Index slot, Byte left = 0) {
         // Neither ABI uses a base that needs a SIB byte or mandatory
         // displacement. All EVEX memory operations here use a full vector
         // tuple, so their signed disp8 counts 64-byte slots instead of bytes.
-        prefix(opcode, left);
         const auto address = static_cast<Byte>((reg << 3) | base);
         const auto bytes = static_cast<std::uint32_t>(slot * lanes_ * sizeof(double));
         const Index shortDisp = lanes_ == 8 ? slot : bytes;
         if (slot == 0) {
-            emit(address);
+            instruction(opcode, left, address);
         } else if (shortDisp <= 127) {
-            emit(static_cast<Byte>(0x40 | address));
-            emit(static_cast<Byte>(shortDisp));
+            instruction(opcode, left, 0x40 | address, shortDisp);
         } else {
-            emit(static_cast<Byte>(0x80 | address));
-            for (int shift = 0; shift < 32; shift += 8)
-                emit(static_cast<Byte>(bytes >> shift));
+            instruction(opcode, left, 0x80 | address, bytes, bytes >> 8, bytes >> 16, bytes >> 24);
         }
     }
 
-    // At compile time, remember which workspace slots are still in
-    // registers. A zero base marks a free register or an unnamed temporary.
-    // Every result is stored immediately, so eviction never requires a spill.
+    // Cache the slot and the ABI base register in a single key. A zero
+    // key denotes a free register or an unnamed temporary. The signed
+    // displacement check below bounds slots even on a 32-bit host.
+    static Index key(Byte base, Index slot) noexcept {
+        return (slot << 3) | base;
+    }
+
     struct Resident {
-        Index slot = 0;
+        Index key = 0;
         Index age = 0;
-        Byte base = 0;
     };
     static constexpr Byte count = 6;
     std::array<Resident, count> cache_{};
     Index tick_ = 0;
 
     Byte find(Byte base, Index slot) {
+        const Index wanted = key(base, slot);
         for (Byte r = 0; r < count; ++r) {
-            if (cache_[r].base == base && cache_[r].slot == slot) {
+            if (cache_[r].key == wanted) {
                 cache_[r].age = ++tick_;
                 return r;
             }
@@ -95,9 +111,14 @@ class Encoder {
 
     Byte victim(Byte pinned = count, Byte keep = count) const {
         Byte oldest = count;
-        for (Byte r = 0; r < count; ++r)
-            if (r != pinned && r != keep && (oldest == count || cache_[r].age < cache_[oldest].age))
+        Index age = (std::numeric_limits<Index>::max)();
+        for (Byte r = 0; r < count; ++r) {
+            if (r != pinned && r != keep && cache_[r].age < age) {
+                age = cache_[r].age;
+                if (age == 0) return r;
                 oldest = r;
+            }
+        }
         return oldest;
     }
 
@@ -106,7 +127,7 @@ class Encoder {
         if (r == count) {
             r = victim(pinned, keep);
             memory(0x10, r, base, slot);
-            cache_[r] = {slot, ++tick_, base};
+            cache_[r] = {key(base, slot), ++tick_};
         }
         return r;
     }
@@ -118,12 +139,11 @@ class Encoder {
             if (prior != count) cache_[prior] = {};
         }
         memory(0x11, reg, base, slot);
-        cache_[reg] = {slot, ++tick_, base};
+        cache_[reg] = {key(base, slot), ++tick_};
     }
 
     void registers(Byte opcode, Byte dest, Byte rhs, Byte left = 0) {
-        prefix(opcode, left);
-        emit(static_cast<Byte>(0xc0 | (dest << 3) | rhs));
+        instruction(opcode, left, 0xc0 | (dest << 3) | rhs);
     }
 
     Byte apply(Byte opcode, Byte left, Byte base, Index slot, Byte keep = count) {
@@ -131,7 +151,7 @@ class Encoder {
         // the left input. Load a missing right input with MOVUPD and never
         // evict the left register while doing so. AVX can use memory directly.
         const auto right = lanes_ == 2 ? read(base, slot, left, keep) : find(base, slot);
-        const auto dest = lanes_ == 2 || !cache_[left].base ? left : victim(keep);
+        const auto dest = lanes_ == 2 || !cache_[left].key ? left : victim(keep);
         if (right == count) memory(opcode, dest, base, slot, left);
         else registers(opcode, dest, right, left);
         cache_[dest] = {};
@@ -143,13 +163,9 @@ class Encoder {
     // volatile vector register, including repeated uses of the same slot.
     Byte fused(Byte sum, Byte x, Byte y) {
         const auto source = static_cast<Byte>(0xfd ^ (x << 3));
-        if (lanes_ == 4) {
-            emit(0xc4); emit(0xe2); emit(source);
-        } else {
-            emit(0x62); emit(0xf2); emit(source); emit(0x48);
-        }
-        emit(0xb8);
-        emit(static_cast<Byte>(0xc0 | (sum << 3) | y));
+        const auto operands = static_cast<Byte>(0xc0 | (sum << 3) | y);
+        if (lanes_ == 4) emit(0xc4, 0xe2, source, 0xb8, operands);
+        else emit(0x62, 0xf2, source, 0x48, 0xb8, operands);
         cache_[sum] = {};
         return sum;
     }
@@ -168,15 +184,13 @@ class Encoder {
 
     void prologue() {
         // Align each indirect-call target. Include the CET landing instruction.
-        while (code_.size() % 16) emit(0x90);
-        emit(0xf3); emit(0x0f); emit(0x1e);
+        while (used_ % 16) emit(0x90);
 #if defined(_M_IX86) || defined(__i386__)
-        emit(0xfb);
+        emit(0xf3, 0x0f, 0x1e, 0xfb);
         // Win32 cdecl stack arguments into caller-saved ECX and EDX.
-        emit(0x8b); emit(0x4c); emit(0x24); emit(0x04);
-        emit(0x8b); emit(0x54); emit(0x24); emit(0x08);
+        emit(0x8b, 0x4c, 0x24, 0x04, 0x8b, 0x54, 0x24, 0x08);
 #else
-        emit(0xfa);
+        emit(0xf3, 0x0f, 0x1e, 0xfa);
 #endif
     }
 
@@ -386,10 +400,10 @@ class Encoder {
             if (!supported(p_.nodes[i], sweep)) { ++i; continue; }
             const Index first = i;
             while (i < p_.nodes.size() && supported(p_.nodes[i], sweep)) ++i;
-            const Index start = code_.size();
+            const Index start = used_;
             prologue();
             const Index offset = (start + 15u) & ~Index{15};
-            const Index body = code_.size();
+            const Index body = used_;
             // Each region is called independently, with no live registers
             // promised by either calling convention.
             cache_ = {};
@@ -405,12 +419,12 @@ class Encoder {
                     else tangent(k);
                 }
             }
-            if (body == code_.size()) {
-                code_.resize(start);
+            if (body == used_) {
+                used_ = start;
                 continue;
             }
-            if (lanes_ != 2) { emit(0xc5); emit(0xf8); emit(0x77); } // VZEROUPPER
-            emit(0xc3); // RET
+            if (lanes_ != 2) emit(0xc5, 0xf8, 0x77, 0xc3); // VZEROUPPER, RET
+            else emit(0xc3);
             out.push_back({first, i, offset, nullptr});
         }
         if (backwards) std::reverse(out.begin(), out.end());
@@ -428,18 +442,29 @@ public:
         // Divide before multiplying so the bound is also safe on Win32.
         if (p_.nodes.size() > (std::numeric_limits<std::int32_t>::max)() /
                               (lanes_ * sizeof(double)) / (tangents ? 2u : 1u)) return {};
-        code_.resize(16, 0); // Keep the first entry away from the page boundary.
         auto plan = std::make_shared<NativePlan>();
+        // Reuse the root scan to estimate native volume. The estimates
+        // cover common arithmetic chains and are only allocation hints.
+        Index candidates = 0;
+        for (Index i = p_.inputs; i < p_.nodes.size(); ++i) {
+            const auto& n = p_.nodes[i];
+            if (n.active && n.op == Op::unary && n.unary == Unary::sqrt)
+                plan->roots.push_back(i);
+            if (n.op != Op::constant && (supported(n, Sweep::forward) ||
+                supported(n, sweeps == Sweeps::jvp ? Sweep::tangent : Sweep::reverse))) ++candidates;
+        }
+        if (!candidates) return {};
+        const Index perNode = sweeps == Sweeps::hvp ? 176 : (sweeps == Sweeps::jvp ? 48 : 64);
+        constexpr Index start = 16; // Keep the first entry away from the page boundary.
+        code_.reserve(candidates > (maxBytes-start)/perNode ? maxBytes : start + candidates*perNode);
+        code_.resize(start);
+        used_ = start;
         spans(plan->forward, Sweep::forward);
         if (sweeps != Sweeps::jvp) spans(plan->reverse, Sweep::reverse);
         if (tangents) spans(plan->tangent, Sweep::tangent);
         if (sweeps == Sweeps::hvp) spans(plan->curvature, Sweep::curvature);
         if (plan->forward.empty() && plan->reverse.empty() && plan->tangent.empty()) return {};
-        for (Index i = p_.inputs; i < p_.nodes.size(); ++i) {
-            const auto& n = p_.nodes[i];
-            if (n.active && n.op == Op::unary && n.unary == Unary::sqrt)
-                plan->roots.push_back(i);
-        }
+        code_.resize(used_);
         plan->storage = std::make_shared<CodeMemory>(code_);
         const auto* base = plan->storage->data();
         if (!base) return {};

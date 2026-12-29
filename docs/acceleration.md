@@ -208,6 +208,12 @@ numerical checks see the same data. The cache is rebuilt at every region
 boundary. This can reduce memory reads and instruction bytes at the cost of
 additional analysis during construction.
 
+The encoder estimates staging space from the supported operations and the
+requested sweeps. It initializes this buffer in chunks and checks each
+instruction against the space remaining. The estimate can grow up to the
+code budget. The [JIT construction benchmark](../benchmarks/jit_compile.md)
+measures the cost of preparing each kind of plan separately from replay.
+
 Native code is supported on Windows x86 and x64 and Linux x64. Code pages
 are written first and switched to read/execute before use. The generator
 uses fixed instructions and checked offsets into workspace arrays. Values
