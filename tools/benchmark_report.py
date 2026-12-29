@@ -138,6 +138,122 @@ def compilation(lines, times, sizes, backends):
     require(next(rows, "").partition(" ")[0] not in GRAPHS, "Unexpected JIT row")
 
 
+# New logs identify the preparation sample count. Older schema 2 logs
+# still supply all of the original metrics and serve as partial baselines.
+PREPARATION = {"Record": 524293, "Reserved": 524293, "Composed": 524293,
+               "Snapshot": 524294, "Prefix": 3, "Schedule": 524294, "Save": 524294,
+               "SaveInto": 524294, "Load": 524294, "Optimize": 262149,
+               "Unique": 262147, "Constants": 5}
+POOLS = ("Values", "JVP", "Gradient", "HVP")
+COLD = ((4, 1), (4, 4), (1, 4))
+BUDGET = "jit_budget/SSE2/"
+
+
+def extended(lines, times, sizes, backends):
+    rows = table(lines, "Graph preparation,", rf"Graph preparation, steps 262144, samples {SAMPLES}",
+                 "Operation ResultNodes PeakAdditionalBytes MedianMs")
+    for name, nodes in PREPARATION.items():
+        peak, duration = row(rows, rf"{name} {nodes} (\d+) (\S+)")
+        key = "preparation/" + name.lower()
+        sizes[key + "_peak"] = int(peak)
+        latency, = numbers([duration])
+        require(latency >= 0, "Invalid graph preparation time")
+        if name != "Prefix":  # Can round to zero at millisecond precision.
+            times[key + "_ms"] = latency
+    require(next(rows, "").partition(" ")[0] not in PREPARATION, "Unexpected preparation row")
+
+    rows = table(lines, "Parallel projection,",
+                 f"Parallel projection, shared map bytes {sizes['projection/slot_map']}",
+                 "Operation Workers PoolScratchBytes MedianUsPerScenario")
+    for workers in (1, 4):
+        for op in POOLS:
+            size, duration = row(rows, rf"{op} {workers} (\d+) (\S+)")
+            key = f"projection_pool/{op.lower()}/pool_{workers}"
+            sizes[key + "_scratch"] = int(size)
+            times[key + "_us"], = numbers([duration])
+    require(next(rows, "").partition(" ")[0] not in POOLS, "Unexpected pool row")
+
+    rows = table(lines, "Call strip archives", "Call strip archives", "Model Bytes SaveUs LoadUs")
+    for case in ("Expanded", "Custom"):
+        size, save, load = row(rows, rf"{case} (\d+) (\S+) (\S+)")
+        key = "archive/" + case.lower()
+        sizes[key] = int(size)
+        times[key + "/save_us"], times[key + "/load_us"] = numbers([save, load])
+    require(next(rows, "").partition(" ")[0] not in ("Expanded", "Custom"), "Unexpected archive row")
+
+    rows = table(lines, "Cold HVP cache,")
+    backend = backends[-1] if backends else "scalar"
+    mode, = row(rows, rf"Cold HVP cache, 4 requests, 12289 nodes per model, samples {SAMPLES}, "
+                      rf"{backend} (JIT|interpreted)")
+    row(rows, "Keys Callers MedianUs")
+    for keys, callers in COLD:
+        key = f"cold_cache/{backend}/{mode}/keys_{keys}_callers_{callers}_us"
+        times[key], = numbers(row(rows, rf"{keys} {callers} (\S+)"))
+    require(not re.match(r"\d+ \d+ ", next(rows, "")), "Unexpected cache row")
+
+    rows = table(lines, "Shared JIT preparation,", rf"Shared JIT preparation, steps 8192, samples {SAMPLES}",
+                 "Model Backend SeparateBytes SharedBytes SeparateUs SharedUs")
+    for graph in GRAPHS:
+        for target in backends:
+            name = f"{graph} {target}"
+            line = next(rows, "")
+            if line == name + " skipped (native code unavailable)":
+                continue
+            fields = line.removeprefix(name + " ").split()
+            require(len(fields) == 4 and line.startswith(name + " "), f"Invalid shared JIT row {line!r}")
+            key = f"jit_group/{graph.lower()}/{target}/"
+            sizes[key + "separate_code"], sizes[key + "shared_code"] = map(int, fields[:2])
+            times[key + "separate_us"], times[key + "shared_us"] = numbers(fields[2:])
+    require(next(rows, "").partition(" ")[0] not in GRAPHS, "Unexpected shared JIT row")
+
+    if "jit/arithmetic/SSE2/hvp_us" in times or any(s.startswith("SSE2 HVP budget,") for s in lines):
+        rows = table(lines, "SSE2 HVP budget,", "SSE2 HVP budget, nodes 180001",
+                     "Operation CodeBytes MedianUs")
+        for op in ("Product", "Difference"):
+            code, duration = row(rows, rf"{op} (\d+) (\S+)")
+            sizes[BUDGET + op.lower() + "_code"] = int(code)
+            times[BUDGET + op.lower() + "_us"], = numbers([duration])
+        require(next(rows, "").partition(" ")[0] not in ("Product", "Difference"), "Unexpected budget row")
+
+
+def extended_times(times, backends):
+    expected = {f"preparation/{name.lower()}_ms" for name in PREPARATION if name != "Prefix"}
+    expected.update(f"projection_pool/{op.lower()}/pool_{n}_us" for op in POOLS for n in (1, 4))
+    expected.update(f"archive/{case}/{op}_us" for case in ("expanded", "custom") for op in ("save", "load"))
+    backend = backends[-1] if backends else "scalar"
+    prefix = f"cold_cache/{backend}/"
+    mode = "JIT" if backends and any(k.startswith(prefix + "JIT/") for k in times) else "interpreted"
+    expected.update(f"{prefix}{mode}/keys_{k}_callers_{n}_us" for k, n in COLD)
+    for graph in GRAPHS:
+        for target in backends:
+            if all(f"jit/{graph.lower()}/{target}/{s.lower()}_us" in times for s in SWEEPS):
+                expected.update(f"jit_group/{graph.lower()}/{target}/{case}_us"
+                                for case in ("shared", "separate"))
+    if "jit/arithmetic/SSE2/hvp_us" in times:
+        expected.update(BUDGET + op + "_us" for op in ("product", "difference"))
+    return expected
+
+
+def check_extended_sizes(sizes):
+    require(sizes["preparation/saveinto_peak"] == 0, "Unexpected allocation with reusable storage")
+    require(sizes.get(BUDGET + "product_code", 0) == 0, "Expected native code fallback")
+    for case in ("expanded", "custom"):
+        nodes = sizes[f"calls/scalar/{case}_scratch"] // 32
+        require(sizes[f"archive/{case}"] == 16*nodes + 28, "Inconsistent call strip archive")
+    for op in PROJECTIONS:
+        mode = "compact" if op in ("values", "jvp") else "checkpoint"
+        for n in (1, 4):
+            require(sizes[f"projection_pool/{op}/pool_{n}_scratch"] ==
+                    n * sizes[f"projection/{op}/{mode}_scratch"], "Inconsistent pool storage")
+    for key in sizes:
+        if key.startswith("jit_group/") and key.endswith("shared_code"):
+            group = key.removesuffix("shared_code")
+            single = group.replace("jit_group/", "jit/")
+            codes = [sizes.get(single + sweep.lower() + "_code", 0) for sweep in SWEEPS]
+            require(all(codes) and sizes[key] == codes[-1] and sizes[group + "separate_code"] == sum(codes),
+                    "Inconsistent shared plan sizes")
+
+
 def simd_backends(times):
     return [b for b in LANES if b != "scalar" and any(k.startswith(f"vector_math/{b}/") for k in times)]
 
@@ -147,14 +263,23 @@ def validate_sizes(times, sizes):
     for key in times:
         if key.startswith(("projection/", "calls/")):
             expected.add(key[:-3] + "_scratch")
-        if key.startswith(("jit/", "calls/packed-")):
+        if key.startswith(("jit/", "calls/packed-", "jit_group/", "jit_budget/")):
             expected.add(key[:-3] + "_code")
+        if key.startswith("projection_pool/"):
+            expected.add(key[:-3] + "_scratch")
+    if "preparation/record_ms" in times:
+        expected.update(f"preparation/{name.lower()}_peak" for name in PREPARATION)
+        expected.update({"archive/expanded", "archive/custom"})
     require(isinstance(sizes, dict) and expected == sizes.keys(), "Missing or unexpected byte counts")
     for key, value in sizes.items():
-        optional = key.startswith("calls/") and key.endswith("_code")
+        optional = ((key.startswith("calls/") and key.endswith("_code")) or
+                    key in ("preparation/saveinto_peak", BUDGET + "product_code"))
         require(type(value) is int and value >= (0 if optional else 1), f"Invalid byte count for {key}")
         if key.endswith("_code"):
-            require(value <= CODE_LIMIT, f"Invalid native code budget for {key}")
+            limit = 3*CODE_LIMIT if key.endswith("separate_code") else CODE_LIMIT
+            require(value <= limit, f"Invalid native code budget for {key}")
+    if "preparation/record_ms" in times:
+        check_extended_sizes(sizes)
 
 
 def reference_key(key):
@@ -164,12 +289,26 @@ def reference_key(key):
         return key.rsplit("/", 1)[0] + "/ordinary_us"
     if key.startswith("calls/"):
         return key.rsplit("/", 1)[0] + "/expanded_us"
-    if key.startswith("jit/"):
-        return None  # The interpreter has no corresponding compilation phase.
-    return SERIAL
+    if key.startswith("projection_pool/"):
+        return key.rsplit("/", 1)[0] + "/pool_1_us"
+    if key.startswith("archive/"):
+        return "archive/expanded/" + key.split("/")[-1]
+    if key.startswith("preparation/"):
+        if key in ("preparation/record_ms", "preparation/reserved_ms", "preparation/composed_ms"):
+            return "preparation/reserved_ms"
+        if key in ("preparation/save_ms", "preparation/saveinto_ms"):
+            return "preparation/save_ms"
+        return None
+    if key.startswith("jit_group/"):
+        return key.rsplit("/", 1)[0] + "/separate_us"
+    if key.startswith("cold_cache/") and "/keys_4_" in key:
+        return key.rsplit("/", 1)[0] + "/keys_4_callers_1_us"
+    if key.startswith("parallel_sparse/"):
+        return SERIAL
+    return None
 
 
-def parse_log(text):
+def parse_log(text, require_extended=False):
     # MSBuild indents the tables. Other benchmarks reuse column headings.
     lines = [" ".join(line.split()) for line in text.splitlines() if line.strip()]
     rows = table(lines, "Log-return options",
@@ -218,6 +357,8 @@ def parse_log(text):
     projection(lines, times, sizes)
     custom_calls(lines, times, sizes, backends[-1] if backends else "scalar")
     compilation(lines, times, sizes, backends)
+    if require_extended or any(s.startswith("Graph preparation,") and ", samples " in s for s in lines):
+        extended(lines, times, sizes, backends)
     validate_sizes(times, sizes)
     return times, sizes
 
@@ -246,6 +387,8 @@ def speedups(times):
     candidates = {f"jit/{model.lower()}/{backend}/{sweep.lower()}_us"
                   for model in GRAPHS for backend in backends for sweep in SWEEPS}
     expected.update(candidates & times.keys())
+    if "preparation/record_ms" in times:
+        expected.update(extended_times(times, backends))
     require(expected == times.keys(), f"Missing or unexpected metrics {expected ^ times.keys()}")
     for key, value in times.items():
         require(type(value) in (float, int) and math.isfinite(value) and value > 0,
@@ -267,9 +410,9 @@ def label(value):
     return value
 
 
-def report(text, platform, revision, baseline=None, threshold=20.0):
+def report(text, platform, revision, baseline=None, threshold=20.0, require_extended=False):
     require(math.isfinite(threshold) and threshold >= 0, "Invalid threshold percent")
-    times, sizes = parse_log(text)
+    times, sizes = parse_log(text, require_extended)
     result = {"schema": SCHEMA, "platform": label(platform), "revision": label(revision),
               "samples": SAMPLES, "times": times, "speedups": speedups(times), "bytes": sizes}
     if baseline is None:
@@ -315,8 +458,8 @@ def summary(data):
                      f"matched timings increased by more than {comparison['threshold_percent']:g}%.")
     else:
         lines.append("No baseline supplied.")
-    lines.extend(["", "Compare each speedup with the same run's scalar, serial, ordinary or expanded "
-                  "reference. JIT construction shows elapsed time only.", "",
+    lines.extend(["", "Each speedup uses the reference run on the same host. A dash means "
+                  "there is no comparable reference. Each metric ends with its time unit.", "",
                   "| Metric | Median | Speedup | Prior speedup | Latency change |",
                   "| --- | ---: | ---: | ---: | ---: |"])
     for key, value in data["times"].items():
@@ -334,7 +477,8 @@ def summary(data):
         for key in comparison["dropped"]:
             lines.append(f"| `{key}` | - | - | {ratio(comparison['baseline_speedups'], key)} | Dropped |")
     lines.extend(["", "<details><summary>Workspace, shared map and generated code sizes</summary>", "",
-                  "Scratch is per worker. The map and code belong to the shared plan.", "",
+                  "Scratch is per worker except for pool totals. Peak bytes count additional heap "
+                  "during preparation. Archives, shared maps and native code are separate.", "",
                   "| Metric | Bytes | Change in bytes |", "| --- | ---: | ---: |"])
     for key, size in data["bytes"].items():
         change = "-"
@@ -357,6 +501,7 @@ def main(argv=None):
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--baseline", type=Path)
     parser.add_argument("--threshold-percent", type=float, default=20.0)
+    parser.add_argument("--require-extended", action="store_true", help="Require all current workloads")
     parser.add_argument("--strict", action="store_true", help="Exit 1 on a regression")
     parser.add_argument("--no-summary", action="store_true", help="Skip GITHUB_STEP_SUMMARY")
     args = parser.parse_args(argv)
@@ -370,7 +515,7 @@ def main(argv=None):
             baseline = json.loads(args.baseline.read_text(encoding="utf-8-sig"))
             require(isinstance(baseline, dict), "Invalid baseline JSON")
         data = report(args.log.read_text(encoding="utf-8-sig"), args.platform, args.revision,
-                      baseline, args.threshold_percent)
+                      baseline, args.threshold_percent, args.require_extended)
         args.output.write_text(json.dumps(data, indent=2, sort_keys=True, allow_nan=False) + "\n",
                                encoding="utf-8")
         markdown = summary(data)
