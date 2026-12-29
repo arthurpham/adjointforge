@@ -173,6 +173,9 @@ if(BUILD_TESTING)
             replay checkpoint compact compact_jvp custom_acceleration registry second_order sparse
             hvp_contract plan_cache hvp_cache shared_sweeps
             parallel_compact parallel_batch parallel_hvp parallel_sparse jvp_batch jit concurrency_stress)
+        if(TARGET jit_denied)
+            list(APPEND concurrency_tests jit_denied)
+        endif()
         set_tests_properties(${concurrency_tests} PROPERTIES LABELS concurrency)
         add_custom_target(adjointforge_concurrency_tests DEPENDS ${concurrency_tests})
         option(ADJOINTFORGE_EXTENDED_TESTS "Run longer concurrency tests" OFF)

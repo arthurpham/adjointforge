@@ -13,7 +13,8 @@ struct AcceleratorCacheStats {
     std::uint64_t evictions = 0;
 };
 
-// Explicit, thread-safe ownership. No process-wide cache or shared scratch.
+// Explicit, thread-safe ownership. Same-key cold callers share a build.
+// Distinct plans may compile concurrently on their requesting threads.
 class AcceleratorCache {
     struct State;
     std::unique_ptr<State> state_;
@@ -34,6 +35,7 @@ public:
                           Compilation mode = Compilation::interpret);
     HvpAccelerator getHvp(const Function& function, Backend backend, Compilation mode, MathMode math);
     AcceleratorCacheStats stats() const;
+    // Detach outstanding builds so their results cannot repopulate this cache.
     void clear();
 };
 
