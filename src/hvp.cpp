@@ -39,8 +39,13 @@ void laneCurvature(const Block& block, Index i, Index width, const double* d, do
 
 HvpWorkspace::HvpWorkspace(std::shared_ptr<const detail::Execution> plan)
     : plan_(std::move(plan)), values_(detail::packedBuffer(plan_->hvpSlots())),
-      adjoints_(detail::packedBuffer(plan_->hvpSlots())) {
-    plan_->initialize(values_.get(), adjoints_.get());
+      adjoints_(detail::packedBuffer(plan_->hvpSlots())) {}
+
+void HvpWorkspace::prepare() noexcept {
+    if (prepared_) return;
+    plan_->initialize(values_.get(), adjoints_.get(),
+                      values_.get() + static_cast<std::size_t>(plan_->packedSlots()));
+    prepared_ = true;
 }
 
 detail::SecondOrderRow HvpWorkspace::scalar() noexcept {
@@ -84,6 +89,7 @@ void HvpAccelerator::hessian(HvpWorkspace& w, const std::vector<double>& inputs,
     scalar.checkHessian(inputs, matrix, output);
     if (!plan_->target.kernel || inputs.empty())
         return scalar.hessianRows(w.scalar(), inputs, matrix, output);
+    w.prepare();
     const detail::DirectionalRows dense{nullptr, matrix.data(), detail::DirectionMode::dense};
     const detail::Block block{plan_->program, w.values_.get(), w.adjoints_.get(),
                               output, plan_->native.get(), inputs.data(), nullptr,
@@ -127,6 +133,7 @@ void HvpAccelerator::evaluateRange(HvpWorkspace& w, const detail::HvpRequest& jo
     const auto& f = plan_->function;
     const auto n = f.inputCount(), lanes = width();
     const SecondOrder scalar(f);
+    if (plan_->target.kernel && end - row >= lanes) w.prepare();
     std::size_t scalarEnd = 0;
     try {
         while (row < end) {

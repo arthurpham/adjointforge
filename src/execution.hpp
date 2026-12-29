@@ -126,8 +126,11 @@ struct Execution {
                 std::fill_n(values + i * lanes, lanes, nodes[i].literal);
     }
 
-    void initialize(double* values, double* derivatives) const noexcept {
+    void initialize(double* values, double* derivatives, double* tangents = nullptr) const noexcept {
         if (!native) return;
+        // A native tangent span can skip passive nodes. Their tangents
+        // must read as zero, including in the region's finiteness check.
+        if (tangents) std::fill_n(tangents, program.nodes.size() * target.width, 0.0);
         // Generated regions use slot addresses. Keep a dedicated sign
         // vector after the primal buffer, outside the scalar retry area.
         const auto lanes = target.width;

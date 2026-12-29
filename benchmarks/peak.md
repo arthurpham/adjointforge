@@ -42,6 +42,21 @@ Repeat in fresh processes on the same host and compare like operations
 and backends. The two logical byte counts are components of the process
 footprint. Do not add them to the reported peak.
 
+## Activating workers
+
+Run `./perf/adjointforge_peak_benchmark ramp 4` to prepare a four-worker
+reverse pool once. A minimum grain of 32 activates one worker for 32
+rows, two for 64 and four for 128. Each phase stays on the same pool.
+`Pool_ms` measures construction. `First_ms` includes the first use of
+the newly participating workers. `Median_ms` measures the next three
+calls at that size. All calls check the same analytical derivatives.
+
+The workspace budget is fixed throughout. Process peaks are cumulative
+and can grow as workers touch their arrays. Repeat in fresh processes
+and include pool creation and first use when budgeting for startup.
+Allocator and OS behavior can change residency, even for the same
+configured worker count.
+
 ## Concurrent JIT construction
 
 Configure with `-DADJOINTFORGE_ENABLE_JIT=ON` and run each command in

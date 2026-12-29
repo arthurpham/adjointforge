@@ -1,4 +1,4 @@
-#include <adjointforge/hvp.hpp>
+#include <adjointforge/parallel.hpp>
 #include <adjointforge/reduction.hpp>
 #include <cmath>
 #include <stdexcept>
@@ -37,10 +37,62 @@ af::Function model() {
     return r.finalizeAndReset({start*p + root, -start, 3.25});
 }
 
+// Begin with just a tail, then a single vector, then activate all workers.
+// Repeat in reverse order. Constants can occur inside native tangent spans.
+void activate(const af::Function& f, const af::HvpAccelerator& all) {
+    const auto plan = all.firstOrder();
+    const auto jvp = all.jvp();
+    const auto lanes = all.width();
+    af::ParallelEvaluator prices(plan, 4, af::WorkspaceMode::valuesOnly, 1);
+    af::ParallelEvaluator reverse(plan, 4, af::WorkspaceMode::valuesAndGradients, 1);
+    af::ParallelJvpEvaluator directions(jvp, 4, 1);
+    af::ParallelHvpEvaluator second(all, 4, 1);
+
+    const Vec point{1.25, 0.75, 4}, direction{1,-2,3};
+    auto ref = f.createWorkspace();
+    ref.setInputs(point);
+    f.forward(ref);
+    const af::SecondOrder scalar(f);
+    auto sw = scalar.createWorkspace();
+    Vec expected(3), gradient(3), product(3), matrix(9), dense(9);
+    f.jvp(ref, direction, expected);
+    scalar.evaluate(sw, point, direction, gradient, product);
+    scalar.hessian(sw, point, matrix);
+    auto h = all.createWorkspace();
+    all.hessian(h, point, dense);
+    for (Size k = 0; k < 9; ++k) near(dense[k], matrix[k]);
+
+    for (Size rows : {Size{0}, Size{1}, lanes, 2*lanes, 5*lanes+1, 4*lanes, lanes, Size{1}}) {
+        Vec x, d;
+        for (Size i = 0; i < rows; ++i) {
+            x.insert(x.end(), point.begin(), point.end());
+            d.insert(d.end(), direction.begin(), direction.end());
+        }
+        Vec y(x.size()), a(x.size()), g(x.size()), b(x.size()), t(x.size());
+        Vec values(rows), adj(x.size()), products(x.size());
+        prices.evaluate(x, rows, y);
+        reverse.evaluate(x, rows, a, &g);
+        directions.evaluate(x, d, rows, b, t);
+        second.evaluate(x, d, rows, values, adj, products);
+        for (Size k = 0; k < x.size(); ++k) {
+            const Size c = k%3;
+            near(y[k], ref.value(c));
+            near(a[k], ref.value(c));
+            near(b[k], ref.value(c));
+            near(g[k], gradient[c]);
+            near(t[k], expected[c]);
+            near(values[k/3], ref.value(0));
+            near(adj[k], gradient[c]);
+            near(products[k], product[c]);
+        }
+    }
+}
+
 void exercise(const af::Function& f, af::Backend target, af::Compilation mode) {
     const af::Accelerator plan(f, target, mode);
     const af::JvpAccelerator forward(f, target, mode);
     const af::HvpAccelerator hessian(f, target, mode);
+    activate(f, hessian);
     const af::SecondOrder scalar(f);
     auto w = plan.createWorkspace();
     auto lean = plan.createWorkspace(af::WorkspaceMode::valuesOnly);

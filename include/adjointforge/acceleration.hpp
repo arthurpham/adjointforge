@@ -35,6 +35,7 @@ class BatchWorkspace {
     std::shared_ptr<const detail::Execution> plan_;
     detail::PackedBuffer values_, adjoints_;
     std::size_t overwritten_ = 0;
+    bool prepared_ = false;
     detail::ScalarRow scalar(bool gradients) noexcept;
     void prepare() noexcept;
     BatchWorkspace(std::shared_ptr<const detail::Execution> plan, WorkspaceMode mode);

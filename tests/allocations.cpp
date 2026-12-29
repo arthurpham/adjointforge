@@ -14,6 +14,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include <memory>
 #include <new>
@@ -47,12 +48,15 @@ void* operator new(std::size_t size, std::align_val_t align) {
     if (align == std::align_val_t{64}) packedBytes += size;
     const auto alignment = static_cast<std::size_t>(align);
 #ifdef _WIN32
-    if (void* p = _aligned_malloc(size ? size : 1, alignment)) return p;
+    void* p = _aligned_malloc(size ? size : 1, alignment);
 #else
     void* p = nullptr;
-    if (posix_memalign(&p, alignment, size ? size : 1) == 0) return p;
+    if (posix_memalign(&p, alignment, size ? size : 1) != 0) throw std::bad_alloc();
 #endif
-    throw std::bad_alloc();
+    if (!p) throw std::bad_alloc();
+    // Fresh packed arrays cannot depend on zeroed pages from the OS.
+    // All-one bytes turn any missed double initialization into a NaN.
+    return std::memset(p, 0xff, size);
 }
 
 void* operator new[](std::size_t size, std::align_val_t align) {

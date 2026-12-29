@@ -119,9 +119,9 @@ struct Scenarios {
 
     // Only the payment varies along the direction. At unit growth, each
     // payment contributes one unit to every subsequent opening balance.
-    void check() const {
+    void check(Size count = rows) const {
         const double pairs = n*(n-1)/2;
-        for (Size i = 0; i < rows; ++i) {
+        for (Size i = 0; i < count; ++i) {
             const Size k = 3*i;
             if (values[i] != x[k]+n ||
                 (mode == "jvp" && t[i] != n) ||
@@ -153,6 +153,35 @@ struct Scenarios {
         std::cout << ' ' << std::fixed << std::setprecision(6) << samples[1] << '\n';
     }
 
+    void ramp(const af::Function& f, Size workers) {
+        af::Accelerator plan(f);
+        constexpr Size grain = 32;
+        const auto start = Clock::now();
+        af::ParallelEvaluator pool(plan, workers, af::WorkspaceMode::valuesAndGradients, grain);
+        const auto setup = std::chrono::duration<double, std::milli>(Clock::now()-start).count();
+        std::cout << "Pool_ms " << std::fixed << std::setprecision(6) << setup << '\n'
+                  << "Backend Workers Active Rows Workspace_bytes Peak_process_bytes First_ms Median_ms\n";
+        for (Size active = 1; active <= workers; active *= 2) {
+            const auto count = active*grain;
+            auto run = [&] {
+                const auto begin = Clock::now();
+                pool.evaluate({count, {x.data(), 3*count}, {values.data(), count}}, {g.data(), 3*count});
+                const auto elapsed = std::chrono::duration<double, std::milli>(Clock::now()-begin).count();
+                check(count);
+                return elapsed;
+            };
+            const auto first = run();
+            std::array<double, 3> samples{run(), run(), run()};
+            std::sort(samples.begin(), samples.end());
+            const auto peak = peakBytes();
+            std::cout << af::backendName(plan.backend()) << ' ' << workers << ' ' << active << ' '
+                      << count << ' ' << pool.workspaceBytes() << ' ';
+            if (peak) std::cout << peak;
+            else std::cout << "unavailable";
+            std::cout << ' ' << first << ' ' << samples[1] << '\n';
+        }
+    }
+
     void evaluate(const af::Function& f, Size workers) {
         if (mode == "jvp") {
             af::JvpAccelerator plan(f);
@@ -179,10 +208,11 @@ int main(int argc, char** argv) {
     if (argc != 3 && !smoke) return 2;
     const std::string_view operation(argv[1]), workers(argv[2]);
     if ((operation != "values" && operation != "reverse" && operation != "jvp" &&
-         operation != "hvp" && operation != "compile") ||
+         operation != "hvp" && operation != "compile" && operation != "ramp") ||
         (workers != "1" && workers != "4")) return 2;
     const Size steps = smoke ? 257 : 65536;
     const Size count = workers == "1" ? 1 : 4;
     if (operation == "compile") compile(projection(steps), count, static_cast<double>(steps));
+    else if (operation == "ramp") Scenarios("reverse", steps).ramp(projection(steps), count);
     else Scenarios(operation, steps).evaluate(projection(steps), count);
 }
