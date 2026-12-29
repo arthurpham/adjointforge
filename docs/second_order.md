@@ -56,6 +56,9 @@ buffers once outside the evaluation loop.
 - `evaluate` returns the selected value, writes the gradient and computes
   `H v` in work linear in the graph size. It uses analytic local derivatives.
   The implementation differentiates the reverse sweep in the given direction.
+  After the full forward pass the derivative sweeps visit only nodes up
+  to the selected output. An [intermediate output](../benchmarks/compact.md#intermediate-output)
+  can therefore take less time while using the same workspace.
 - `hessian` writes `n * n` entries in row-major order. Entry `i * n + j` is
   the derivative of gradient component `i` with respect to input `j`. Values
   and first-order adjoints are computed once and reused for all columns.

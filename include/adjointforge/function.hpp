@@ -108,19 +108,20 @@ class Function {
         if (!w.supportsDerivatives()) throw std::invalid_argument("Value-only workspace");
     }
 
-    void resetAdjoints(Workspace& w) const {
+    void beginReverse(Workspace& w) const {
         requireDerivatives(w);
         w.state_ = State::values;
-        std::fill(w.adjoints_.begin(), w.adjoints_.end(), 0.0);
     }
 
     // Concurrent reverse sweeps can share the same read-only primal values.
-    void propagate(const std::vector<double>& v, std::vector<double>& adj) const {
+    // Every operand precedes its user. Nodes after the last seed cannot
+    // contribute to this sweep, even when they retain old scratch values.
+    void propagate(const std::vector<double>& v, std::vector<double>& adj, Index stop) const {
         const auto& nodes = program_->nodes;
         auto add = [&](Index slot, double delta) {
             if (nodes[slot].active) adj[slot] = detail::checked(adj[slot] + delta);
         };
-        for (Index i = nodes.size(); i-- > inputCount();) {
+        for (Index i = stop; i-- > inputCount();) {
             const auto& n = nodes[i];
             const double d = adj[i];
             if (d == 0.0 || !n.active) continue;
@@ -128,8 +129,8 @@ class Function {
         }
     }
 
-    void propagate(Workspace& w) const {
-        propagate(w.values_, w.adjoints_);
+    void propagate(Workspace& w, Index stop) const {
+        propagate(w.values_, w.adjoints_, stop);
         w.state_ = State::gradients;
     }
 
@@ -208,9 +209,12 @@ public:
 
     // One row of the Jacobian.
     void reverse(Workspace& w, Index output = 0) const {
-        resetAdjoints(w);
-        w.adjoints_[program_->outputs.at(output)] = 1.0;
-        propagate(w);
+        beginReverse(w);
+        const auto root = program_->outputs.at(output);
+        const auto stop = (std::max)(inputCount(), root + 1);
+        std::fill_n(w.adjoints_.begin(), stop, 0.0);
+        w.adjoints_[root] = 1.0;
+        propagate(w, stop);
     }
 
     // Floating point arguments are seeds, never implicit output indices.
@@ -219,13 +223,18 @@ public:
 
     // Vector-Jacobian product. Multiple outputs can refer to the same node.
     void reverse(Workspace& w, const double* seeds, Index count) const {
-        resetAdjoints(w);
+        beginReverse(w);
         if (!seeds || count != outputCount()) throw std::invalid_argument("Wrong seed buffer or count");
+        std::fill(w.adjoints_.begin(), w.adjoints_.end(), 0.0);
+        Index stop = 0;
         for (Index i = 0; i < count; ++i) {
-            auto& d = w.adjoints_[program_->outputs[i]];
-            d = detail::checked(d + detail::inputValue(seeds[i]));
+            const auto root = program_->outputs[i];
+            const auto seed = detail::inputValue(seeds[i]);
+            auto& d = w.adjoints_[root];
+            d = detail::checked(d + seed);
+            if (seed != 0.0) stop = (std::max)(stop, root + 1);
         }
-        propagate(w);
+        propagate(w, stop);
     }
     void reverse(Workspace& w, std::initializer_list<double> seeds) const {
         reverse(w, seeds.begin(), seeds.size());

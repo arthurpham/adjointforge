@@ -221,9 +221,12 @@ class SparseJacobian {
             // Seed only this color's output nodes. Accumulate repeated
             // slots just as in a weighted reverse pass with unit seeds.
             std::fill(adjoints.begin(), adjoints.end(), 0.0);
-            for (Index i = first; i != rows; i = p.next[i])
+            Index stop = 0;
+            for (Index i = first; i != rows; i = p.next[i]) {
                 adjoints[location(outputs[i])] += 1.0;
-            pullback(color);
+                stop = (std::max)(stop, outputs[i] + 1);
+            }
+            pullback(color, stop);
             // Both storage modes assign input j to slot j.
             for (Index i = first; i != rows; i = p.next[i]) {
                 for (Index k = p.offsets[i]; k < p.offsets[i+1]; ++k)
@@ -235,19 +238,19 @@ class SparseJacobian {
     void reverseRange(const Buffer& primal, Buffer& adjoints, Buffer& entries,
                       Index begin, Index end) const {
         colors(adjoints, entries, begin, end, [](Index i) { return i; },
-               [&](Index) { plan_->function.propagate(primal, adjoints); });
+               [&](Index, Index stop) { plan_->function.propagate(primal, adjoints, stop); });
     }
 
     void checkpointRange(const CheckpointPlan& compact, const CheckpointWorkspace& w,
                          const double* inputs, Buffer& live, double* local, Buffer& entries,
                          Index begin, Index end) const {
         std::visit([&](const auto& slots) {
-            colors(live, entries, begin, end, [&](Index i) { return slots[i]; }, [&](Index color) {
+            colors(live, entries, begin, end, [&](Index i) { return slots[i]; }, [&](Index color, Index stop) {
                 // With one block, the caller's primal buffer stays read-only
                 // for every sweep. Otherwise only color zero can start there.
                 compact.propagate<true>(w, slots, inputs, live, local,
                                         compact.blockCount() == 1 || color == 0,
-                                        plan_->function.nodeCount());
+                                        stop);
             });
         }, compact.plan_->mapping);
     }

@@ -142,6 +142,9 @@ Ordinary Gradient 1800 us/scenario checksum 97
 Checkpoint Gradient 2000 us/scenario checksum 97
 Ordinary HVP 3200 us/scenario checksum 501
 Checkpoint HVP 4000 us/scenario checksum 501"""
+MID_HESSIAN = """Intermediate Hessian, day 5475, output 3
+Ordinary Hessian 4200 us/scenario checksum 41082
+Checkpoint Hessian 10500 us/scenario checksum 41082"""
 MATRICES = """Dense projection, inputs 4, outputs 5, Hessian output 2
 Ordinary Jacobian 5712 us/scenario checksum -28020
 Checkpoint Jacobian 9600 us/scenario checksum -28020
@@ -316,11 +319,11 @@ Interleaved 524294 2097432 5.603"""
         self.assertEqual(len(current["comparison"]["added"]), 2)
         self.assertEqual(current["speedups"]["transfer/ordered_ms"], 2)
         self.assertEqual(current["bytes"]["transfer/interleaved_peak"], 2097432)
-        complete = "\n".join((log, MATRICES, SPARSE_PROJECTION, MIDPOINT, SPARSE_PLANNING))
+        complete = "\n".join((log, MATRICES, SPARSE_PROJECTION, MIDPOINT, MID_HESSIAN, SPARSE_PLANNING))
         tracker.report(complete, PLATFORM, "current", require_extended=True)
         for incomplete in (complete.replace(block, ""), complete.replace(MATRICES, ""),
                            complete.replace(MIDPOINT, ""), complete.replace(SPARSE_PLANNING, ""),
-                           complete.replace(SPARSE_PROJECTION, "")):
+                           complete.replace(SPARSE_PROJECTION, ""), complete.replace(MID_HESSIAN, "")):
             with self.assertRaises(ValueError):
                 tracker.report(incomplete, PLATFORM, "current", require_extended=True)
         for invalid in (log + "\n" + block, log.replace("Ordered 524294", "Ordered 2"),
@@ -339,6 +342,18 @@ Interleaved 524294 2097432 5.603"""
         self.assertEqual(current["bytes"]["projection/midpoint_gradient/checkpoint_scratch"], 20784)
         for text in (full + "\n" + MIDPOINT, full.replace("day 5475", "day 365"),
                      full.replace("checksum 501", "checksum 502", 1)):
+            with self.assertRaises(ValueError):
+                report(text)
+
+    def test_midpoint_hessian(self):
+        old = FULL + "\n" + MIDPOINT
+        full = old + "\n" + MID_HESSIAN
+        current = report(full, report(old))
+        self.assertEqual(len(current["comparison"]["added"]), 2)
+        self.assertEqual(current["speedups"]["projection/midpoint_hessian/checkpoint_us"], 0.4)
+        self.assertEqual(current["bytes"]["projection/midpoint_hessian/ordinary_scratch"], 4906112)
+        for text in (full + "\n" + MID_HESSIAN, full.replace("41082", "41081", 1),
+                     full.replace("Checkpoint Hessian", "Ordinary Hessian")):
             with self.assertRaises(ValueError):
                 report(text)
 
