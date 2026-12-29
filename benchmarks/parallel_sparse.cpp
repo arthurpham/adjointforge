@@ -171,6 +171,90 @@ void benchmark(const Book& book, Index scenarios, Index samples) {
         });
     }
 }
+// Independent accounts report a balance at each observation. Their
+// Jacobian has two entries per row regardless of the projection length.
+void projection(bool smoke) {
+    constexpr Index accounts = 8, observations = 9;
+    constexpr double growth = 1.0 + 1.0/65536;
+    const Index days = smoke ? 32 : 1024, samples = smoke ? 1 : 7;
+    af::Recorder r;
+    r.reserveNodes(2*accounts + 1 + 2*accounts*observations*days);
+    std::vector<af::Scalar> balances, deposits, outputs;
+    Buffer inputs, expected, partials;
+    for (Index i = 0; i < accounts; ++i) {
+        balances.push_back(r.input());
+        deposits.push_back(r.input());
+        inputs.push_back(1000 + 50*static_cast<double>(i));
+        inputs.push_back(0.25 + 0.125*static_cast<double>(i));
+    }
+    const auto factor = r.constant(growth);
+    for (Index i = 0; i < accounts; ++i) {
+        auto y = balances[i];
+        for (Index k = 1; k <= observations; ++k) {
+            for (Index j = 0; j < days; ++j) y = y*factor + deposits[i];
+            outputs.push_back(y);
+            const auto time = static_cast<double>(k*days);
+            const auto principal = std::pow(growth, time);
+            const auto annuity = std::expm1(time*std::log(growth))/(growth-1.0);
+            expected.push_back(inputs[2*i]*principal + inputs[2*i+1]*annuity);
+            partials.push_back(principal);
+            partials.push_back(annuity);
+        }
+    }
+
+    const auto f = r.finalizeAndReset(outputs);
+    const af::SparseJacobian plan(f);
+    const af::CheckpointPlan compact(f);
+    if (plan.sweeps() != observations || plan.nonzeros() != partials.size())
+        throw std::runtime_error("Incorrect sparse projection shape");
+    for (Index i = 0; i < outputs.size(); ++i)
+        if (plan.rowOffsets()[i] != 2*i || plan.columnIndices()[2*i] != 2*(i/observations) ||
+            plan.columnIndices()[2*i+1] != 2*(i/observations)+1)
+            throw std::runtime_error("Incorrect sparse projection pattern");
+
+    std::cout << "Sparse projection, accounts " << accounts << ", observations " << observations
+              << ", days per period " << days << ", samples " << samples
+              << "\nNodes " << f.nodeCount() << ", entries " << plan.nonzeros()
+              << ", sweeps " << plan.sweeps() << ", shared map " << compact.mappingBytes()
+              << "\nSlots " << compact.valuePlan().workspaceBytes()/sizeof(double)
+              << ", blocks " << compact.blockCount() << ", block size " << compact.blockSize()
+              << "\nMode Workers WorkspaceBytes MedianUs\n";
+    Buffer values(expected.size()), entries(partials.size());
+    const auto measure = [&](const char* name, Index count, std::uint64_t bytes, auto run) {
+        Buffer times(samples);
+        for (Index k = 0; k <= samples; ++k) {
+            const auto missing = std::numeric_limits<double>::quiet_NaN();
+            std::fill(values.begin(), values.end(), missing);
+            std::fill(entries.begin(), entries.end(), missing);
+            const auto start = Clock::now();
+            run();
+            const std::chrono::duration<double, std::micro> elapsed = Clock::now() - start;
+            if (k) times[k-1] = elapsed.count();
+            check(values, expected);
+            check(entries, partials);
+        }
+        std::sort(times.begin(), times.end());
+        std::cout << name << ' ' << count << ' ' << bytes << ' ' << std::fixed
+                  << std::setprecision(2) << times[samples/2] << '\n';
+    };
+    {
+        auto w = plan.createWorkspace();
+        measure("Ordinary", 1, plan.workspaceBytes(), [&] { plan.evaluate(w, inputs, values, entries); });
+    }
+    {
+        auto w = compact.createWorkspace();
+        measure("Checkpoint", 1, compact.workspaceBytes(),
+                [&] { plan.evaluate(w, inputs, values, entries); });
+    }
+    {
+        af::ParallelSparseJacobian full(plan, 4);
+        measure("Ordinary", 4, full.workspaceBytes(), [&] { full.evaluate(inputs, values, entries); });
+    }
+    af::ParallelSparseJacobian pool(plan, compact, 4);
+    measure("Checkpoint", 4, pool.workspaceBytes(), [&] { pool.evaluate(inputs, values, entries); });
+    if (compact.mappingBytes() + pool.workspaceBytes() >= 5*f.nodeCount()*sizeof(double))
+        throw std::runtime_error("Unexpected sparse projection storage");
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -178,4 +262,5 @@ int main(int argc, char** argv) {
     if (argc != 1 && !smoke) return 2;
     if (smoke) benchmark({8, 33, 8}, 2, 1);
     else benchmark({128, 49, 20}, 8, 7);
+    projection(smoke);
 }

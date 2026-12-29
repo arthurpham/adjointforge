@@ -79,12 +79,39 @@ When one point needs many reverse passes, the optional
 [parallel sparse evaluator](parallel.md#sparse-jacobians-at-one-point)
 can distribute colors across threads sharing one set of forward values.
 
+## Long graphs
+
+Pass a workspace from a [CheckpointPlan](checkpoint.md) to use the same
+CSR pattern, output order and groups with less storage on long graphs.
+
+```cpp
+// Continue the example above
+const af::CheckpointPlan blocks(f, 2);
+auto scratch = blocks.createWorkspace();
+plan.evaluate(scratch, {2.0, 3.0, 5.0}, values, entries);
+```
+
+The sparse plan and the workspace must refer to the same immutable
+function. A copy of the function works. A separate recording, optimized
+function or newly deserialized copy requires a matching plan. The
+workspace can use any block size, and can also serve the checkpointed
+dense Jacobian and gradient operations.
+
+Each evaluation saves the block boundaries once. All colors reuse these
+boundaries, reconstructing local primal values as needed. Budget
+`blocks.workspaceBytes()` for scratch and `blocks.mappingBytes()` for one
+shared slot map, in addition to the function, CSR plan and caller buffers.
+The [parallel pool](parallel.md#sparse-jacobians-at-one-point) can also
+share checkpoints across workers. Large live sets and many reverse sweeps
+can favor ordinary storage. Measure the [tradeoff](../benchmarks/parallel_sparse.md#long-projection)
+on your model.
+
 ## Validation and recovery
 
 Pass three distinct vectors, even for empty buffers, sized to
 `f.inputCount()`, `f.outputCount()` and `plan.nonzeros()` respectively.
-A workspace belongs to its plan and copies of that plan. A different
-plan, wrong vector size or aliased vector raises `std::invalid_argument`
+An ordinary workspace belongs to its plan and copies of that plan.
+An incompatible workspace, wrong vector size or aliased vector raises `std::invalid_argument`
 before writing. A numerical failure replaces both destinations with
 quiet NaNs. When a grouped reverse sweep fails, the method checks rows
 in declaration order to report the same first failing output as the

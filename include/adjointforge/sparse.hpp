@@ -1,6 +1,6 @@
 #pragma once
 
-#include "adjointforge.hpp"
+#include "checkpoint.hpp"
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -15,7 +15,8 @@
 namespace adjointforge {
 namespace detail {
 
-struct ParallelSparseState;
+struct FullSparseState;
+struct CheckpointSparseState;
 
 struct SparseSchedule {
     Function function;
@@ -135,12 +136,15 @@ public:
 // Fixed zero-based CSR pattern. Each color groups structurally disjoint
 // rows so a single weighted reverse sweep recovers all their entries.
 class SparseJacobian {
-    friend struct detail::ParallelSparseState;
+    friend struct detail::FullSparseState;
+    friend struct detail::CheckpointSparseState;
+    using Buffer = std::vector<double>;
     using Index = detail::Index;
     std::shared_ptr<const detail::SparseSchedule> plan_;
 
-    void reverseRange(const std::vector<double>& primal, std::vector<double>& adjoints,
-                      std::vector<double>& entries, Index begin, Index end) const {
+    template<class Location, class Pullback>
+    void colors(Buffer& adjoints, Buffer& entries, Index begin, Index end,
+                Location location, Pullback pullback) const {
         const auto& p = *plan_;
         const auto& outputs = p.function.program_->outputs;
         const Index rows = outputs.size();
@@ -149,8 +153,10 @@ class SparseJacobian {
             // Seed only this color's output nodes. Accumulate repeated
             // slots just as in a weighted reverse pass with unit seeds.
             std::fill(adjoints.begin(), adjoints.end(), 0.0);
-            for (Index i = first; i != rows; i = p.next[i]) adjoints[outputs[i]] += 1.0;
-            p.function.propagate(primal, adjoints);
+            for (Index i = first; i != rows; i = p.next[i])
+                adjoints[location(outputs[i])] += 1.0;
+            pullback(color);
+            // Both storage modes assign input j to slot j.
             for (Index i = first; i != rows; i = p.next[i]) {
                 for (Index k = p.offsets[i]; k < p.offsets[i+1]; ++k)
                     entries[k] = adjoints[p.columns[k]];
@@ -158,16 +164,47 @@ class SparseJacobian {
         }
     }
 
-    template<class Reverse>
-    void replay(SparseJacobianWorkspace& w, const std::vector<double>& inputs,
-                std::vector<double>& values, std::vector<double>& entries, Reverse reverse) const {
+    void reverseRange(const Buffer& primal, Buffer& adjoints, Buffer& entries,
+                      Index begin, Index end) const {
+        colors(adjoints, entries, begin, end, [](Index i) { return i; },
+               [&](Index) { plan_->function.propagate(primal, adjoints); });
+    }
+
+    void checkpointRange(const CheckpointPlan& compact, const CheckpointWorkspace& w,
+                         const double* inputs, Buffer& live, double* local, Buffer& entries,
+                         Index begin, Index end) const {
+        std::visit([&](const auto& slots) {
+            colors(live, entries, begin, end, [&](Index i) { return slots[i]; }, [&](Index color) {
+                // With one block, the caller's primal buffer stays read-only
+                // for every sweep. Otherwise only color zero can start there.
+                compact.propagate(w, slots, inputs, live, local, compact.blockCount() == 1 || !color);
+            });
+        }, compact.plan_->mapping);
+    }
+
+    template<class Action>
+    void checkedReplay(const Buffer& inputs, Buffer& values, Buffer& entries, Action action) const {
         const auto& f = plan_->function;
-        if (w.plan_ != plan_) throw std::invalid_argument("Incompatible sparse Jacobian workspace");
         if (&inputs == &values || &inputs == &entries || &values == &entries ||
             inputs.size() != f.inputCount() || values.size() != f.outputCount() ||
             entries.size() != nonzeros())
             throw std::invalid_argument("Invalid sparse Jacobian buffers");
         try {
+            action();
+        } catch (...) {
+            const auto missing = std::numeric_limits<double>::quiet_NaN();
+            std::fill(values.begin(), values.end(), missing);
+            std::fill(entries.begin(), entries.end(), missing);
+            throw;
+        }
+    }
+
+    template<class Reverse>
+    void replay(SparseJacobianWorkspace& w, const Buffer& inputs,
+                Buffer& values, Buffer& entries, Reverse reverse) const {
+        const auto& f = plan_->function;
+        if (w.plan_ != plan_) throw std::invalid_argument("Incompatible sparse Jacobian workspace");
+        checkedReplay(inputs, values, entries, [&] {
             w.scalar_.setInputs(inputs);
             f.forward(w.scalar_);
             try {
@@ -179,12 +216,31 @@ class SparseJacobian {
                 throw;
             }
             for (Index i = 0; i < values.size(); ++i) values[i] = w.scalar_.value(i);
-        } catch (...) {
-            const auto missing = std::numeric_limits<double>::quiet_NaN();
-            std::fill(values.begin(), values.end(), missing);
-            std::fill(entries.begin(), entries.end(), missing);
-            throw;
-        }
+        });
+    }
+
+    void requireCompatible(const CheckpointPlan& compact) const {
+        if (!compact.plan_ || compact.plan_->function.program_ != plan_->function.program_)
+            throw std::invalid_argument("Incompatible checkpointed sparse Jacobian");
+    }
+
+    template<class Reverse>
+    void replay(const CheckpointPlan& compact, CheckpointWorkspace& w, const Buffer& inputs,
+                Buffer& values, Buffer& entries, Reverse reverse) const {
+        requireCompatible(compact);
+        checkedReplay(inputs, values, entries, [&] {
+            std::visit([&](const auto& slots) {
+                compact.forward(w, slots, inputs.data(), values.data());
+                try {
+                    reverse(w.live_, w.local_.data());
+                } catch (...) {
+                    for (Index i = 0; i < values.size(); ++i)
+                        compact.reverse(w, slots, inputs.data(), nullptr, nullptr, i,
+                                        compact.blockCount() == 1);
+                    throw;
+                }
+            }, compact.plan_->mapping);
+        });
     }
 
 public:
@@ -201,6 +257,16 @@ public:
         return plan_->function.workspaceBytes();
     }
     SparseJacobianWorkspace createWorkspace() const { return SparseJacobianWorkspace(plan_); }
+
+    // Use any checkpoint workspace for this exact function. The CSR
+    // pattern and coloring do not depend on the block size.
+    void evaluate(CheckpointWorkspace& w, const std::vector<double>& inputs,
+                  std::vector<double>& values, std::vector<double>& entries) const {
+        const CheckpointPlan compact(w.plan_);
+        replay(compact, w, inputs, values, entries, [&](Buffer& live, double* local) {
+            checkpointRange(compact, w, inputs.data(), live, local, entries, 0, sweeps());
+        });
+    }
 
     void evaluate(SparseJacobianWorkspace& w, const std::vector<double>& inputs,
                   std::vector<double>& values, std::vector<double>& entries) const {

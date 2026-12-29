@@ -162,6 +162,29 @@ COLD = ((4, 1), (4, 4), (1, 4))
 BUDGET = "jit_budget/SSE2/"
 
 
+def sparse_projection(lines, times, sizes):
+    rows = table(lines, "Sparse projection,",
+                 rf"Sparse projection, accounts 8, observations 9, days per period 1024, samples {SAMPLES}",
+                 "Nodes 147473, entries 144, sweeps 9, shared map 147473")
+    slots, blocks, width = map(int, row(rows, r"Slots (\d+), blocks (\d+), block size (\d+)"))
+    require(0 < slots <= 256 and width > 0 and blocks == (147456+width-1)//width,
+            "Inconsistent sparse checkpoint schedule")
+    sizes["sparse_projection/slot_map"] = 147473
+    row(rows, "Mode Workers WorkspaceBytes MedianUs")
+    for n in (1, 4):
+        for mode in ("Ordinary", "Checkpoint"):
+            size, duration = row(rows, rf"{mode} {n} (\d+) (\S+)")
+            key = f"sparse_projection/workers_{n}/{mode.lower()}"
+            sizes[key+"_scratch"] = int(size)
+            times[key+"_us"], = numbers([duration])
+            words = (n+1)*147473
+            if mode == "Checkpoint":
+                words = slots*blocks + width + (n-1)*(slots + (width if blocks > 1 else 0))
+            require(int(size) == 8*words, "Inconsistent sparse projection storage")
+    require(next(rows, "").partition(" ")[0] not in ("Ordinary", "Checkpoint"),
+            "Unexpected sparse projection row")
+
+
 def extended(lines, times, sizes, backends):
     rows = table(lines, "Graph preparation,", rf"Graph preparation, steps 262144, samples {SAMPLES}",
                  "Operation ResultNodes PeakAdditionalBytes MedianMs")
@@ -174,6 +197,9 @@ def extended(lines, times, sizes, backends):
         if name != "Prefix":  # Can round to zero at millisecond precision.
             times[key + "_ms"] = latency
     require(next(rows, "").partition(" ")[0] not in PREPARATION, "Unexpected preparation row")
+
+    if any(line.startswith("Sparse projection,") for line in lines):
+        sparse_projection(lines, times, sizes)
 
     if any(line.startswith("Recording transfer,") for line in lines):
         rows = table(lines, "Recording transfer,", rf"Recording transfer, steps 262144, samples {SAMPLES}",
@@ -243,6 +269,9 @@ def extended_times(times, backends):
     expected = {f"preparation/{name.lower()}_ms" for name in PREPARATION if name != "Prefix"}
     if "transfer/ordered_ms" in times:
         expected.update(f"transfer/{name.lower()}_ms" for name in TRANSFER)
+    if "sparse_projection/workers_1/ordinary_us" in times:
+        expected.update(f"sparse_projection/workers_{n}/{mode}_us"
+                        for n in (1, 4) for mode in ("ordinary", "checkpoint"))
     expected.update(f"projection_pool/{op.lower()}/pool_{n}_us" for op in POOLS for n in (1, 4))
     expected.update(f"archive/{case}/{op}_us" for case in ("expanded", "custom") for op in ("save", "load"))
     backend = backends[-1] if backends else "scalar"
@@ -286,7 +315,7 @@ def simd_backends(times):
 def validate_sizes(times, sizes):
     expected = {"projection/slot_map"}
     for key in times:
-        if key.startswith(("projection/", "calls/")):
+        if key.startswith(("projection/", "calls/", "sparse_projection/")):
             expected.add(key[:-3] + "_scratch")
         if key.startswith(("jit/", "calls/packed-", "jit_group/", "jit_budget/")):
             expected.add(key[:-3] + "_code")
@@ -295,6 +324,8 @@ def validate_sizes(times, sizes):
     if "preparation/record_ms" in times:
         expected.update(f"preparation/{name.lower()}_peak" for name in PREPARATION)
         expected.update({"archive/expanded", "archive/custom"})
+        if "sparse_projection/workers_1/ordinary_us" in times:
+            expected.add("sparse_projection/slot_map")
         if "transfer/ordered_ms" in times:
             expected.update(f"transfer/{name.lower()}_peak" for name in TRANSFER)
     require(isinstance(sizes, dict) and expected == sizes.keys(), "Missing or unexpected byte counts")
@@ -318,7 +349,7 @@ def validate_sizes(times, sizes):
 def reference_key(key):
     if key.startswith("vector_math/"):
         return SCALAR + key.split("/")[-1]
-    if key.startswith("projection/"):
+    if key.startswith(("projection/", "sparse_projection/")):
         return key.rsplit("/", 1)[0] + "/ordinary_us"
     if key.startswith("calls/"):
         return key.rsplit("/", 1)[0] + "/expanded_us"
@@ -397,6 +428,7 @@ def parse_log(text, require_extended=False):
     if require_extended:
         require("projection/jacobian/ordinary_us" in times, "Missing projection matrices")
         require("transfer/ordered_ms" in times, "Missing recording transfer")
+        require("sparse_projection/workers_1/ordinary_us" in times, "Missing sparse projection")
     validate_sizes(times, sizes)
     return times, sizes
 

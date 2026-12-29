@@ -81,6 +81,7 @@ model is loaded, then store the handles with the model. The same
 | Full Hessian at one input point | The same second-order plan and [`hessian`](hvp.md#dense-hessian-at-a-single-point) |
 | Many independent second-order scenarios on spare cores | A [`ParallelHvpEvaluator`](parallel.md#second-order-scenarios) with the second-order plan |
 | Gradients or Hessian-vector products on long graphs | [`CheckpointPlan`](checkpoint.md) with `evaluateBatch`, `evaluateBatchVjp` or `evaluateBatchHvp` |
+| Sparse matrices on long graphs | [SparseJacobian](sparse.md#long-graphs) with a checkpoint workspace or a [parallel sparse pool](parallel.md#sparse-jacobians-at-one-point) |
 | Dense matrices on long graphs | [`CheckpointPlan::jacobian` or `hessian`](checkpoint.md#dense-matrices) |
 | Values and directional derivatives with limited scratch | A [`ValuePlan`](compact.md), also available through `CheckpointPlan::valuePlan()` |
 

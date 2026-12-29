@@ -12,6 +12,7 @@ the following workloads with independent checks.
 | [Custom calls](custom.md) | Microseconds per scenario for value, gradient and HVP | Expanded formula on the same backend |
 | [JIT compilation](jit_compile.md) | Microseconds per fresh plan, by graph, sweep and SIMD width | Compare latency directly across builds |
 | [Graph preparation](preparation.md) | Milliseconds per operation | Reserved direct recording for recording methods, new byte vector for saving |
+| [Sparse projection](parallel_sparse.md#long-projection) | Microseconds per Jacobian and scratch for one or four workers | Ordinary sparse replay at the same worker count |
 | [Recording transfer](preparation.md#recording-transfer) | Milliseconds and peak additional bytes by input order | Ordinary snapshot |
 | [Parallel projection](compact.md) | Microseconds per scenario and total pool scratch | One worker for the same operation |
 | [Call strip archives](custom.md) | Microseconds per save or load | Expanded graph |

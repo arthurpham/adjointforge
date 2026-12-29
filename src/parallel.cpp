@@ -199,6 +199,23 @@ std::unique_ptr<State> makePool(const Model& model, Index workers, Index minimum
 
 struct ParallelSparseState {
     using Buffer = std::vector<double>;
+    const Index count;
+    const std::uint64_t bytes;
+
+    static std::uint64_t total(Index workers, Index grain, std::uint64_t first, std::uint64_t extra) {
+        if (!workers || !grain) throw std::invalid_argument("Workers and sweeps must be positive");
+        if (extra && workers - 1 > ((std::numeric_limits<std::uint64_t>::max)() - first) / extra)
+            throw std::length_error("Sparse pool workspace exceeds capacity");
+        return first + (workers - 1)*extra;
+    }
+
+    ParallelSparseState(Index workers, Index grain, std::uint64_t first, std::uint64_t extra)
+        : count(workers), bytes(total(workers, grain, first, extra)) {}
+    virtual ~ParallelSparseState() = default;
+    virtual void evaluate(const Buffer&, Buffer&, Buffer&) = 0;
+};
+
+struct FullSparseState final : ParallelSparseState {
     struct Request {
         const Buffer& primal;
         Buffer& callerAdjoints;
@@ -216,30 +233,78 @@ struct ParallelSparseState {
     };
 
     // Keep the caller's workspace alive until all threads have joined.
-    const std::uint64_t bytes;
     SparseJacobianWorkspace workspace;
     WorkerPool<Sweeps, Buffer, Request> pool;
 
-    static std::uint64_t checkedBytes(const SparseJacobian& plan, Index count, Index grain) {
-        if (!count || !grain) throw std::invalid_argument("Workers and sweeps must be positive");
-        const auto perArray = plan.plan_->function.workspaceBytes(WorkspaceMode::valuesOnly);
-        if (perArray && count >= (std::numeric_limits<std::uint64_t>::max)() / perArray)
-            throw std::length_error("Sparse pool workspace exceeds capacity");
-        return perArray * (static_cast<std::uint64_t>(count) + 1);
-    }
-
-    ParallelSparseState(const SparseJacobian& plan, Index count, Index grain)
-        : bytes(checkedBytes(plan, count, grain)), workspace(plan.createWorkspace()),
-          pool(Sweeps{plan}, count, grain, [&](Index i) {
+    FullSparseState(const SparseJacobian& plan, Index workers, Index grain)
+        : ParallelSparseState(workers, grain, plan.workspaceBytes(), plan.workspaceBytes()/2),
+          workspace(plan.createWorkspace()), pool(Sweeps{plan}, workers, grain, [&](Index i) {
               return Buffer(i == 0 ? 0 : plan.plan_->function.nodeCount());
           }) {}
 
-    void evaluate(const Buffer& inputs, Buffer& values, Buffer& entries) {
+    void evaluate(const Buffer& inputs, Buffer& values, Buffer& entries) override {
         std::lock_guard<std::mutex> call(pool.calls);
         const auto& plan = pool.model.plan;
         plan.replay(workspace, inputs, values, entries, [&](const Buffer& primal, Buffer& adjoints) {
             const Request job{primal, adjoints, entries};
             if (const auto* failed = pool.dispatch(job, plan.sweeps(), 1))
+                std::rethrow_exception(failed->error);
+        });
+    }
+};
+
+struct CheckpointSparseState final : ParallelSparseState {
+    struct Scratch {
+        Buffer live, local;
+    };
+    struct Request {
+        const CheckpointWorkspace& boundaries;
+        const double* inputs;
+        Buffer& entries;
+        Buffer& callerLive;
+        double* callerLocal;
+    };
+    struct Sweeps {
+        SparseJacobian plan;
+        CheckpointPlan checkpoint;
+
+        void evaluateRange(Scratch& scratch, const Request& job, Index begin, Index end) const {
+            auto& live = begin ? scratch.live : job.callerLive;
+            // A single block remains read-only. For several blocks the
+            // caller owns the last resident one and all others recompute.
+            auto* local = begin && checkpoint.blockCount() > 1 ? scratch.local.data() : job.callerLocal;
+            plan.checkpointRange(checkpoint, job.boundaries, job.inputs, live, local, job.entries,
+                                 begin, end);
+        }
+    };
+
+    CheckpointWorkspace workspace;
+    WorkerPool<Sweeps, Scratch, Request> pool;
+
+    static Index localSize(const CheckpointPlan& c) {
+        return c.blockCount() > 1 ? c.blockSize() : 0;
+    }
+    static std::uint64_t extraBytes(const SparseJacobian& plan, const CheckpointPlan& c) {
+        plan.requireCompatible(c);
+        return c.valuePlan().workspaceBytes() + localSize(c)*sizeof(double);
+    }
+
+    CheckpointSparseState(const SparseJacobian& plan, const CheckpointPlan& c,
+                          Index workers, Index grain)
+        : ParallelSparseState(workers, grain, c.workspaceBytes(), extraBytes(plan, c)),
+          workspace(c.createWorkspace()), pool(Sweeps{plan, c}, workers, grain, [&](Index i) {
+              if (!i) return Scratch{};
+              const auto slots = static_cast<Index>(c.valuePlan().workspaceBytes()/sizeof(double));
+              return Scratch{Buffer(slots), Buffer(localSize(c))};
+          }) {}
+
+    void evaluate(const Buffer& inputs, Buffer& values, Buffer& entries) override {
+        std::lock_guard<std::mutex> call(pool.calls);
+        const auto& model = pool.model;
+        model.plan.replay(model.checkpoint, workspace, inputs, values, entries,
+                          [&](Buffer& live, double* local) {
+            const Request job{workspace, inputs.data(), entries, live, local};
+            if (const auto* failed = pool.dispatch(job, model.plan.sweeps(), 1))
                 std::rethrow_exception(failed->error);
         });
     }
@@ -374,13 +439,18 @@ void ParallelJvpEvaluator::run(const detail::JvpRequest& job) {
 
 ParallelSparseJacobian::ParallelSparseJacobian(const SparseJacobian& plan, std::size_t workers,
                                                std::size_t minimumSweepsPerWorker)
-    : state_(std::make_unique<detail::ParallelSparseState>(plan, workers, minimumSweepsPerWorker)) {}
+    : state_(std::make_unique<detail::FullSparseState>(plan, workers, minimumSweepsPerWorker)) {}
+ParallelSparseJacobian::ParallelSparseJacobian(const SparseJacobian& plan,
+                                               const CheckpointPlan& checkpoint,
+                                               std::size_t workers, std::size_t minimumSweepsPerWorker)
+    : state_(std::make_unique<detail::CheckpointSparseState>(
+          plan, checkpoint, workers, minimumSweepsPerWorker)) {}
 ParallelSparseJacobian::~ParallelSparseJacobian() = default;
 ParallelSparseJacobian::ParallelSparseJacobian(ParallelSparseJacobian&&) noexcept = default;
 ParallelSparseJacobian& ParallelSparseJacobian::operator=(ParallelSparseJacobian&&) noexcept = default;
 
 std::size_t ParallelSparseJacobian::workers() const noexcept {
-    return state_ ? state_->pool.workers.size() : 0;
+    return state_ ? state_->count : 0;
 }
 
 std::uint64_t ParallelSparseJacobian::workspaceBytes() const noexcept {
