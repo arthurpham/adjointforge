@@ -38,7 +38,8 @@ af::Function model(unsigned seed) {
     auto hi = (af::max)(y, x);
     std::vector<af::Scalar> nodes{x, y, z, t, lo, hi, x * z + y * t};
     std::minstd_rand rng(seed);
-    const unsigned steps = 8 + seed % 17;
+    // Exercise both direct indexing and larger mixed reverse schedules.
+    const unsigned steps = (seed % 4 == 0 ? 72 : 8) + seed % 17;
     for (unsigned i = 0; i < steps; ++i) {
         const auto a = nodes.back();
         const auto b = nodes[rng() % nodes.size()];
@@ -102,6 +103,13 @@ void replay(const af::Function& f, const Buffer& inputs, Backend target, af::Com
         compare(actual, expected, pass ? "value" : "value only", output);
         if (pass) compare(gradient, reference, "gradient", output);
     }
+    Buffer seeds(actual.size());
+    for (std::size_t k = 0; k < seeds.size(); ++k)
+        seeds[k] = static_cast<double>(k%13)/8.0 - 0.75;
+    af::evaluateBatchVjp(f, ordinary, inputs, rows, expected, seeds, reference);
+    accelerator.evaluateVjp(workspace, inputs, rows, actual, seeds, gradient);
+    compare(actual, expected, "weighted values", 0);
+    compare(gradient, reference, "weighted derivatives", 0);
 }
 } // namespace
 

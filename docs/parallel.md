@@ -29,7 +29,9 @@ threads. The count must be positive. Passing 1 runs on the caller alone.
 The pool prepares one workspace per worker during construction and retains
 the model even if the original accelerator is destroyed. Reuse it across
 calls. Budget for thread stacks, scheduling and the buffers reported by
-`model.workspaceBytes(mode)` per worker. For price-only requests, construct
+`model.workspaceBytes(mode)` per worker plus `model.mappingBytes()` once
+for the [shared reverse map](acceleration.md#packed-reverse-storage).
+For price-only requests, construct
 the evaluator with `af::WorkspaceMode::valuesOnly` as its third argument.
 
 The optional fourth argument sets a positive minimum number of rows per

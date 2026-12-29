@@ -37,7 +37,15 @@ struct Execution {
     Target target;
     MathMode math;
 
+    ReverseSlots layout;
     std::shared_ptr<const NativePlan> native;
+
+    const ReverseSlots* reverse() const noexcept {
+        return layout.entries.empty() ? nullptr : &layout;
+    }
+    Index adjointCount() const noexcept {
+        return reverse() ? layout.count : function.nodeCount();
+    }
 
     Execution(const Function& f, const Program& p, Backend request, Compilation mode,
               Sweeps sweeps, MathMode mathMode)
@@ -45,8 +53,10 @@ struct Execution {
         if (math != MathMode::standard && math != MathMode::vectorExp &&
             math != MathMode::vectorMath)
             throw std::invalid_argument("Invalid math mode");
+        if (target.kernel && sweeps == Sweeps::firstOrder) layout.prepare(p, target.width);
 #ifdef AF_ENABLE_JIT
-        if (mode == Compilation::jit && target.kernel) native = compileNative(p, target.width, sweeps);
+        if (mode == Compilation::jit && target.kernel)
+            native = compileNative(p, target.width, sweeps, reverse());
 #else
         (void)mode;
         (void)sweeps;
@@ -76,6 +86,12 @@ struct Execution {
         return (nodes + (native ? 1u : 0u)) * target.width;
     }
 
+    std::uint64_t adjointSlots() const noexcept {
+        if (!target.kernel) return 0;
+        const auto extra = native ? (reverse() ? 2u : 1u) : 0u;
+        return (static_cast<std::uint64_t>(adjointCount()) + extra) * target.width;
+    }
+
     std::uint64_t hvpSlots() const noexcept {
         if (!target.kernel) return 0;
         return packedSlots() + static_cast<std::uint64_t>(function.nodeCount()) * target.width;
@@ -99,10 +115,13 @@ struct Execution {
                 std::fill_n(values.data() + i * lanes, lanes, nodes[i].literal);
         const auto extra = nodes.size() * lanes;
         std::fill_n(values.data() + extra, lanes, -0.0);
-        // The adjoint clear stops at the last graph slot. Preserve the
-        // packed unit vector across calls for log1p and tan pullbacks.
-        if (derivatives)
-            std::fill_n(derivatives + extra, lanes, 1.0);
+        // The adjoint clear stops before the unit and optional zero
+        // vectors. Both are read-only for the life of this workspace.
+        if (derivatives) {
+            auto* one = derivatives + adjointCount() * lanes;
+            std::fill_n(one, lanes, 1.0);
+            if (reverse()) std::fill_n(one + lanes, lanes, 0.0);
+        }
     }
 
     void initialize(std::vector<double>& values, std::vector<double>& adjoints) const {

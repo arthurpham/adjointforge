@@ -28,6 +28,7 @@ binary rebuilds and saved graphs. Pin the source revision when integrating a mod
 - [SIMD logarithms and normal distributions](docs/vector-math.md) and [option pricing benchmark](benchmarks/vector_math.md)
 - [Optional SIMD exponential](docs/acceleration.md#optional-simd-exponential) and [discounting benchmark](benchmarks/vector_exp.md)
 - [Fused multiply-add](docs/acceleration.md#fused-multiply-add) and [polynomial benchmark](benchmarks/fused.md)
+- [SIMD reverse memory](docs/acceleration.md#packed-reverse-storage) and [projection benchmark](benchmarks/packed_reverse.md)
 - [JIT construction benchmark](benchmarks/jit_compile.md)
 - [Run the acceleration benchmark suite](benchmarks/README.md#run-the-acceleration-suite)
 - [Batched second derivatives](docs/hvp.md) with [portfolio, bond and volatility benchmarks](benchmarks/hvp.md)

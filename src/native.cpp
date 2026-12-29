@@ -60,6 +60,7 @@ class Encoder {
     static constexpr Index maxBytes = 16u * 1024u * 1024u;
     const bool fused_;
     const Program& p_;
+    const ReverseSlots* slots_;
     std::vector<Byte> code_;
     Index used_ = 0;
 
@@ -111,6 +112,12 @@ class Encoder {
         // Neither ABI uses a base that needs a SIB byte or mandatory
         // displacement. All EVEX memory operations here use a full vector
         // tuple, so their signed disp8 counts 64-byte slots instead of bytes.
+        // Cache keys remain logical node IDs. Translate only the memory
+        // access so a later occupant never hits the previous register.
+        if (slots_ && base == adjoints) {
+            const Index n = p_.nodes.size();
+            slot = slot < n ? (*slots_)[slot] : slots_->count + (slot - n);
+        }
         const auto address = static_cast<Byte>((reg << 3) | base);
         const auto bytes = static_cast<std::uint32_t>(slot * lanes_ * sizeof(double));
         const Index shortDisp = lanes_ == 8 ? slot : bytes;
@@ -202,12 +209,14 @@ class Encoder {
 
     // Updating an adjoint invalidates its previous register. We already
     // located it as either the right or left operand of the arithmetic.
-    void accumulate(Index dest, Byte term) {
-        store(apply<true>(plus, term, adjoints, dest), adjoints, dest);
+    // Preserve +0 arithmetic, including the sign of a first -0 term.
+    void accumulate(Index dest, Byte term, bool reset = false) {
+        const auto prior = reset ? p_.nodes.size() + 1 : dest;
+        store(apply<true>(plus, term, adjoints, prior), adjoints, dest);
     }
 
-    void increment(Index dest, Index source, Byte opcode) {
-        const auto old = read(adjoints, dest);
+    void increment(Index dest, Index source, Byte opcode, bool reset) {
+        const auto old = read(adjoints, reset ? p_.nodes.size() + 1 : dest);
         const auto result = apply(opcode, old, adjoints, source);
         cache_[old] = {};
         store(result, adjoints, dest);
@@ -336,49 +345,50 @@ class Encoder {
     void reverse(Index i, Index offset = 0) {
         const auto& n = p_.nodes[i];
         if (!n.active || ((n.op == Op::sub || n.op == Op::div) && n.a == n.b)) return;
-        auto scaled = [&](Index dest, Byte opcode, Index factor) {
+        const auto resets = slots_ ? slots_->resets(i) : 0u;
+        auto scaled = [&](Index dest, Byte opcode, Index factor, bool reset) {
             const auto term = apply(opcode, read(adjoints, offset + i), values, factor);
-            accumulate(offset + dest, term);
+            accumulate(offset + dest, term, reset);
         };
         if (n.op == Op::unary && n.unary != Unary::neg) {
             const auto term = unaryDerivative(i, adjoints, offset + i);
-            accumulate(offset + n.a, term);
+            accumulate(offset + n.a, term, (resets & 1u) != 0);
             return;
         }
         if (n.op == Op::div) {
-            scaled(n.a, divide, n.b);
+            scaled(n.a, divide, n.b, (resets & 1u) != 0);
             return;
         }
 
         if (n.op == Op::fused) {
             // Contributions to a repeated addend must be combined before
             // adding the previous adjoint. A separate multiply can overflow.
-            const auto updateFactor = [&](Index dest, Index factor) {
+            const auto updateFactor = [&](Index dest, Index factor, bool reset) {
                 if (!p_.nodes[dest].active) return;
-                if (dest != n.c) return scaled(dest, times, factor);
+                if (dest != n.c) return scaled(dest, times, factor, reset);
                 const auto seed = read(adjoints, offset + i);
                 const auto term = fused(seed, seed, read(values, factor, seed));
-                accumulate(offset + dest, term);
+                accumulate(offset + dest, term, reset);
             };
             if (n.a == n.c && n.b == n.c) {
                 const auto term = apply(times, triplePartial(n.a), adjoints, offset + i);
-                accumulate(offset + n.a, term);
+                accumulate(offset + n.a, term, (resets & 1u) != 0);
                 return;
             }
-            updateFactor(n.a, n.b);
-            updateFactor(n.b, n.a);
+            updateFactor(n.a, n.b, (resets & 1u) != 0);
+            updateFactor(n.b, n.a, (resets & 2u) != 0);
             if (n.a != n.c && n.b != n.c && p_.nodes[n.c].active) {
-                increment(offset + n.c, offset + i, plus);
+                increment(offset + n.c, offset + i, plus, (resets & 4u) != 0);
             }
             return;
         }
-        auto update = [&](Index dest, Index factor, bool subtract) {
+        auto update = [&](Index dest, Index factor, bool subtract, bool reset) {
             if (!p_.nodes[dest].active) return;
-            if (n.op == Op::mul) scaled(dest, times, factor);
-            else increment(offset + dest, offset + i, subtract ? minus : plus);
+            if (n.op == Op::mul) scaled(dest, times, factor, reset);
+            else increment(offset + dest, offset + i, subtract ? minus : plus, reset);
         };
-        update(n.a, n.b, n.op == Op::unary);
-        if (n.op != Op::unary) update(n.b, n.a, n.op == Op::sub);
+        update(n.a, n.b, n.op == Op::unary, (resets & 1u) != 0);
+        if (n.op != Op::unary) update(n.b, n.a, n.op == Op::sub, (resets & 2u) != 0);
     }
 
     // The second half of each packed buffer follows the extra sign/unit
@@ -486,8 +496,8 @@ class Encoder {
     }
 
 public:
-    explicit Encoder(const Program& program)
-        : fused_(lanes_ == 8 || (lanes_ == 4 && cpuFeatures().avx2Fma)), p_(program) {}
+    Encoder(const Program& program, const ReverseSlots* slots)
+        : fused_(lanes_ == 8 || (lanes_ == 4 && cpuFeatures().avx2Fma)), p_(program), slots_(slots) {}
 
     std::shared_ptr<const NativePlan> build(Sweeps sweeps) {
         const bool tangents = sweeps != Sweeps::firstOrder;
@@ -545,14 +555,15 @@ public:
 
 } // namespace
 
-std::shared_ptr<const NativePlan> compileNative(const Program& program, Index lanes, Sweeps sweeps) {
+std::shared_ptr<const NativePlan> compileNative(const Program& program, Index lanes, Sweeps sweeps,
+                                                const ReverseSlots* slots) {
     try {
         // Select the instruction format once per plan, outside the hot
         // emission path. The AVX2 FMA capability stays a runtime check.
         switch (lanes) {
-        case 2: return Encoder<2>(program).build(sweeps);
-        case 4: return Encoder<4>(program).build(sweeps);
-        case 8: return Encoder<8>(program).build(sweeps);
+        case 2: return Encoder<2>(program, slots).build(sweeps);
+        case 4: return Encoder<4>(program, slots).build(sweeps);
+        case 8: return Encoder<8>(program, slots).build(sweeps);
         default: return {};
         }
     } catch (const std::bad_alloc&) {

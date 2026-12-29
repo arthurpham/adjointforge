@@ -94,6 +94,16 @@ int main() {
     }
 
     if (!cacheProgress(f) || requests != releases) return 7;
+    // The slot schedule survives a denied native allocation. Its checked
+    // interpreter needs neither the native unit vector nor its zero vector.
+    auto z = x;
+    for (int i = 0; i < 300; ++i) z += 1.0;
+    af::Accelerator large(recorder.finalize(z), af::Backend::sse2, af::Compilation::jit);
+    if (large.compiled() || !large.mappingBytes() || releases != requests) return 8;
+    auto workLarge = large.createWorkspace();
+    std::vector<double> points{2, -4, 6}, values(3), slopes(3);
+    large.evaluate(workLarge, points, 3, values, &slopes);
+    if (values != std::vector<double>{302, 296, 306} || slopes != std::vector<double>(3, 1)) return 9;
     auto scratch = engine.createWorkspace();
     std::vector<double> input{2.0, -3.0, 0.0, 1.5, 4.0};
     std::vector<double> price(input.size()), gradient(input.size());

@@ -168,7 +168,8 @@ evaluation with nonallocating callbacks.
 `workspaceBytes()` reports logical numeric storage in bytes, independent
 of N. Each worker needs the matching accelerator workspace plus
 S + V × SIMD width doubles. The ordered fold uses (groups + 1) × (M + D)
-doubles in total. The count excludes caller buffers, graph, code, aggregation descriptors and thresholds,
+doubles in total. The count excludes caller buffers, graph, code, shared [reverse map](acceleration.md#packed-reverse-storage),
+aggregation descriptors and thresholds,
 allocator metadata and thread stacks.
 
 See the [loop benchmark](../benchmarks/reduction.md) for a comparison
