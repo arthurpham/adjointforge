@@ -30,6 +30,7 @@ binary rebuilds and saved graphs. Pin the source revision when integrating a mod
 - [Fused multiply-add](docs/acceleration.md#fused-multiply-add) and [polynomial benchmark](benchmarks/fused.md)
 - [SIMD reverse memory](docs/acceleration.md#packed-reverse-storage) and [projection benchmark](benchmarks/packed_reverse.md)
 - [JIT construction benchmark](benchmarks/jit_compile.md)
+- [Financial benchmarks](benchmarks/finance/README.md) for multi-curve risk, swaption calibration, CVA, Bermudan exercise and a mixed portfolio
 - [Run the acceleration benchmark suite](benchmarks/README.md#run-the-acceleration-suite)
 - [Batched second derivatives](docs/hvp.md) with [portfolio, bond and volatility benchmarks](benchmarks/hvp.md)
 - [SIMD Hessian columns](docs/hvp.md#dense-hessian-at-a-single-point) and [geometric basket benchmark](benchmarks/dense.md)
