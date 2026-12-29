@@ -140,12 +140,8 @@ void Accelerator::evaluateRange(BatchWorkspace& w, const detail::BatchRequest& j
                 block.rowOutputs = values + row * m;
                 if (gradients) block.rowGradients = gradients + row * p.inputs;
                 if (job.seeds) block.seeds = job.seeds->data + row * m;
-                plan_->target.kernel(block);
+                if (!plan_->tryPacked(block)) break;
             }
-        } catch (const std::domain_error&) {
-            // Recover from the first unpublished row below.
-        } catch (const std::overflow_error&) {
-            // The scalar path distinguishes domain errors and overflow.
         } catch (...) {
             // Even failure to allocate an exception must not leave the
             // unfinished partition looking valid.

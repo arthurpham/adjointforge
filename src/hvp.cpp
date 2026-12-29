@@ -77,12 +77,7 @@ void HvpAccelerator::hessian(HvpWorkspace& w, const std::vector<double>& inputs,
                               output, plan_->native.get(), inputs.data(), nullptr,
                               nullptr, nullptr, &dense, plan_->math};
     try {
-        plan_->target.kernel(block);
-        return;
-    } catch (const std::domain_error&) {
-        // The scalar path filters derivative paths for the selected output.
-    } catch (const std::overflow_error&) {
-        // A speculative derivative can overflow on an unselected path.
+        if (plan_->tryPacked(block)) return;
     } catch (...) {
         SecondOrder::invalidate(matrix);
         throw;
@@ -133,14 +128,9 @@ void HvpAccelerator::evaluateRange(HvpWorkspace& w, const detail::HvpRequest& jo
                 const detail::Block block{plan_->program, w.values_.data(), w.adjoints_.data(),
                                           output, plan_->native.get(), x, batch.values.data + row,
                                           g, nullptr, &extra, plan_->math};
-                try {
-                    plan_->target.kernel(block);
+                if (plan_->tryPacked(block)) {
                     row += lanes;
                     continue;
-                } catch (const std::domain_error&) {
-                    // A singular derivative can be on an unselected path.
-                } catch (const std::overflow_error&) {
-                    // Recover exact exception and prefix via scalar replay.
                 }
                 scalarEnd = row + lanes;
             }

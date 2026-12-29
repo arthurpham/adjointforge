@@ -1,6 +1,7 @@
 #pragma once
 
 #include "binary.hpp"
+#include "custom.hpp"
 #include "unary.hpp"
 #include <cmath>
 #include <cstddef>
@@ -13,7 +14,7 @@
 namespace adjointforge::detail {
 
 using Index = std::size_t;
-enum class Op : unsigned char { input, constant, unary, add, sub, mul, div, binary, compare, choose, fused };
+enum class Op : unsigned char { input, constant, unary, add, sub, mul, div, binary, compare, choose, fused, custom };
 enum class Comparison : unsigned char { lt, le, eq, ne, gt, ge };
 
 inline bool compare(Comparison op, double x, double y) {
@@ -45,7 +46,11 @@ public:
 };
 
 struct Node {
-    double literal;
+    // A custom operation has no literal. Its graph owns the pointed-to rule.
+    union {
+        double literal;
+        const CustomRule* rule;
+    };
     Slot a, b, c;
     Unary unary;
     Binary binary = Binary::power;
@@ -68,6 +73,7 @@ inline double compute(const Node& n, double a, double b, double c, bool exponent
     case Op::input: break;
     case Op::constant: return n.literal;
     case Op::unary: return unaryValue(n.unary, a);
+    case Op::custom: return n.rule->value(a, b);
     case Op::compare: return compare(n.comparison, a, b);
     case Op::choose: return a != 0.0 ? b : c;
     case Op::fused: return std::fma(a, b, c);
@@ -94,6 +100,7 @@ inline double evaluateNode(const std::vector<Node>& nodes, Index i,
 struct Graph {
     std::vector<Node> nodes;
     Index inputs = 0;
+    CustomRules rules;
 
     Index append(Node n) {
         if (nodes.size() >= Slot::limit) throw std::length_error("Graph node limit reached");
@@ -108,6 +115,7 @@ struct Program {
     std::vector<Node> nodes;
     std::vector<Index> outputs;
     Index inputs;
+    CustomRules rules;
 
     Program(const Graph& graph, std::vector<Index> selected)
         : outputs(std::move(selected)), inputs(graph.inputs) {
@@ -134,6 +142,8 @@ struct Program {
                 slot[i] = n.a;
                 nodes[n.a].active = true;
             } else if (used[i]) {
+                // A snapshot keeps only callbacks reachable from its outputs.
+                if (n.op == Op::custom) rules.try_emplace(n.rule, graph.rules.at(n.rule));
                 if (n.op != Op::constant) {
                     n.a = slot[n.a];
                     n.active = nodes[n.a].active;
@@ -163,6 +173,11 @@ inline double checked(double x) {
     if (std::isnan(x)) throw std::domain_error("Undefined arithmetic result");
     if (!std::isfinite(x)) throw std::overflow_error("Nonfinite arithmetic result");
     return x;
+}
+
+inline CustomRule::Gradient customGradient(const Node& n, double a, double b) {
+    const auto g = n.rule->gradient(a, b);
+    return {checked(g.dx), checked(g.dy)};
 }
 
 } // namespace adjointforge::detail

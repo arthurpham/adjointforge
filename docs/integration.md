@@ -20,6 +20,8 @@ host that loads several libraries into the same process.
 2. Template only the numerical part of the model. Use `T{}` for a zero
    accumulator and unqualified math calls with `using std::exp;`. Keep dates,
    calendars, indices, ownership and data loading outside the recording.
+   Wrap an existing routine with [custom derivative callbacks](custom.md)
+   when it already exposes the needed local sensitivities.
 3. Identify which parameters should change without recording again. Declare
    them with separate `input()` calls in a fixed order. Prefer named fields or
    an enum to positional indices in application code. A recorded double

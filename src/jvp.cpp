@@ -72,14 +72,9 @@ void JvpAccelerator::evaluateRange(JvpWorkspace& w, const detail::JvpRequest& jo
                 const detail::Block block{plan_->program, w.packed_.data(),
                                           w.packed_.data() + w.packed_.size()/2, 0,
                                           plan_->native.get(), x, y, nullptr, nullptr, &extra, plan_->math};
-                try {
-                    plan_->target.kernel(block);
+                if (plan_->tryPacked(block)) {
                     row += lanes;
                     continue;
-                } catch (const std::domain_error&) {
-                    // Scalar replay ignores singularities on unselected paths.
-                } catch (const std::overflow_error&) {
-                    // Resolve the precise failure and completed row prefix.
                 }
                 scalarEnd = row + lanes;
             }

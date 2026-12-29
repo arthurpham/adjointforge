@@ -11,6 +11,8 @@ namespace detail {
 // change atan2 on the branch cut, so they must have distinct keys.
 struct SameNode {
     bool operator()(const Node& x, const Node& y) const noexcept {
+        if (x.op == Op::custom || y.op == Op::custom)
+            return x.op == y.op && x.rule == y.rule && x.a == y.a && x.b == y.b;
         return x.op == y.op && x.unary == y.unary && x.binary == y.binary &&
                x.comparison == y.comparison && x.a == y.a && x.b == y.b &&
                x.c == y.c && x.literal == y.literal &&
@@ -20,7 +22,8 @@ struct SameNode {
 
 struct NodeHash {
     Index operator()(const Node& n) const noexcept {
-        Index key = std::hash<double>{}(n.literal);
+        Index key = n.op == Op::custom ? std::hash<const CustomRule*>{}(n.rule)
+                                       : std::hash<double>{}(n.literal);
         auto mix = [&](Index x) {
             key ^= x + 0x9e3779b9U + (key << 6) + (key >> 2);
         };
@@ -43,6 +46,7 @@ inline Function optimize(const Function& source) {
     const auto& program = *source.program_;
     Graph reduced;
     reduced.inputs = program.inputs;
+    reduced.rules = program.rules;
     auto outputs = program.outputs;
     {
         // Release the temporary lookup table before final compaction.
