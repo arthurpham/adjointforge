@@ -4,9 +4,12 @@
 #include "worker_pool.hpp"
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -32,6 +35,85 @@ struct Recorder {
         scratch.seen.at(scratch.count++) = {begin, end};
     }
 };
+
+// Hold a request in a sleeping worker's queue with no consumer running.
+// Exercise both ways to claim it and ensure delayed events cannot replay it.
+void pending() {
+    using Pool = af::detail::WorkerPool<Recorder, Trace, Size>;
+    Pool::Worker w(Trace{});
+    const Size rows = 32;
+    Pool::Dispatch first(rows, rows, 1, 2, 2), second(rows, rows, 1, 2, 2);
+    check(!w.reclaim(), "Claimed an empty request");
+    check(w.post(&first), "New worker was not given a wakeup");
+    check(w.reclaim(), "Could not take pending work");
+    check(!w.reclaim(), "Claimed the same request twice");
+    check(w.post(&second), "Lost initial wakeup");
+    check(w.take(false) == &second, "Late wakeup reused an old dispatch");
+    check(!w.reclaim(), "Stole a running chunk");
+    check(!w.post(&first), "Polling worker was sent an unnecessary wakeup");
+    check(!w.reclaim() && w.take(true) == &first, "Intercepted a polling worker");
+    w.post(nullptr);
+    check(w.take(true) == nullptr, "Stop request lost");
+}
+
+// Simulate workers that have not started yet. No scheduling or timing
+// assumption is needed to exercise the caller's completion path.
+void delayedWorkers() {
+    struct MayFail {
+        void evaluateRange(Trace& scratch, const Size& bad, Size begin, Size end) const {
+            scratch.seen.at(scratch.count++) = {begin, end};
+            if (begin >= bad) throw begin;
+        }
+    };
+    using Pool = af::detail::WorkerPool<MayFail, Trace, Size>;
+    Pool pool(MayFail{}, 1, 8, [](Size) { return Trace{}; });
+    for (Size i = 1; i < 4; ++i) pool.workers.emplace_back(Trace{});
+    for (Size n : {35u, 32u}) {
+        for (auto& worker : pool.workers) worker.scratch.count = 0;
+        check(!pool.dispatch(n, n, 4), "Caller could not complete pending chunks");
+        for (Size i = 0; i < 4; ++i) {
+            auto& w = pool.workers[i];
+            const Trace::Range expected{8*i, i == 3 ? n : 8*(i+1)};
+            check(w.scratch.count == 1 && w.scratch.seen[0] == expected, "Wrong pending range");
+            check(!w.reclaim(), "Pending chunk remained posted after return");
+        }
+    }
+    const Size bad = 8, rows = 32;
+    const auto* failed = pool.dispatch(bad, rows, 4);
+    check(failed && failed->begin == bad, "Wrong failure in pending chunks");
+    try {
+        std::rethrow_exception(failed->error);
+    } catch (Size begin) {
+        check(begin == bad, "Incorrect deferred exception");
+    }
+    check(!pool.dispatch(rows, rows, 4), "Stale failure in pending chunks");
+}
+
+// A delayed worker may still be waking up when the next call arrives.
+// Alternate active counts, scalar tails and split queues. Check every
+// contribution without making the outcome depend on thread scheduling.
+void oncePerRow() {
+    using Counts = std::array<std::atomic<Size>, 513>;
+    Counts rows;
+    for (auto& count : rows) count.store(0);
+    struct Model {
+        Counts& visits;
+        void evaluateRange(Size&, const Size&, Size begin, Size end) const {
+            for (Size i = begin; i < end; ++i)
+                visits.at(i).fetch_add(1, std::memory_order_relaxed);
+        }
+    };
+    af::detail::WorkerPool<Model, Size, Size> pool(Model{rows}, 4, 8, [](Size) { return Size{0}; });
+    const Size shapes[] = {32, 16, 24, 513, 25, 0, 17, 7};
+    for (Size pass = 0; pass < 256; ++pass) {
+        if (pass % 16 == 0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        for (auto n : shapes) {
+            check(!pool.dispatch(n, n, 4), "Unexpected error in row counter");
+            for (Size i = 0; i < rows.size(); ++i)
+                check(rows[i].exchange(0) == (i < n ? 1u : 0u), "Missing or duplicate row");
+        }
+    }
+}
 
 void ranges(Size grain, Size width) {
     af::detail::WorkerPool<Recorder, Trace, Size> pool(Recorder{}, 4, grain, [](Size) { return Trace{}; });
@@ -148,6 +230,9 @@ int main() {
         ranges(13, width);
         ranges((std::numeric_limits<Size>::max)(), width);
     }
+    pending();
+    delayedWorkers();
+    oncePerRow();
     failureOrder();
     handoffs();
     groupSums();
