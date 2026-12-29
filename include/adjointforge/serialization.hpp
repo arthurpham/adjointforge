@@ -81,14 +81,42 @@ inline std::uint32_t get(const Byte* p) noexcept {
     return value;
 }
 
-// CRC-32/ISO-HDLC detects accidental corruption.
-inline std::uint32_t checksum(const Byte* p, Index count) noexcept {
-    std::uint32_t crc = 0xffffffffu;
-    for (Index i = 0; i < count; ++i) {
-        crc ^= p[i];
-        for (int bit = 0; bit < 8; ++bit)
-            crc = (crc >> 1) ^ ((crc & 1u) ? 0xedb88320u : 0u);
+// CRC-32/ISO-HDLC detects accidental corruption. Each successive table
+// includes the effect of one additional zero byte after the indexed byte.
+struct CrcTables {
+    std::uint32_t row[4][256]{};
+
+    constexpr CrcTables() noexcept {
+        for (std::uint32_t i = 0; i < 256; ++i) {
+            auto value = i;
+            for (int bit = 0; bit < 8; ++bit)
+                value = (value >> 1) ^ ((value & 1u) ? 0xedb88320u : 0u);
+            row[0][i] = value;
+        }
+        for (unsigned j = 1; j < 4; ++j) {
+            for (unsigned i = 0; i < 256; ++i) {
+                const auto value = row[j-1][i];
+                row[j][i] = (value >> 8) ^ row[0][value & 255u];
+            }
+        }
     }
+};
+
+inline constexpr CrcTables crcTables{};
+
+inline std::uint32_t checksum(const Byte* p, Index count) noexcept {
+    const auto& t = crcTables.row;
+    std::uint32_t crc = 0xffffffffu;
+    // get() reads a little-endian word without an alignment requirement.
+    while (count >= 4) {
+        crc ^= get(p);
+        crc = t[3][crc & 255u] ^ t[2][(crc >> 8) & 255u] ^
+              t[1][(crc >> 16) & 255u] ^ t[0][crc >> 24];
+        p += 4;
+        count -= 4;
+    }
+    for (Index i = 0; i < count; ++i)
+        crc = (crc >> 8) ^ t[0][(crc ^ p[i]) & 255u];
     return ~crc;
 }
 

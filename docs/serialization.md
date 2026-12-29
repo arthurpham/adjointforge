@@ -52,7 +52,9 @@ measures additional storage during decoding.
 - `std::length_error` indicates a count or size limit was exceeded.
 - Allocation failures can propagate as `std::bad_alloc`.
 
-CRC-32 detects accidental corruption. Authenticate archives from untrusted
+CRC-32 detects accidental corruption. The reader and writer use a shared
+4 KiB read-only table to process four bytes at a time. Both versions use
+the same checksum on all platforms. Authenticate archives from untrusted
 sources separately before loading them.
 
 ## User-defined functions

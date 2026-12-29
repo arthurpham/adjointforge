@@ -25,6 +25,26 @@ void reject(const Bytes& bytes, af::DeserializeLimits limits = {}) {
     throw std::runtime_error("Invalid graph archive accepted");
 }
 
+void checksum() {
+    const Bytes digits{'1','2','3','4','5','6','7','8','9'};
+    require(wire::checksum(nullptr, 0) == 0);
+    require(wire::checksum(digits.data(), digits.size()) == 0xcbf43926u);
+    // Compare every prefix against the bit-at-a-time recurrence. Vary
+    // alignment, word boundaries and all four possible tail lengths.
+    Bytes data(1027);
+    for (std::size_t i = 0; i < data.size(); ++i)
+        data[i] = static_cast<std::uint8_t>(i*113 + i/7);
+    for (std::size_t offset = 0; offset < 4; ++offset) {
+        std::uint32_t expected = 0xffffffffu;
+        for (std::size_t i = offset; i < data.size(); ++i) {
+            expected ^= data[i];
+            for (int bit = 0; bit < 8; ++bit)
+                expected = (expected >> 1) ^ ((expected & 1u) ? 0xedb88320u : 0u);
+            require(wire::checksum(data.data()+offset, i+1-offset) == ~expected);
+        }
+    }
+}
+
 void v1Fixture() {
     // One product returned twice. Fixed little-endian v1 bytes and CRC-32
     // calculated independently, including the duplicate output IDs.
@@ -205,6 +225,7 @@ void malformed() {
 } // namespace
 
 int main() {
+    checksum();
     v1Fixture();
     allOperations();
     literalOutputs();
