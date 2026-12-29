@@ -56,28 +56,52 @@ struct WorkerPool {
         std::exception_ptr error;
         std::mutex mutex;
         std::condition_variable start;
-        std::atomic<bool> ready{false};
+        // A polling worker has exclusive access to a direct request.
+        // For a pending wakeup the caller and the worker compete to
+        // change pending to empty. Only the winner may use the scratch.
+        enum class Signal : unsigned char { empty, direct, pending };
+        std::atomic<Signal> ready{Signal::empty};
+        bool sleeping = true; // guarded by mutex, including at thread startup
         Dispatch* request = nullptr;
         explicit Worker(Scratch w) : scratch(std::move(w)) {}
 
         // Each worker has a single publisher. A new request cannot arrive
         // until completion of the previous call. Null requests stop the pool.
-        void post(Dispatch* work) {
+        bool post(Dispatch* work) {
+            bool wake;
             {
                 std::lock_guard<std::mutex> lock(mutex);
+                wake = sleeping;
                 request = work;
-                ready.store(true, std::memory_order_release);
+                ready.store(wake ? Signal::pending : Signal::direct, std::memory_order_release);
             }
-            start.notify_one();
+            if (wake) start.notify_one();
+            return wake;
+        }
+
+        bool reclaim() noexcept {
+            auto pending = Signal::pending;
+            return ready.load(std::memory_order_relaxed) == pending &&
+                   ready.compare_exchange_strong(pending, Signal::empty, std::memory_order_acquire);
         }
 
         Dispatch* take(bool poll) {
-            const auto sent = [&] { return ready.load(std::memory_order_acquire); };
-            if (!poll || !shortWait(sent)) {
+            // We cannot be marked sleeping in the polling path. If a
+            // direct post races with parking, the exchange under the
+            // lock consumes it before the worker can go to sleep.
+            const auto sent = [&] { return ready.load(std::memory_order_acquire) == Signal::direct; };
+            if (poll && shortWait(sent)) {
+                ready.store(Signal::empty, std::memory_order_relaxed);
+            } else {
                 std::unique_lock<std::mutex> lock(mutex);
-                start.wait(lock, sent);
+                sleeping = true;
+                // A notification can outlive a dispatch the caller
+                // reclaimed. Consult the current signal before reading
+                // the request pointer, even on a delayed wakeup.
+                while (ready.exchange(Signal::empty, std::memory_order_acquire) == Signal::empty)
+                    start.wait(lock);
+                sleeping = false;
             }
-            ready.store(false, std::memory_order_relaxed);
             return request;
         }
     };
@@ -167,9 +191,22 @@ struct WorkerPool {
         const auto parts = active * (std::min)(Index{8}, available / active);
         Dispatch work(job, rows, width, parts, active);
         remaining.store(active-1, std::memory_order_relaxed);
-        for (Index i = 1; i < active; ++i) workers[i].post(&work);
+        bool hadSleepers = false;
+        for (Index i = 1; i < active; ++i)
+            if (workers[i].post(&work)) hadSleepers = true;
         execute(workers.front(), work, 0);
         const auto done = [&] { return remaining.load(std::memory_order_acquire) == 0; };
+        // The caller finished its own work. Check the last worker
+        // posted first. Reuse its original scratch and error record
+        // so an unstarted chunk has exactly the same completion rules.
+        if (hadSleepers && !done()) {
+            for (Index i = active; i-- > 1;) {
+                if (workers[i].reclaim()) {
+                    execute(workers[i], work, i);
+                    remaining.fetch_sub(1, std::memory_order_acq_rel);
+                }
+            }
+        }
         if (!shortWait(done)) {
             std::unique_lock<std::mutex> lock(mutex);
             complete.wait(lock, done);

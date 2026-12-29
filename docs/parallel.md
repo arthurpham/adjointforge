@@ -35,9 +35,9 @@ For price-only requests, construct
 the evaluator with `af::WorkspaceMode::valuesOnly` as its third argument.
 
 For SIMD batch, JVP and HVP plans, construction allocates the numeric
-buffers. Each participating worker initializes its own scratch on first
-use. This can leave pages for idle workers outside the resident set and
-lets the OS place fresh pages near the processor running the worker.
+buffers. The thread that first uses a workspace initializes its scratch.
+This can leave pages for idle workers outside the resident set and
+lets the OS place fresh pages near the processor doing the work.
 Allocator reuse and OS policy affect both. Keep the full
 `workspaceBytes()` budget even if the first batch is small. A worker
 retains its pages for reuse.
@@ -57,8 +57,11 @@ the same row-major layout and optional gradient output index as
 [ordinary batches](batch.md).
 
 The caller starts the first chunk. Only participating threads receive
-a wake-up. After their first chunks, workers can take more work from
-the same batch, which helps when some rows are more expensive. A batch
+a request. An awake worker can take it directly. If a worker is still
+asleep when the caller finishes its own work, the caller can claim that
+pending chunk and use its assigned workspace. Once the worker has
+claimed the request it runs to completion. Workers can take more work
+from the same batch, which helps when some rows are more expensive. A batch
 has at most eight chunks per active worker on average, with at least the
 rounded minimum per chunk when running in parallel. Keep callbacks safe
 for concurrent use and independent of which worker handles each row.
@@ -69,7 +72,9 @@ The caller uses the same bounded wait for completion. This can spend
 some CPU time to reduce latency on repeated short requests. Benchmark
 with the intended application load, including competing threads. The
 [worker benchmark](../benchmarks/workers.md) isolates dispatch and
-uneven row costs.
+uneven row costs. The separate [burst benchmark](../benchmarks/workers.md#requests-after-an-idle-gap)
+compares the first request after a short pause and the next seven
+requests. Check both cases when tuning a service.
 
 Use the [parallel benchmark](../benchmarks/parallel.md) to tune both the
 count and the minimum on your production CPU. When the application already

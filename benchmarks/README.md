@@ -28,6 +28,10 @@ With Visual Studio, add `-A Win32` or `-A x64` to the configure command.
 Use separate build directories for each target. To measure only interpreted
 backends, configure with `-DADJOINTFORGE_ENABLE_JIT=OFF`.
 
+The separate [burst benchmark](workers.md#requests-after-an-idle-gap) measures
+the first request after a pause and the next seven. Run it individually
+to see median, 95th and 99th percentile latency on the target system.
+
 The [regression tracker](tracking.md) records medians and speedups for
 log-return options, sparse issuer curves, compact projections and custom
 option rules. It also tracks graph preparation, archive sizes, cold cache
