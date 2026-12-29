@@ -1,4 +1,6 @@
 #include <adjointforge/adjointforge.hpp>
+#include <adjointforge/custom.hpp>
+#include <adjointforge/serialization.hpp>
 #include <adjointforge/optimize.hpp>
 #include <cmath>
 #include <stdexcept>
@@ -50,6 +52,61 @@ void repeated_expressions() {
           "Duplicate outputs or unused input lost");
 }
 
+void long_chain() {
+    // All operations are distinct. Include a later input that has no users.
+    af::Recorder r;
+    auto x = r.input(), total = x;
+    constexpr int steps = 65539;
+    for (int i = 0; i < steps; ++i) total += x;
+    auto unused = r.input();
+    const auto f = r.finalize({total, -0.0, total, unused});
+    const auto g = af::optimize(f);
+    check(af::serialize(f) == af::serialize(g), "Distinct operations changed");
+    auto w = g.createWorkspace();
+    w.setInputs({2, -3});
+    g.forward(w);
+    g.reverse(w, {2, 0, -1, 0});
+    check(w.value() == 2*(steps + 1) && w.gradient(0) == steps + 1 && w.gradient(1) == 0,
+          "Deep optimization or remapping failure");
+}
+
+void separated_constants() {
+    int calls = 0;
+    const af::CustomUnary twice([&](double v) { ++calls; return 2*v; },
+                                [](double) { return 2.; });
+    af::Recorder r;
+    auto x = r.input();
+    const auto one = r.constant(1);
+    const auto two = twice(one);
+    auto result = two*x;
+    // Keep an early computed literal across a long span of active nodes.
+    for (int i = 0; i < 8192; ++i) result += x;
+    auto sum = two;
+    for (int i = 0; i < 1025; ++i) sum += one;
+    const auto scale = af::fma(sum, two, -one);
+    const auto repeated = af::select(one < two, scale, -one);
+    const auto original = r.finalize({result, two*x, scale*x, repeated*x, 2053*x, -0.0});
+    const auto g = af::optimize(original);
+    check(calls == 1 && g.customFunctionCount() == 0, "A constant callback must fold only once");
+    // Input, two constants, two products, the chain of adds and negative zero.
+    check(g.nodeCount() == 8198, "Unexpected repeated or dead expression");
+    const auto saved = af::serialize(g);
+    check(saved == af::serialize(af::optimize(af::deserialize(saved))), "Unstable canonical graph");
+    auto w = g.createWorkspace();
+    w.setInputs({3});
+    g.forward(w);
+    g.reverse(w, {1, -1, 3, 5, -4, 0});
+    check(w.value(0) == 8194*3 && w.value(1) == 6 && w.value(2) == 2053*3 &&
+          w.value(2) == w.value(3) && w.value(3) == w.value(4) && std::signbit(w.value(5)) &&
+          w.gradient(0) == 8192 + 4*2053, "Folded constants or repeated products");
+    check(calls == 1, "Folded callback executed during replay");
+
+    af::Recorder inputs;
+    const auto first = inputs.input();
+    (void)inputs.input();
+    check(af::optimize(inputs.finalize({first, first})).nodeCount() == 2, "All-input graph");
+}
+
 void ordered_operands() {
     af::Recorder r;
     auto x = r.input();
@@ -92,6 +149,8 @@ void constants() {
 
 int main() {
     repeated_expressions();
+    long_chain();
+    separated_constants();
     ordered_operands();
     constants();
 }

@@ -78,13 +78,11 @@ void measure(const char* operation, std::size_t samples, double factor, std::siz
     std::cout << operation << ' ' << nodes << ' ' << peak << ' ' << std::fixed
               << std::setprecision(3) << times[samples/2] << '\n';
     // The smoke test checks storage only. Timing varies across machines.
-    if (samples == 1 && budget && peak > budget + 16384)
+    if (samples == 1 && peak > budget + 16384)
         throw std::runtime_error("Graph preparation exceeded its heap budget");
 }
 
-void run(bool smoke) {
-    const std::size_t samples = smoke ? 1 : 5;
-    const std::size_t steps = smoke ? 8192 : 262144;
+void repeated(std::size_t steps, std::size_t samples) {
     const double factor = static_cast<double>(steps + 1);
     af::Recorder r;
     const auto x = r.input();
@@ -93,15 +91,47 @@ void run(bool smoke) {
     for (std::size_t i = 0; i < steps; ++i) y += x * scale;
     (void)r.input(); // The second input stays in the signature even when unused.
     const std::size_t nodes = 2*steps + 6;
-    std::cout << "Graph preparation, steps " << steps
-              << "\nOperation ResultNodes PeakAdditionalBytes MedianMs\n";
     auto snapshot = [&] { return r.finalize({y, -0.0, y}); };
     measure("Snapshot", samples, factor, nodes, 28*nodes, snapshot);
     measure("Prefix", samples, 1, 3, 512, [&] { return r.finalize({x, -0.0, x}); });
     const auto f = snapshot();
     const auto archive = af::serialize(f);
     measure("Load", samples, factor, nodes, 24*nodes, [&] { return af::deserialize(archive); });
-    measure("Optimize", samples, factor, steps + 5, 0, [&] { return af::optimize(f); });
+    measure("Optimize", samples, factor, steps + 5, 17*nodes, [&] { return af::optimize(f); });
+}
+
+void unique(std::size_t steps, std::size_t samples) {
+    af::Recorder r;
+    const auto x = r.input();
+    (void)r.input();
+    auto y = x;
+    for (std::size_t i = 0; i < steps; ++i) y += x;
+    const auto f = r.finalize({y, -0.0, y});
+    measure("Unique", samples, static_cast<double>(steps + 1), steps + 3, 29*f.nodeCount(),
+            [&] { return af::optimize(f); });
+}
+
+void constants(std::size_t steps, std::size_t samples) {
+    af::Recorder r;
+    const auto x = r.input();
+    (void)r.input();
+    const auto one = r.constant(1);
+    auto scale = one;
+    for (std::size_t i = 0; i < steps; ++i) scale += one;
+    const auto y = x * scale;
+    const auto f = r.finalize({y, -0.0, y});
+    measure("Constants", samples, static_cast<double>(steps + 1), 5, 19*f.nodeCount(),
+            [&] { return af::optimize(f); });
+}
+
+void run(bool smoke) {
+    const std::size_t samples = smoke ? 1 : 5;
+    const std::size_t steps = smoke ? 8192 : 262144;
+    std::cout << "Graph preparation, steps " << steps
+              << "\nOperation ResultNodes PeakAdditionalBytes MedianMs\n";
+    repeated(steps, samples);
+    unique(steps, samples);
+    constants(steps, samples);
 }
 } // namespace
 
