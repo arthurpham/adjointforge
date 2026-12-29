@@ -44,6 +44,7 @@ binary rebuilds and saved graphs. Pin the source revision when integrating a mod
   [checkpointed gradients and Hessian-vector products](docs/checkpoint.md),
   [dense derivative matrices](docs/checkpoint.md#dense-matrices),
   [worker pools](docs/parallel.md#large-graphs) and a [large projection benchmark](benchmarks/compact.md)
+- [Ten-million-node payment projection](docs/large_graph.md) with a custom loss and independent derivative checks
 - [Graph optimization](docs/optimization.md) and [performance measurement](benchmarks/README.md)
 
 ## Use one calculation for pricing and risk

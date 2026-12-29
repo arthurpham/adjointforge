@@ -104,6 +104,8 @@ a pricing interface that accepts ordinary doubles.
 - Exercise the actual production compiler flags, thread pool, cache eviction,
   invalid inputs and fallback path. Keep IEEE floating-point checks enabled.
   Verify that large graphs fit the smallest deployment's address space.
+  The [large projection example](large_graph.md) shows how to budget
+  for the recording, plans and workspaces separately.
 - Measure cold recording, warm valuation, gradients, peak process memory and
   tail latency separately on the deployment hardware. Compare with the
   existing implementation. The [included benchmark](../benchmarks/README.md)
@@ -112,8 +114,8 @@ a pricing interface that accepts ordinary doubles.
   Investigate differences before switching downstream consumers. Retain the
   ability to revert to the old calculation.
 
-The engine supports first-order sensitivities and optional
-[SIMD batch execution](acceleration.md). It cannot trace an
-arbitrary compiled pricing function or differentiate a call into an opaque
-external solver. Rework the numerical path that needs differentiation or
-keep a separately validated derivative for that boundary.
+The engine supports first and [second derivatives](second_order.md) and
+optional [SIMD batch execution](acceleration.md). For an existing compiled
+routine or solver, supply [local derivatives](custom.md) or record the
+numerical path that needs differentiation. Validate this boundary
+separately before enabling it in production.
