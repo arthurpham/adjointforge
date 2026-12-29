@@ -110,8 +110,9 @@ struct FullSparseState final : ParallelSparseState {
         SparseJacobian plan;
 
         void evaluateRange(Buffer& scratch, const Request& job, Index begin, Index end) const {
-            // The first partition runs on the caller in its scalar workspace.
-            auto& adjoints = begin == 0 ? job.callerAdjoints : scratch;
+            // Only the caller has empty private scratch. It can take later
+            // chunks after the first one without allocating a second buffer.
+            auto& adjoints = scratch.empty() ? job.callerAdjoints : scratch;
             plan.reverseRange(job.primal, adjoints, job.entries, begin, end);
         }
     };
@@ -153,10 +154,11 @@ struct CheckpointSparseState final : ParallelSparseState {
         CheckpointPlan checkpoint;
 
         void evaluateRange(Scratch& scratch, const Request& job, Index begin, Index end) const {
-            auto& live = begin ? scratch.live : job.callerLive;
+            const bool caller = scratch.live.empty();
+            auto& live = caller ? job.callerLive : scratch.live;
             // A single block remains read-only. For several blocks the
             // caller owns the last resident one and all others recompute.
-            auto* local = begin && checkpoint.blockCount() > 1 ? scratch.local.data() : job.callerLocal;
+            auto* local = !caller && checkpoint.blockCount() > 1 ? scratch.local.data() : job.callerLocal;
             plan.checkpointRange(checkpoint, job.boundaries, job.inputs, live, local, job.entries,
                                  begin, end);
         }

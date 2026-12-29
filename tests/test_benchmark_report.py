@@ -161,6 +161,17 @@ REPEATED_ROWS = """Payment Direction Loss Gradient HVP
 1.5 0.5 0.722636712084 1.063698553788 0.391432719377
 1.625 0.75 0.861715167548 1.161556733632 0.587149079065
 1.75 1 1.013025895492 1.259414913476 0.782865438754"""
+WORKERS = """Worker dispatch, samples 7
+Case Rows Workers Calls Median_us
+Partial 64 1 4096 1.0
+Partial 64 4 4096 1.2
+Full 128 1 4096 2.0
+Full 128 4 4096 1.4
+Skew 8192 1 16 615.5
+Skew 8192 4 16 307.75
+Group plan, SSE2 JIT
+Groups 262144 1 16 3300
+Groups 262144 4 16 1100"""
 REVERSE = """Packed reverse, SSE2 JIT, rows 4096, nodes 8195, samples 7
 Shared map bytes 32780, code bytes 465000
 Workers Workspace_bytes Median_ms Total
@@ -355,11 +366,11 @@ Interleaved 524294 2097432 5.603"""
         self.assertEqual(current["speedups"]["transfer/ordered_ms"], 2)
         self.assertEqual(current["bytes"]["transfer/interleaved_peak"], 2097432)
         complete = "\n".join((ENVIRONMENT, log, MATRICES, SPARSE_PROJECTION, MIDPOINT, MID_HESSIAN,
-                              SPARSE_PLANNING, REPEATED, REDUCTION, AGGREGATION, REVERSE))
+                              SPARSE_PLANNING, REPEATED, REDUCTION, AGGREGATION, REVERSE, WORKERS))
         tracker.report(complete, PLATFORM, "current", require_extended=True)
         for incomplete in (complete.replace(ENVIRONMENT, ""), complete.replace(REPEATED, ""),
                            complete.replace(block, ""), complete.replace(MATRICES, ""),
-                           complete.replace(REVERSE, ""),
+                           complete.replace(REVERSE, ""), complete.replace(WORKERS, ""),
                            complete.replace(REDUCTION, ""), complete.replace(AGGREGATION, ""),
                            complete.replace(MIDPOINT, ""), complete.replace(SPARSE_PLANNING, ""),
                            complete.replace(SPARSE_PROJECTION, ""), complete.replace(MID_HESSIAN, "")):
@@ -370,6 +381,20 @@ Interleaved 524294 2097432 5.603"""
             with self.assertRaises(ValueError):
                 report(invalid)
         del current["bytes"]["transfer/ordered_peak"]
+        with self.assertRaises(ValueError):
+            report(log, current)
+
+    def test_worker_dispatch(self):
+        log = LOG + WORKERS
+        current = report(log, report())
+        self.assertEqual(len(current["comparison"]["added"]), 8)
+        self.assertEqual(current["speedups"]["workers/SSE2/JIT/groups/pool_4_us"], 3)
+        self.assertEqual(current["speedups"]["workers/scalar/interpreted/skew/pool_4_us"], 2)
+        for old, new in (("128", "127"), ("4096", "16"), ("64 4", "64 1"), ("SSE2", "AVX2"),
+                         ("samples 7", "samples 1"), ("615.5", "nan"), ("1100", "0")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                report(LOG + WORKERS.replace(old, new, 1))
+        del current["times"]["workers/scalar/interpreted/skew/pool_4_us"]
         with self.assertRaises(ValueError):
             report(log, current)
 

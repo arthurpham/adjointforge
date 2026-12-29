@@ -36,10 +36,25 @@ the evaluator with `af::WorkspaceMode::valuesOnly` as its third argument.
 
 The optional fourth argument sets a positive minimum number of rows per
 worker, defaulting to 256. The evaluator rounds this up to a whole SIMD
-block and keeps small batches on the caller. It splits whole blocks into
-contiguous ranges and assigns the final partial block to the last worker.
-The result uses the same row-major layout and optional gradient output
-index as [ordinary batches](batch.md).
+block and keeps small batches on the caller. It assigns contiguous chunks
+of whole blocks, with any scalar tail in the final chunk. The result uses
+the same row-major layout and optional gradient output index as
+[ordinary batches](batch.md).
+
+The caller starts the first chunk. Only participating threads receive
+a wake-up. After their first chunks, workers can take more work from
+the same batch, which helps when some rows are more expensive. A batch
+has at most eight chunks per active worker on average, with at least the
+rounded minimum per chunk when running in parallel. Keep callbacks safe
+for concurrent use and independent of which worker handles each row.
+
+Between calls, x86 workers briefly poll for a new request using up to
+512 processor pause instructions, then sleep on a condition variable.
+The caller uses the same bounded wait for completion. This can spend
+some CPU time to reduce latency on repeated short requests. Benchmark
+with the intended application load, including competing threads. The
+[worker benchmark](../benchmarks/workers.md) isolates dispatch and
+uneven row costs.
 
 Use the [parallel benchmark](../benchmarks/parallel.md) to tune both the
 count and the minimum on your production CPU. When the application already
@@ -148,7 +163,9 @@ Use `ParallelSparseJacobian` when a [sparse Jacobian](sparse.md) has
 enough reverse sweeps to keep several cores busy at a single input point.
 Link `AdjointForge::Acceleration`. The caller computes all forward values
 once. Workers read these values and run separate groups of reverse sweeps,
-each writing its own CSR rows directly into the result.
+each writing its own CSR rows directly into the result. Workers can take
+additional chunks of sweeps as they finish. The caller owns sweep zero
+and reuses its prepared buffers for any later chunks.
 
 ```cpp
 #include <adjointforge/parallel.hpp>

@@ -2,34 +2,93 @@
 
 #include <adjointforge/batch.hpp>
 #include <algorithm>
+#include <atomic>
 #include <condition_variable>
+#include <deque>
 #include <exception>
 #include <mutex>
 #include <thread>
 #include <utility>
 #include <vector>
 
+#if defined(_MSC_VER) && (defined(_M_IX86) || defined(_M_X64))
+#include <intrin.h>
+#endif
+
 namespace adjointforge::detail {
+
+// Keep a short handoff between back-to-back calls in user space. A PAUSE
+// is a processor hint, never a synchronization operation. Fall back to the
+// condition variable immediately on targets without this instruction.
+template<class Ready>
+inline bool shortWait(Ready ready) noexcept {
+    for (unsigned i = 0; i < 512; ++i) {
+        if (ready()) return true;
+#if defined(_MSC_VER) && (defined(_M_IX86) || defined(_M_X64))
+        _mm_pause();
+#elif (defined(__i386__) || defined(__x86_64__)) && (defined(__GNUC__) || defined(__clang__))
+        __builtin_ia32_pause();
+#else
+        break;
+#endif
+    }
+    return false;
+}
 
 template<class Model, class Scratch, class Job>
 struct WorkerPool {
-    struct Worker {
+    struct Dispatch {
+        const Job& job;
+        Index rows, width, parts, blocks, extra;
+        bool split;
+        // Only the remaining chunks compete for this counter. The
+        // caller always owns chunk zero, including sparse color zero.
+        alignas(64) std::atomic<Index> next;
+
+        Dispatch(const Job& request, Index n, Index lanes, Index count, Index active)
+            : job(request), rows(n), width(lanes), parts(count), blocks(n / lanes / count),
+              extra(n / lanes % count), split(count != active), next(active) {}
+    };
+
+    struct alignas(64) Worker {
         Scratch scratch;
         Index begin = 0, end = 0;
         std::exception_ptr error;
-        bool ready = false;
+        std::mutex mutex;
+        std::condition_variable start;
+        std::atomic<bool> ready{false};
+        Dispatch* request = nullptr;
         explicit Worker(Scratch w) : scratch(std::move(w)) {}
+
+        // Each worker has a single publisher. A new request cannot arrive
+        // until completion of the previous call. Null requests stop the pool.
+        void post(Dispatch* work) {
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                request = work;
+                ready.store(true, std::memory_order_release);
+            }
+            start.notify_one();
+        }
+
+        Dispatch* take(bool poll) {
+            const auto sent = [&] { return ready.load(std::memory_order_acquire); };
+            if (!poll || !shortWait(sent)) {
+                std::unique_lock<std::mutex> lock(mutex);
+                start.wait(lock, sent);
+            }
+            ready.store(false, std::memory_order_relaxed);
+            return request;
+        }
     };
 
     const Model model;
     const Index grain;
-    std::vector<Worker> workers;
+    std::deque<Worker> workers;
     std::vector<std::thread> threads;
     std::mutex calls, mutex;
-    std::condition_variable start, complete;
-    bool stopping = false;
-    const Job* current = nullptr;
-    Index remaining = 0;
+    std::condition_variable complete;
+    std::atomic<Index> remaining{0};
 
     template<class Create>
     WorkerPool(const Model& a, Index count, Index minimumRows, Create create)
@@ -38,12 +97,11 @@ struct WorkerPool {
         if (!count) throw std::invalid_argument("At least one worker is required");
         // Prepare all workspaces before starting any thread. Keep their
         // addresses stable, including while unwinding partial construction.
-        workers.reserve(count);
         threads.reserve(count - 1);
         for (Index i = 0; i < count; ++i) workers.emplace_back(create(i));
         try {
             for (Index i = 1; i < count; ++i)
-                threads.emplace_back([this, i] { loop(workers[i]); });
+                threads.emplace_back([this, i] { loop(workers[i], i); });
         } catch (...) {
             stop();
             throw;
@@ -53,34 +111,43 @@ struct WorkerPool {
     ~WorkerPool() { stop(); }
 
     void stop() noexcept {
-        {
-            std::lock_guard<std::mutex> lock(mutex);
-            stopping = true;
-        }
-        start.notify_all();
+        for (Index i = 0; i < threads.size(); ++i) workers[i+1].post(nullptr);
         for (auto& thread : threads) thread.join();
     }
 
-    void execute(Worker& worker, const Job& job) noexcept {
+    void execute(Worker& worker, Dispatch& work, Index part) noexcept {
         worker.error = nullptr;
         try {
-            model.evaluateRange(worker.scratch, job, worker.begin, worker.end);
+            do {
+                // All full blocks are indivisible. Form offsets only from
+                // products bounded by rows, including on 32-bit hosts.
+                const auto begin = part * work.blocks + (std::min)(part, work.extra);
+                const auto count = work.blocks + (part < work.extra);
+                worker.begin = begin * work.width;
+                worker.end = part + 1 == work.parts ? work.rows : (begin + count) * work.width;
+                model.evaluateRange(worker.scratch, work.job, worker.begin, worker.end);
+                if (!work.split) break;
+                part = work.next.fetch_add(1, std::memory_order_relaxed);
+            } while (part < work.parts);
         } catch (...) {
+            // Earlier chunks have all been assigned. Let them finish to
+            // establish the first failing row, even on a later worker.
+            work.next.store(work.parts, std::memory_order_relaxed);
             worker.error = std::current_exception();
         }
     }
 
-    void loop(Worker& worker) {
-        std::unique_lock<std::mutex> lock(mutex);
-        for (;;) {
-            start.wait(lock, [&] { return stopping || worker.ready; });
-            if (stopping) return;
-            worker.ready = false;
-            const Job& job = *current;
-            lock.unlock();
-            execute(worker, job);
-            lock.lock();
-            if (--remaining == 0) complete.notify_one();
+    void loop(Worker& worker, Index id) {
+        bool poll = false;
+        while (auto* work = worker.take(poll)) {
+            execute(worker, *work, id);
+            // The release sequence publishes all worker results to the
+            // caller. No access to this dispatch is allowed afterwards.
+            if (remaining.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+                std::lock_guard<std::mutex> lock(mutex);
+                complete.notify_one();
+            }
+            poll = true;
         }
     }
 
@@ -88,42 +155,32 @@ struct WorkerPool {
     // Wait for every partition before reporting any worker's error.
     const Worker* dispatch(const Job& job, Index rows, Index width) {
         const auto blocks = rows / width;
-        // Round the requested grain up to a whole vector without adding
-        // width - 1 to an arbitrary size_t supplied by the caller.
         const auto blocksPerWorker = 1 + (grain - 1) / width;
-        const auto active = (std::min)(workers.size(), blocks / blocksPerWorker);
+        const auto available = blocks / blocksPerWorker;
+        const auto active = (std::min)(workers.size(), available);
         if (active <= 1) {
             model.evaluateRange(workers.front().scratch, job, 0, rows);
             return nullptr;
         }
 
-        // Divide whole SIMD blocks, leaving at most one scalar tail. Avoid
-        // multiplying rows by a worker index, which could overflow on Win32.
-        {
-            std::lock_guard<std::mutex> lock(mutex);
-            current = &job;
-            remaining = active - 1;
-            Index begin = 0;
-            for (Index i = 0; i < active; ++i) {
-                auto& w = workers[i];
-                const auto count = blocks / active + (i < blocks % active ? 1u : 0u);
-                w.begin = begin;
-                w.end = i + 1 == active ? rows : begin + count * width;
-                w.ready = i != 0;
-                begin = w.end;
-            }
-        }
-        start.notify_all();
-        execute(workers.front(), job);
-        {
+        // Bound coordination cost and keep every chunk at least one grain.
+        const auto parts = active * (std::min)(Index{8}, available / active);
+        Dispatch work(job, rows, width, parts, active);
+        remaining.store(active-1, std::memory_order_relaxed);
+        for (Index i = 1; i < active; ++i) workers[i].post(&work);
+        execute(workers.front(), work, 0);
+        const auto done = [&] { return remaining.load(std::memory_order_acquire) == 0; };
+        if (!shortWait(done)) {
             std::unique_lock<std::mutex> lock(mutex);
-            complete.wait(lock, [&] { return remaining == 0; });
-            current = nullptr;
+            complete.wait(lock, done);
         }
 
-        for (Index i = 0; i < active; ++i)
-            if (workers[i].error) return &workers[i];
-        return nullptr;
+        const Worker* first = nullptr;
+        for (Index i = 0; i < active; ++i) {
+            const auto& w = workers[i];
+            if (w.error && (!first || w.begin < first->begin)) first = &w;
+        }
+        return first;
     }
 
     void evaluate(const Job& job);
