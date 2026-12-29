@@ -131,6 +131,63 @@ void measure(const af::Function& f, af::Backend backend, bool mixed, const char*
               << median << ' ' << 1000.0*median/static_cast<double>(f.nodeCount()) << '\n';
 }
 
+struct Plans {
+    af::HvpAccelerator hvp;
+    af::Accelerator reverse;
+    af::JvpAccelerator forward;
+
+    Plans(const af::Function& f, af::Backend backend, bool shared)
+        : hvp(f, backend, af::Compilation::jit),
+          reverse(shared ? hvp.firstOrder() : af::Accelerator(f, backend, af::Compilation::jit)),
+          forward(shared ? hvp.jvp() : af::JvpAccelerator(f, backend, af::Compilation::jit)) {}
+
+    void check(const Cases& cases) const {
+        validate(hvp, cases);
+        validate(reverse, cases);
+        validate(forward, cases);
+    }
+
+    Index bytes(bool shared) const {
+        if (!hvp.compiled() || !reverse.compiled() || !forward.compiled()) return 0;
+        return hvp.codeBytes() + (shared ? 0 : reverse.codeBytes() + forward.codeBytes());
+    }
+};
+
+void group(const af::Function& f, af::Backend backend, bool mixed, const Cases& cases, Index samples) {
+    std::array<Index, 2> bytes{};
+    std::array<Data, 2> us{Data(samples), Data(samples)};
+    std::cout << (mixed ? "Mixed" : "Arithmetic") << ' ' << af::backendName(backend);
+    for (bool shared : {false, true}) {
+        const Plans warm(f, backend, shared);
+        warm.check(cases);
+        bytes[shared] = warm.bytes(shared);
+        if (!bytes[shared]) {
+#ifdef AF_EXPECT_JIT
+            throw std::runtime_error("Expected shared native compilation");
+#else
+            std::cout << " skipped (native code unavailable)\n";
+            return;
+#endif
+        }
+    }
+    for (Index i = 0; i < samples; ++i) {
+        for (Index j = 0; j < 2; ++j) {
+            const bool shared = (i+j)%2 != 0;
+            const auto start = Clock::now();
+            const Plans plans(f, backend, shared);
+            const auto stop = Clock::now();
+            us[shared][i] = std::chrono::duration<double, std::micro>(stop-start).count();
+            if (plans.bytes(shared) != bytes[shared])
+                throw std::runtime_error("Shared plan size mismatch");
+            if (i + 1 == samples) plans.check(cases);
+        }
+    }
+    if (bytes[1] >= bytes[0]) throw std::runtime_error("Native code was not shared");
+    for (auto& times : us) std::sort(times.begin(), times.end());
+    std::cout << ' ' << bytes[0] << ' ' << bytes[1] << ' ' << std::fixed << std::setprecision(2)
+              << us[0][samples/2] << ' ' << us[1][samples/2] << '\n';
+}
+
 void run(bool smoke) {
     const Index steps = smoke ? 129 : 8192, samples = smoke ? 1 : 7;
     std::cout << "JIT construction, steps " << steps << ", samples " << samples
@@ -144,6 +201,14 @@ void run(bool smoke) {
             measure<af::JvpAccelerator>(f, target, mixed, "JVP", cases, samples);
             measure<af::HvpAccelerator>(f, target, mixed, "HVP", cases, samples);
         }
+    }
+    std::cout << "Shared JIT preparation, steps " << steps << ", samples " << samples
+              << "\nModel Backend SeparateBytes SharedBytes SeparateUs SharedUs\n";
+    for (bool mixed : {false, true}) {
+        const auto f = model(steps, mixed);
+        const Cases cases(steps, mixed);
+        for (auto target : {af::Backend::sse2, af::Backend::avx2, af::Backend::avx512})
+            if (af::isAvailable(target)) group(f, target, mixed, cases, samples);
     }
 }
 } // namespace

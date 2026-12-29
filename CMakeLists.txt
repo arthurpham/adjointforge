@@ -135,6 +135,8 @@ if(BUILD_TESTING)
         target_link_libraries(tiles PRIVATE AdjointForge::Acceleration)
         adjointforge_add_test(plan_cache tests/cache.cpp)
         target_link_libraries(plan_cache PRIVATE AdjointForge::Acceleration)
+        adjointforge_add_test(shared_sweeps tests/shared_sweeps.cpp)
+        target_link_libraries(shared_sweeps PRIVATE AdjointForge::Acceleration)
         adjointforge_add_test(hvp_cache tests/hvp_cache.cpp)
         target_link_libraries(hvp_cache PRIVATE AdjointForge::Acceleration)
         set_tests_properties(plan_cache hvp_cache PROPERTIES TIMEOUT 90)
@@ -168,7 +170,7 @@ if(BUILD_TESTING)
         set_tests_properties(concurrency_stress PROPERTIES TIMEOUT 90)
         set(concurrency_tests
             replay checkpoint compact compact_jvp custom_acceleration second_order sparse
-            hvp_contract plan_cache hvp_cache
+            hvp_contract plan_cache hvp_cache shared_sweeps
             parallel_compact parallel_batch parallel_hvp parallel_sparse jvp_batch jit concurrency_stress)
         set_tests_properties(${concurrency_tests} PROPERTIES LABELS concurrency)
         add_custom_target(adjointforge_concurrency_tests DEPENDS ${concurrency_tests})

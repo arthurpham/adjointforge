@@ -16,7 +16,7 @@ Bytes recordPortfolio() {
 
 struct Portfolio::Impl {
     af::Function function;
-    af::AcceleratorCache plans{2};
+    af::AcceleratorCache plans{1};
     explicit Impl(const Bytes& data)
         : function(af::deserialize(data, {1000, 3, 1, 20000})) {
         if (function.inputCount() != 3 || function.outputCount() != 1)
@@ -25,15 +25,15 @@ struct Portfolio::Impl {
 };
 
 struct Session::Impl {
+    af::HvpAccelerator hvp;
     af::Accelerator plan;
     af::BatchWorkspace batch;
-    af::HvpAccelerator hvp;
     af::HvpWorkspace scratch;
 
     Impl(const af::Function& f, af::AcceleratorCache& cache)
-        : plan(cache.get(f, af::Backend::automatic, af::Compilation::jit)),
+        : hvp(cache.getHvp(f, af::Backend::automatic, af::Compilation::jit)),
+          plan(hvp.firstOrder()),
           batch(plan.createWorkspace()),
-          hvp(cache.getHvp(f, af::Backend::automatic, af::Compilation::jit)),
           scratch(hvp.createWorkspace()) {}
 };
 
