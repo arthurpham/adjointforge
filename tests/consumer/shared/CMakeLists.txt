@@ -1,0 +1,26 @@
+add_library(cost_engine SHARED cost.cpp)
+target_compile_features(cost_engine PRIVATE cxx_std_17)
+target_compile_definitions(cost_engine PRIVATE COST_IMPLEMENTATION=1)
+set_target_properties(cost_engine PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+if(TARGET AdjointForge::Acceleration)
+    target_compile_definitions(cost_engine PRIVATE COST_ACCELERATION=1)
+    target_link_libraries(cost_engine PRIVATE AdjointForge::Acceleration)
+else()
+    target_link_libraries(cost_engine PRIVATE AdjointForge::AdjointForge)
+endif()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # Hide the implementation, including symbols from any static archives.
+    set(exports "${CMAKE_CURRENT_SOURCE_DIR}/cost.map")
+    target_link_options(cost_engine PRIVATE "LINKER:--version-script=${exports}")
+    set_property(TARGET cost_engine APPEND PROPERTY LINK_DEPENDS "${exports}")
+endif()
+
+# The caller uses only the host's public header and the shared library.
+add_executable(shared_consumer verify.cpp)
+target_compile_features(shared_consumer PRIVATE cxx_std_17)
+target_link_libraries(shared_consumer PRIVATE cost_engine)
+if(DEFINED EXPECT_JIT)
+    target_compile_definitions(shared_consumer PRIVATE EXPECT_JIT=$<BOOL:${EXPECT_JIT}>)
+endif()
+add_test(NAME shared_consumer COMMAND shared_consumer)

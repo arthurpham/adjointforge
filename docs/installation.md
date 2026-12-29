@@ -86,6 +86,10 @@ read-only function and a thread-local workspace for repeated synchronous calls.
 Use separate workspaces for concurrent or reentrant calls, including nested
 requests on the same thread. A pool can bound memory when there are many threads.
 
+The [shared library example](../tests/consumer/shared/README.md) keeps
+the graph and its workspace inside a DLL or shared object. The caller
+owns the input and result buffers and checks a status code.
+
 ## Build a portable ZIP
 
 With CMake and CPack installed, run the following from the source directory.
