@@ -62,6 +62,55 @@ scaled products. Callbacks still need to supply finite partials of their
 own. See the [Black option example](../examples/custom_option.hpp)
 for a rule with a captured strike.
 
+## Check a rule before integration
+
+The [C++17 example](../examples/check_derivatives.cpp) checks the Black
+call at three forwards. It prints each supplied partial, estimates from
+two step sizes and a verdict. The [helper](../examples/check_derivatives.hpp)
+is example code you can adapt in your own test suite. It works with a
+recorded function of one or two inputs and one output.
+
+```sh
+cmake -S . -B build -DADJOINTFORGE_BUILD_EXAMPLES=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release --target adjointforge_check_option
+./build/adjointforge_check_option
+```
+
+With Visual Studio, run `.\build\Release\adjointforge_check_option.exe`.
+To test another rule, record it as the only operation. Choose a smooth
+point and an absolute bump in each argument's units. With the unary
+`model` from the first example, include `"check_derivatives.hpp"` from
+the examples directory and use the following in your test.
+
+```cpp
+const auto check = derivative_check::inspect(model, {3.0}, {0.01});
+const auto dx = check.gradient[0].assess(1e-8, 1e-6);
+const auto dxx = check.hessian[0].assess(1e-7, 1e-6);
+```
+
+Pass `false` as the fourth argument to check only first derivatives.
+The example uses central differences of values alone. For the mixed
+partial it evaluates all four corners of a rectangle. It compares both
+off-diagonal entries of the row-major Hessian to this estimate.
+
+Set a separate absolute and relative tolerance per partial. The allowed
+error is `absolute + relative * abs(half_step_estimate)`.
+
+- `agree` means the supplied derivative and both step checks pass.
+- `mismatch` means the two estimates agree within tolerance but the
+  supplied derivative differs from the half-step estimate.
+- `unresolved` means the estimates differ too much, a calculation overflowed
+  or a roundoff estimate exceeds the tolerance. Try other steps, rescale
+  the inputs or use a closed-form reference. The example fails on either
+  a mismatch or an unresolved estimate.
+
+Bumps must be distinct, finite and inside the domain. Invalid step sizes
+and callback errors propagate as exceptions. The roundoff estimate is
+a heuristic. A pricing error shared by all evaluations, solver noise,
+symmetry at a kink or a branch change can mislead finite differences.
+Test the value independently, repeat at several points and check one-sided
+behavior separately at boundaries.
+
 ## Callback contract
 
 - Value and first derivative callbacks are mandatory. The final callback

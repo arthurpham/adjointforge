@@ -97,7 +97,9 @@ a pricing interface that accepts ordinary doubles.
   negative rates, close-to-expiry trades and scenarios near payoff boundaries.
   Set separate absolute and relative tolerances for values and each risk unit.
 - Compare smooth derivatives with closed-form references and centered bumps
-  at several step sizes. Keep random numbers fixed between valuations in a
+  at several step sizes. The [callback check](custom.md#check-a-rule-before-integration)
+  compares both gradient and Hessian entries with differences of values.
+  Keep random numbers fixed between valuations in a
   Monte Carlo model. A pathwise derivative alone can miss boundary effects
   for discontinuous payoffs. Review [branch conventions](selection.md) before
   relying on sensitivities at a kink.
