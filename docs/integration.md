@@ -17,6 +17,8 @@ host that loads several libraries into the same process.
 1. Link [the package](installation.md) privately. Keep the public inputs and
    results in existing host types. Avoid passing recorder handles, workspaces
    or STL containers across a DLL boundary between different C++ runtimes.
+   The [shared library example](../tests/consumer/shared/README.md) tests
+   this boundary with opaque sessions and caller-owned buffers.
 2. Template only the numerical part of the model. Use `T{}` for a zero
    accumulator and unqualified math calls with `using std::exp;`. Keep dates,
    calendars, indices, ownership and data loading outside the recording.

@@ -93,3 +93,5 @@ if(TARGET AdjointForge::Acceleration)
     endif()
     add_test(NAME accelerated_consumer COMMAND accelerated_consumer)
 endif()
+
+add_subdirectory(shared)
