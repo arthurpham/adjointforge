@@ -5,8 +5,8 @@
 The `adjointforge_measure` target builds and runs the [fused polynomial](fused.md),
 [log-return options](vector_math.md), [SIMD exponential](vector_exp.md), tuning, bond strip,
 Hessian-vector product, dense Hessian, [sparse Jacobian](sparse.md),
-[parallel issuer curves](parallel_sparse.md), compact replay and plan cache
-benchmarks in sequence. Each executable verifies results against its own
+[parallel issuer curves](parallel_sparse.md), compact replay, plan cache
+and [JIT construction](jit_compile.md) benchmarks in sequence. Each executable verifies results against its own
 reference before reporting success. Timings are informational. Use a
 quiet deployment host to compare backends and repeat runs to estimate
 variation.

@@ -1,0 +1,155 @@
+#include <adjointforge/acceleration.hpp>
+#include <adjointforge/hvp.hpp>
+#include <adjointforge/jvp.hpp>
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <iomanip>
+#include <iostream>
+#include <stdexcept>
+#include <string_view>
+#include <type_traits>
+#include <vector>
+
+namespace {
+namespace af = adjointforge;
+using Data = std::vector<double>;
+using Index = std::size_t;
+using Clock = std::chrono::steady_clock;
+constexpr Index rows = 9, inputs = 3;
+
+af::Function model(Index steps, bool mixed) {
+    af::Recorder r;
+    const auto a = r.input(), b = r.input();
+    auto y = r.input();
+    for (Index i = 0; i < steps; ++i) {
+        y = a*y + b;
+        if (mixed && i%4 == 3) y = af::log1p(y);
+    }
+    return r.finalize(y);
+}
+
+struct Cases {
+    Data x, d, values, tangents, gradients, products;
+
+    Cases(Index steps, bool mixed)
+        : x(rows*inputs), d(x.size()), values(rows), tangents(rows), gradients(x.size()), products(x.size()) {
+        for (Index i = 0; i < rows; ++i) {
+            const Index k = i*inputs;
+            const double a = x[k] = 0.992 + 0.0001*static_cast<double>(i);
+            const double b = x[k+1] = 0.0007;
+            double y = x[k+2] = 0.075;
+            const double da = d[k] = 0.01, db = d[k+1] = -0.0003;
+            double dy = d[k+2] = 0.002;
+            // Directly propagate all three first partials and their changes.
+            std::array<double, inputs> g{0,0,1}, h{};
+            for (Index j = 0; j < steps; ++j) {
+                for (Index m = 0; m < inputs; ++m) {
+                    h[m] = a*h[m] + da*g[m] + (m == 0 ? dy : 0.0);
+                    g[m] = a*g[m] + (m == 0 ? y : (m == 1 ? 1.0 : 0.0));
+                }
+                dy = a*dy + da*y + db;
+                y = a*y + b;
+                if (mixed && j%4 == 3) {
+                    const double factor = 1.0 / (1.0+y);
+                    dy *= factor;
+                    for (Index m = 0; m < inputs; ++m) {
+                        h[m] = factor*(h[m] - dy*g[m]);
+                        g[m] *= factor;
+                    }
+                    y = std::log1p(y);
+                }
+            }
+            values[i] = y;
+            tangents[i] = dy;
+            std::copy(g.begin(), g.end(), gradients.begin()+k);
+            std::copy(h.begin(), h.end(), products.begin()+k);
+        }
+    }
+};
+
+void compare(const Data& actual, const Data& expected) {
+    for (Index i = 0; i < expected.size(); ++i)
+        if (!(std::abs(actual[i] - expected[i]) <= 1e-10*(1.0 + std::abs(expected[i]))))
+            throw std::runtime_error("JIT compilation benchmark failed numerical validation");
+}
+
+template<class Plan>
+void validate(const Plan& plan, const Cases& cases) {
+    auto w = plan.createWorkspace();
+    Data values(rows), gradient(rows*inputs);
+    if constexpr (std::is_same_v<Plan, af::JvpAccelerator>) {
+        Data tangents(rows);
+        plan.evaluate(w, cases.x, cases.d, rows, values, tangents);
+        compare(tangents, cases.tangents);
+    } else {
+        if constexpr (std::is_same_v<Plan, af::HvpAccelerator>) {
+            Data products(rows*inputs);
+            plan.evaluate(w, cases.x, cases.d, rows, values, gradient, products);
+            compare(products, cases.products);
+        } else {
+            plan.evaluate(w, cases.x, rows, values, &gradient);
+        }
+        compare(gradient, cases.gradients);
+    }
+    compare(values, cases.values);
+}
+
+template<class Plan>
+void measure(const af::Function& f, af::Backend backend, bool mixed, const char* sweep,
+             const Cases& cases, Index samples) {
+    std::cout << (mixed ? "Mixed" : "Arithmetic") << ' ' << af::backendName(backend) << ' ' << sweep;
+    Index bytes = 0;
+    {
+        const Plan warm(f, backend, af::Compilation::jit);
+        validate(warm, cases);
+        if (!warm.compiled()) {
+#ifdef AF_EXPECT_JIT
+            throw std::runtime_error("Expected native compilation");
+#else
+            std::cout << " skipped (native code unavailable)\n";
+            return;
+#endif
+        }
+        bytes = warm.codeBytes();
+    }
+
+    Data us(samples);
+    for (Index i = 0; i < samples; ++i) {
+        const auto start = Clock::now();
+        const Plan plan(f, backend, af::Compilation::jit);
+        const auto stop = Clock::now();
+        us[i] = std::chrono::duration<double, std::micro>(stop-start).count();
+        if (!bytes || plan.codeBytes() != bytes || plan.backend() != backend)
+            throw std::runtime_error("Inconsistent native compilation");
+        if (i + 1 == samples) validate(plan, cases);
+    }
+    std::sort(us.begin(), us.end());
+    const auto median = us[samples/2];
+    std::cout << ' ' << f.nodeCount() << ' ' << bytes << ' ' << std::fixed << std::setprecision(2)
+              << median << ' ' << 1000.0*median/static_cast<double>(f.nodeCount()) << '\n';
+}
+
+void run(bool smoke) {
+    const Index steps = smoke ? 129 : 8192, samples = smoke ? 1 : 7;
+    std::cout << "JIT construction, steps " << steps << ", samples " << samples
+              << "\nModel Backend Sweep Nodes CodeBytes MedianUs NsPerNode\n";
+    for (bool mixed : {false, true}) {
+        const auto f = model(steps, mixed);
+        const Cases cases(steps, mixed);
+        for (auto target : {af::Backend::sse2, af::Backend::avx2, af::Backend::avx512}) {
+            if (!af::isAvailable(target)) continue;
+            measure<af::Accelerator>(f, target, mixed, "Gradient", cases, samples);
+            measure<af::JvpAccelerator>(f, target, mixed, "JVP", cases, samples);
+            measure<af::HvpAccelerator>(f, target, mixed, "HVP", cases, samples);
+        }
+    }
+}
+} // namespace
+
+int main(int argc, char** argv) {
+    const bool smoke = argc == 2 && std::string_view(argv[1]) == "--smoke";
+    if (argc != 1 && !smoke) return 2;
+    run(smoke);
+}
