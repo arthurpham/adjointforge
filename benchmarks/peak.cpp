@@ -5,7 +5,6 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
-#include <fstream>
 #include <future>
 #include <iomanip>
 #include <iostream>
@@ -13,13 +12,7 @@
 #include <string>
 #include <string_view>
 #include <vector>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#include <psapi.h>
-#endif
+#include "process_peak.hpp"
 
 namespace {
 namespace af = adjointforge;
@@ -27,24 +20,7 @@ using Size = std::size_t;
 using Buffer = std::vector<double>;
 using Clock = std::chrono::steady_clock;
 
-std::uint64_t peakBytes() {
-#ifdef _WIN32
-    PROCESS_MEMORY_COUNTERS counters{};
-    if (GetProcessMemoryInfo(GetCurrentProcess(), &counters, sizeof(counters)))
-        return counters.PeakWorkingSetSize;
-#elif defined(__linux__)
-    // Reading the current executable's peak avoids inheriting a large
-    // resident set from the parent process at fork.
-    std::ifstream status("/proc/self/status");
-    std::string field;
-    std::uint64_t kib = 0;
-    while (status >> field) {
-        if (field == "VmHWM:" && status >> kib) return kib*1024;
-        std::getline(status, field);
-    }
-#endif
-    return 0;
-}
+using benchmark::peakBytes;
 
 af::Function projection(Size steps) {
     af::Recorder r;

@@ -285,10 +285,44 @@ if(ADJOINTFORGE_BUILD_BENCHMARKS)
         target_link_libraries(adjointforge_workers_benchmark PRIVATE AdjointForge::Acceleration)
         add_executable(adjointforge_bursts_benchmark benchmarks/bursts.cpp)
         target_link_libraries(adjointforge_bursts_benchmark PRIVATE AdjointForge::Acceleration)
+        add_executable(adjointforge_finance_benchmark benchmarks/finance/main.cpp)
+        target_link_libraries(adjointforge_finance_benchmark PRIVATE AdjointForge::Acceleration)
+        if(ADJOINTFORGE_REQUIRE_JIT_TEST)
+            target_compile_definitions(adjointforge_finance_benchmark PRIVATE AF_EXPECT_JIT=1)
+        endif()
+        set(finance_commands)
+        foreach(scenario IN ITEMS curves calibration cva bermudan portfolio)
+            if(scenario STREQUAL "calibration")
+                set(control analytic)
+            else()
+                set(control price)
+            endif()
+            # Run each case in a fresh process for independent peak readings.
+            list(APPEND finance_commands
+                COMMAND adjointforge_finance_benchmark ${scenario} ${control} 1
+                COMMAND adjointforge_finance_benchmark ${scenario} bumps 1
+                COMMAND adjointforge_finance_benchmark ${scenario} jit 1
+                COMMAND adjointforge_finance_benchmark ${scenario} jit 4
+                COMMAND adjointforge_finance_benchmark ${scenario} vector 1
+                COMMAND adjointforge_finance_benchmark ${scenario} vector 4)
+            if(BUILD_TESTING)
+                foreach(method IN ITEMS ${control} bumps scalar jit)
+                    add_test(NAME finance_${scenario}_${method}
+                        COMMAND adjointforge_finance_benchmark ${scenario} ${method} 1 --smoke)
+                endforeach()
+                add_test(NAME finance_${scenario}_simd
+                    COMMAND adjointforge_finance_benchmark ${scenario} simd 2 --smoke)
+                add_test(NAME finance_${scenario}_vector
+                    COMMAND adjointforge_finance_benchmark ${scenario} vector 4 --smoke --audit)
+            endif()
+        endforeach()
+        add_custom_target(adjointforge_measure_finance ${finance_commands}
+            DEPENDS adjointforge_finance_benchmark USES_TERMINAL VERBATIM)
         add_executable(adjointforge_peak_benchmark benchmarks/peak.cpp)
         target_link_libraries(adjointforge_peak_benchmark PRIVATE AdjointForge::Acceleration)
         if(WIN32)
             target_link_libraries(adjointforge_peak_benchmark PRIVATE psapi)
+            target_link_libraries(adjointforge_finance_benchmark PRIVATE psapi)
         endif()
         add_executable(adjointforge_packed_reverse_benchmark benchmarks/packed_reverse.cpp)
         target_link_libraries(adjointforge_packed_reverse_benchmark PRIVATE AdjointForge::Acceleration)
@@ -307,6 +341,12 @@ if(ADJOINTFORGE_BUILD_BENCHMARKS)
         add_executable(adjointforge_acceleration_benchmark benchmarks/acceleration.cpp)
         target_link_libraries(adjointforge_acceleration_benchmark PRIVATE AdjointForge::Acceleration)
         if(BUILD_TESTING)
+            add_test(NAME finance_bad_workers COMMAND adjointforge_finance_benchmark curves jit 0)
+            add_test(NAME finance_bad_method COMMAND adjointforge_finance_benchmark calibration price 1)
+            add_test(NAME finance_bad_control COMMAND adjointforge_finance_benchmark cva bumps 2)
+            add_test(NAME finance_bad_flag COMMAND adjointforge_finance_benchmark bermudan jit 1 --typo)
+            set_tests_properties(finance_bad_workers finance_bad_method finance_bad_control finance_bad_flag
+                PROPERTIES WILL_FAIL TRUE)
             add_test(NAME jit_compile_validation COMMAND adjointforge_jit_compile_benchmark --smoke)
             add_test(NAME parallel_sparse_validation COMMAND adjointforge_parallel_sparse_benchmark --smoke)
             add_test(NAME vector_math_validation COMMAND adjointforge_vector_math_benchmark --smoke)

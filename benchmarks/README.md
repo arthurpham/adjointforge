@@ -1,5 +1,13 @@
 # Performance benchmarks
 
+## Financial workloads
+
+The [finance suite](finance/README.md) measures two-curve bootstrapping,
+swaption surface calibration, Monte Carlo CVA, Bermudan swaptions and
+a 4,096-trade portfolio. Use the `adjointforge_measure_finance` target
+with the same build options as below to collect timings and memory
+measurements in separate processes.
+
 ## Run the acceleration suite
 
 The `adjointforge_measure` target builds and runs the [fused polynomial](fused.md),
