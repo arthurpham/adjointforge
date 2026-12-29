@@ -56,12 +56,32 @@ storage and handles held by callers. Copies and workspaces keep their plans
 alive after eviction or cache destruction.
 
 `get()`, `getJvp()`, `getHvp()`, `stats()` and `clear()` are thread-safe.
-Lookup scans the resident list. Construction on a miss also holds the lock
-to avoid duplicate builds.
-Reuse the returned handle across batches to avoid lookup on every call.
-Evaluation takes no cache lock. Use a separate workspace per in-flight
-request. `stats()` reports entry count, native code bytes, hits, misses and
-evictions. Clearing also resets all counters.
+Lookup scans the resident list. Reuse the returned handle across batches
+to avoid lookup on every call. Evaluation takes no cache lock. Use a
+separate workspace per in-flight request.
+
+## Concurrent construction
+
+Callers requesting the same key during a build share its result or
+exception. Different keys can compile concurrently, and a resident hit
+can finish during unrelated compilation. The cache uses the calling
+threads and creates no workers. The entry and byte limits apply to
+resident plans. Budget separately for the temporary storage and code of
+each concurrent build. Limit simultaneous preparation in the application
+if address space is tight, particularly on Windows x86.
+
+`stats()` reports entry count, native code bytes, hits, misses and evictions.
+Construction counts are published together when the build completes. A
+successful build counts as one miss. Each additional caller sharing the
+result counts as a hit, even if the result exceeds the retention budget.
+A failed construction counts one miss per affected caller. A subsequent
+request can retry.
+
+`clear()` removes resident entries, resets the counters and detaches
+unfinished builds. Their original callers still get the result or
+exception. A request after the clear can start a fresh build of the same
+key. The old result cannot repopulate the cache. Evicted plans release
+their code and callback captures outside the cache lock.
 
 ## Measure startup cost
 

@@ -1,4 +1,5 @@
 #include <adjointforge/cache.hpp>
+#include <adjointforge/custom.hpp>
 #include <future>
 #include <stdexcept>
 #include <vector>
@@ -67,6 +68,45 @@ void limits() {
           exact.stats().evictions == 1);
 }
 
+void releaseCallbacks() {
+    struct Capture {
+        af::AcceleratorCache& cache;
+        std::size_t& observed;
+        Capture(af::AcceleratorCache& c, std::size_t& n) : cache(c), observed(n) {}
+        ~Capture() { observed = cache.stats().entries; }
+    };
+    std::size_t observed = 99;
+    af::AcceleratorCache cache(1);
+    const auto populate = [&] {
+        auto call = std::make_shared<Capture>(cache, observed);
+        af::CustomUnary f([call](double x) { return x; }, [](double) { return 1.; });
+        af::Recorder r;
+        cache.get(r.finalize(f(r.input())));
+    };
+    populate();
+    check(observed == 99);
+    cache.clear();
+    check(observed == 0);
+    populate();
+    cache.get(model());
+    check(observed == 1 && cache.stats().evictions == 1);
+}
+
+void failedConstruction() {
+    af::AcceleratorCache cache(2);
+    const auto f = model();
+    auto w = cache.get(f).createWorkspace();
+    for (int i = 0; i < 2; ++i) {
+        try {
+            cache.get(f, automatic, jit, static_cast<af::MathMode>(99));
+            throw std::runtime_error("Invalid math mode accepted");
+        } catch (const std::invalid_argument&) {}
+    }
+    evaluate(cache.get(f), w);
+    const auto s = cache.stats();
+    check(s.entries == 1 && s.hits == 1 && s.misses == 3 && !s.evictions);
+}
+
 void concurrent() {
     const auto f = model();
     af::AcceleratorCache cache(2);
@@ -99,6 +139,8 @@ void concurrent() {
 int main() {
     capacity();
     limits();
+    releaseCallbacks();
+    failedConstruction();
     concurrent();
     af::AcceleratorCache cache(1);
     auto plan = cache.get(model(), automatic, jit);

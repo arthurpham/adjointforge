@@ -4,7 +4,9 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <future>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 #include <string_view>
 #include <vector>
@@ -28,6 +30,82 @@ double median(std::size_t count, Make make, std::uint64_t& checksum) {
     }
     std::sort(times.begin(), times.end());
     return times[samples / 2];
+}
+constexpr std::size_t callers = 4;
+using Models = std::vector<af::Function>;
+
+Models record(std::size_t steps) {
+    Models models;
+    for (std::size_t i = 0; i < callers; ++i) {
+        af::Recorder r;
+        auto x = r.input(), y = x;
+        const double offset = static_cast<double>(i+1);
+        for (std::size_t k = 0; k < steps; ++k) y = y*x + offset;
+        models.push_back(r.finalize(y));
+    }
+    return models;
+}
+
+double coldBatch(const Models& models, std::size_t steps, bool parallel, bool shared) {
+    af::AcceleratorCache cache(callers);
+    std::array<std::optional<af::HvpAccelerator>, callers> plans;
+    auto prepare = [&](std::size_t i) {
+        plans[i] = cache.getHvp(models[shared ? 0 : i], af::Backend::automatic, af::Compilation::jit);
+    };
+    std::array<std::future<void>, callers> jobs;
+    std::promise<void> start;
+    if (parallel) {
+        const auto gate = start.get_future().share();
+        for (std::size_t i = 0; i < callers; ++i)
+            jobs[i] = std::async(std::launch::async, [&, i, gate] { gate.wait(); prepare(i); });
+    }
+    const auto begin = Clock::now();
+    if (parallel) {
+        start.set_value();
+        for (auto& job : jobs) job.get();
+    } else {
+        for (std::size_t i = 0; i < callers; ++i) prepare(i);
+    }
+    const std::chrono::duration<double, std::micro> elapsed = Clock::now() - begin;
+    std::size_t bytes = 0;
+    for (std::size_t i = 0; i < callers; ++i) {
+        auto w = plans[shared ? 0 : i]->createWorkspace();
+        std::vector<double> x(9,1), y(9), g(9), p(9);
+        plans[i]->evaluate(w, x, x, x.size(), y, g, p);
+        const double n = static_cast<double>(steps);
+        const double offset = shared ? 1.0 : static_cast<double>(i+1);
+        for (std::size_t k = 0; k < x.size(); ++k)
+            if (y[k] != 1+offset*n || g[k] != n+1+offset*n*(n-1)/2 ||
+                p[k] != n*(n+1)+offset*n*(n-1)*(n-2)/3)
+                throw std::runtime_error("Concurrent cache replay mismatch");
+        if (!shared || i == 0) bytes += plans[i]->codeBytes();
+    }
+    const auto stats = cache.stats();
+    const auto entries = shared ? 1u : callers;
+    if (stats.entries != entries || stats.misses != entries || stats.hits != callers - entries ||
+        stats.codeBytes != bytes || stats.evictions)
+        throw std::runtime_error("Concurrent cache accounting mismatch");
+    return elapsed.count();
+}
+
+void concurrent(bool smoke) {
+    const std::size_t steps = smoke ? 64 : 4096;
+    const auto models = record(steps);
+    std::array<std::vector<double>, 3> times;
+    const auto count = smoke ? 1u : samples;
+    for (std::size_t i = 0; i < count; ++i)
+        for (std::size_t j = 0; j < times.size(); ++j) {
+            const auto test = (i+j)%times.size();
+            times[test].push_back(coldBatch(models, steps, test != 0, test == 2));
+        }
+    std::cout << "Cold HVP cache, " << callers << " requests, " << models[0].nodeCount()
+              << " nodes per model\nKeys Callers MedianUs\n";
+    for (std::size_t k = 0; k < times.size(); ++k) {
+        auto& t = times[k];
+        std::sort(t.begin(), t.end());
+        std::cout << (k == 2 ? 1u : callers) << ' ' << (k ? callers : 1u)
+                  << ' ' << t[count/2] << '\n';
+    }
 }
 } // namespace
 
@@ -91,4 +169,5 @@ int main(int argc, char** argv) {
               << "Fresh HVP plan construction and destruction (ns) " << hvpCold << '\n'
               << "HVP cache hit and handle destruction (ns) " << hvpHot << '\n'
               << "Checksum " << sum << '\n';
+    concurrent(smoke);
 }

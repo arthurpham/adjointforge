@@ -1,12 +1,62 @@
 #include "jit_memory.hpp"
+#include <adjointforge/cache.hpp>
 #include <adjointforge/hvp.hpp>
 #include <adjointforge/jvp.hpp>
+#include <atomic>
+#include <chrono>
+#include <future>
 #include <iostream>
 
 namespace {
-std::size_t requests = 0;
-std::size_t releases = 0;
-std::size_t requestedBytes = 0;
+std::atomic<std::size_t> requests{0}, releases{0}, requestedBytes{0};
+std::atomic<bool> pauseNext{false};
+std::promise<void> blocked;
+std::shared_future<void> resume;
+
+bool cacheProgress(const adjointforge::Function& f) {
+    namespace af = adjointforge;
+    constexpr auto target = af::Backend::sse2;
+    constexpr auto jit = af::Compilation::jit;
+    using namespace std::chrono_literals;
+    af::AcceleratorCache cache(3);
+    const auto warm = cache.get(f, target);
+    auto scratch = warm.createWorkspace();
+    std::future<af::HvpAccelerator> first, other;
+    // Destruction of the promise also releases the allocator if launch fails.
+    std::promise<void> release;
+    resume = release.get_future().share();
+    auto entered = blocked.get_future();
+    pauseNext = true;
+    first = std::async(std::launch::async, [&] { return cache.getHvp(f, target, jit); });
+    if (entered.wait_for(20s) != std::future_status::ready) return false;
+    other = std::async(std::launch::async, [&] {
+        std::vector<double> x(2, 2), v(2);
+        cache.get(f, target).evaluate(scratch, x, 2, v);
+        cache.getJvp(f, target, jit);
+        const auto s = cache.stats();
+        if (v[0] != 5 || s.hits != 1 || s.misses != 2 || s.entries != 2)
+            throw std::runtime_error("Unrelated lookup stalled or charged a pending build");
+        cache.clear();
+        // The same key after a clear must start a new build.
+        return cache.getHvp(f, target, jit);
+    });
+    const auto status = other.wait_for(20s);
+    release.set_value();
+    const auto old = first.get(), current = other.get();
+    const auto s = cache.stats();
+    if (status != std::future_status::ready || s.entries != 1 || s.hits ||
+        s.misses != 1 || s.codeBytes || s.evictions) return false;
+    auto h = cache.getHvp(f, target, jit).createWorkspace();
+    std::vector<double> matrix(1);
+    current.hessian(h, {2}, matrix);
+    if (matrix[0] != 2 || cache.stats().hits != 1) return false;
+    try {
+        old.hessian(h, {2}, matrix);
+    } catch (const std::invalid_argument&) {
+        return true;
+    }
+    return false;
+}
 } // namespace
 
 // This executable links the real compiler and dispatcher with this test double
@@ -15,6 +65,10 @@ namespace adjointforge::detail {
 CodeMemory::CodeMemory(const std::vector<std::uint8_t>& bytes) noexcept : size_(bytes.size()) {
     ++requests;
     requestedBytes = size_;
+    if (pauseNext.exchange(false)) {
+        blocked.set_value();
+        resume.wait();
+    }
 }
 CodeMemory::~CodeMemory() noexcept { ++releases; }
 } // namespace adjointforge::detail
@@ -39,13 +93,14 @@ int main() {
         return 1;
     }
 
+    if (!cacheProgress(f) || requests != releases) return 7;
     auto scratch = engine.createWorkspace();
     std::vector<double> input{2.0, -3.0, 0.0, 1.5, 4.0};
     std::vector<double> price(input.size()), gradient(input.size());
     const af::HvpAccelerator second(f, af::Backend::sse2, af::Compilation::jit);
     if (second.compiled() || second.compiledHvp() || second.backend() != af::Backend::sse2 || releases != requests)
         return 2;
-    const auto attempts = requests;
+    const auto attempts = requests.load();
     const auto shared = second.firstOrder();
     const auto jvp = second.jvp();
     if (requests != attempts || shared.compiled() || jvp.compiled() ||
