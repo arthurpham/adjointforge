@@ -12,6 +12,7 @@
 #include <iostream>
 #include <limits>
 #include <new>
+#include <optional>
 #include <stdexcept>
 #include <string_view>
 #include <vector>
@@ -53,12 +54,13 @@ namespace {
 namespace af = adjointforge;
 using Clock = std::chrono::steady_clock;
 
-template<class Make>
+template<class Make, class Prepare = void(*)()>
 void measure(const char* operation, std::size_t samples, double factor, std::size_t nodes,
-             std::size_t budget, Make make) {
+             std::size_t budget, Make make, Prepare prepare = [] {}) {
     std::vector<double> times(samples);
     std::size_t peak = 0;
     for (auto& time : times) {
+        prepare();
         const auto initial = heap::current.load();
         heap::peak.store(initial);
         const auto start = Clock::now();
@@ -94,13 +96,17 @@ af::Function projectionBlock() {
     return r.finalize(y);
 }
 
+enum class Layout { original, ordered, interleaved };
+
 struct Recording {
     af::Recorder recorder;
     af::Scalar x, y;
 
-    Recording(std::size_t steps, bool reserve, const af::Function* block = nullptr) {
-        if (reserve) recorder.reserveNodes(2*steps + 5);
+    Recording(std::size_t steps, bool reserve, const af::Function* block = nullptr,
+              Layout layout = Layout::original) {
+        if (reserve) recorder.reserveNodes(2*steps + (layout == Layout::original ? 5 : 6));
         x = recorder.input();
+        if (layout == Layout::ordered) (void)recorder.input();
         const auto scale = recorder.constant(0.5) * recorder.constant(2.0);
         y = x;
         if (block) {
@@ -109,7 +115,7 @@ struct Recording {
         } else {
             for (std::size_t i = 0; i < steps; ++i) y += x * scale;
         }
-        (void)recorder.input(); // Unused, but still part of the signature.
+        if (layout != Layout::ordered) (void)recorder.input(); // Unused input
     }
 
     af::Function snapshot() const { return recorder.finalize({y, -0.0, y}); }
@@ -245,6 +251,25 @@ void constants(std::size_t steps, std::size_t samples) {
             [&] { return af::optimize(f); });
 }
 
+void transfer(std::size_t steps, std::size_t samples, const af::Function& block) {
+    std::cout << "Recording transfer, steps " << steps << ", samples " << samples
+              << "\nOperation ResultNodes PeakAdditionalBytes MedianMs\n";
+    const auto nodes = 2*steps + 6;
+    const auto factor = static_cast<double>(steps + 1);
+    std::optional<Recording> model;
+    for (auto layout : {Layout::ordered, Layout::interleaved}) {
+        const bool ordered = layout == Layout::ordered;
+        measure(ordered ? "Ordered" : "Interleaved", samples, factor, nodes,
+                ordered ? 0 : 4*nodes, [&] {
+                    return model->recorder.finalizeAndReset({model->y, -0.0, model->y});
+                }, [&] {
+                    // Recording and reservation take place outside the measurement.
+                    model.emplace(steps, true, &block, layout);
+                });
+        if (model->recorder.nodeCount()) throw std::runtime_error("Recorder was not reset");
+    }
+}
+
 void run(bool smoke) {
     const std::size_t samples = smoke ? 1 : 7;
     const std::size_t steps = smoke ? 8192 : 262144;
@@ -257,6 +282,7 @@ void run(bool smoke) {
     repeated(steps, samples);
     unique(steps, samples);
     constants(steps, samples);
+    transfer(steps, samples, block);
 }
 } // namespace
 

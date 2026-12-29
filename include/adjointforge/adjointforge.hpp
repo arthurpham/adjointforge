@@ -8,14 +8,20 @@ namespace adjointforge {
 class Tape {
     std::shared_ptr<detail::Graph> graph_ = std::make_shared<detail::Graph>();
 
-    Function snapshot(const Scalar* outputs, detail::Index count) const {
-        if (!count) throw std::invalid_argument("Select at least one output");
+    struct Selection {
         std::vector<detail::Index> ids;
+        std::vector<double> literals;
+    };
+
+    Selection selectOutputs(const Scalar* outputs, detail::Index count) const {
+        if (!count) throw std::invalid_argument("Select at least one output");
+        Selection result;
+        auto& ids = result.ids;
+        auto& literals = result.literals;
         ids.reserve(count);
         // Number literal outputs after the recording. Only the compacted
         // snapshot needs storage for them, even with interleaved outputs.
         const auto size = graph_->nodes.size();
-        std::vector<double> literals;
         for (detail::Index i = 0; i < count; ++i) {
             const auto& output = outputs[i];
             if (output.graph_ && output.graph_ != graph_)
@@ -29,7 +35,23 @@ class Tape {
                 literals.push_back(output.literal_);
             }
         }
-        return Function(std::make_shared<const detail::Program>(*graph_, std::move(ids), literals));
+        return result;
+    }
+
+    Function snapshot(const Scalar* outputs, detail::Index count) const {
+        auto result = selectOutputs(outputs, count);
+        return Function(std::make_shared<const detail::Program>(
+            *graph_, std::move(result.ids), result.literals));
+    }
+
+    Function consume(const Scalar* outputs, detail::Index count) {
+        auto result = selectOutputs(outputs, count);
+        auto next = std::make_shared<detail::Graph>();
+        auto program = std::make_shared<const detail::Program>(
+            detail::Program::Consume{}, *graph_, std::move(result.ids), result.literals);
+        graph_.swap(next);
+        next->rules.clear();
+        return Function(std::move(program));
     }
 
     std::vector<Scalar> recordCall(const Function& f, const Scalar* args, detail::Index count) {
@@ -131,6 +153,16 @@ public:
     }
     Function finalize(const std::vector<Var>& outputs) const {
         return snapshot(outputs.data(), outputs.size());
+    }
+
+    // Hand off the node storage and start a fresh recording. Successful
+    // calls retire all active handles belonging to the previous recording.
+    Function finalizeAndReset(const Var& output) { return consume(&output, 1); }
+    Function finalizeAndReset(std::initializer_list<Var> outputs) {
+        return consume(outputs.begin(), outputs.size());
+    }
+    Function finalizeAndReset(const std::vector<Var>& outputs) {
+        return consume(outputs.data(), outputs.size());
     }
 
     // Compatibility path for one-off evaluations. For repeated evaluations,

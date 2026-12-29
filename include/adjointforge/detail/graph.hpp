@@ -3,6 +3,7 @@
 #include "binary.hpp"
 #include "custom.hpp"
 #include "unary.hpp"
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -167,6 +168,84 @@ struct Program {
         }
     }
 
+    // Transfer a recording to its last snapshot. No graph handle can
+    // record another operation once its node buffer has been detached.
+    struct Consume {};
+    Program(Consume, Graph& graph, std::vector<Index> selected,
+            const std::vector<double>& literals)
+        : outputs(std::move(selected)), inputs(graph.inputs) {
+        auto& src = graph.nodes;
+        const Index size = src.size();
+        Index prefix = 0;
+        for (Index id : outputs)
+            if (id < size && id >= prefix) prefix = id + 1;
+
+        // The recording does not use activity flags. Reset them on every
+        // attempt, including a retry after an allocation failure.
+        for (Index i = 0; i < prefix; ++i) src[i].active = false;
+        for (Index id : outputs)
+            if (id < prefix) src[id].active = true;
+        Index kept = inputs;
+        bool ordered = true;
+        for (Index i = prefix; i-- > 0;) {
+            auto& n = src[i];
+            if (n.op == Op::input) {
+                if (i != n.a) ordered = false;
+                continue;
+            }
+            if (!n.active || i < inputs) ordered = false;
+            if (!n.active) continue;
+            ++kept;
+            if (n.op == Op::custom) rules.try_emplace(n.rule, graph.rules.at(n.rule));
+            operands(n, [&](Index id) { src[id].active = true; });
+        }
+
+        // Skip the relocation table for a contiguous live body with all
+        // inputs at the front. Reordering or pruning needs one slot per
+        // node through the last selected result.
+        std::vector<Slot> target;
+        if (!ordered) {
+            target.resize(prefix);
+            Index next = inputs;
+            for (Index i = 0; i < prefix; ++i) {
+                const auto& n = src[i];
+                if (n.op == Op::input) target[i] = n.a;
+                else if (n.active) target[i] = next++;
+            }
+        }
+        for (Index& id : outputs) {
+            if (id >= size) id = kept + (id - size);
+            else if (!ordered) id = target[id];
+        }
+
+        const Index count = kept + literals.size();
+        const bool reuse = count <= src.capacity() && src.capacity() / 2 <= count;
+        // Complete all potentially allocating work before changing any
+        // nodes. A very sparse result should release the large recording.
+        if (reuse) nodes.swap(src);
+        else nodes.resize(count, Node{Op::input});
+        if (!ordered || !reuse) {
+            const auto& from = reuse ? nodes : src;
+            const Index end = reuse ? size : kept;
+            Index dest = end;
+            // Pack at the end first. With interleaved declarations a node
+            // may move right, so a forward copy could clobber a later input.
+            for (Index i = prefix; i-- > 0;) {
+                if (from[i].op == Op::input || !from[i].active) continue;
+                auto& n = nodes[--dest];
+                n = from[i];
+                if (!ordered) operands(n, [&](Slot& id) { id = target[id]; });
+            }
+            if (dest != inputs)
+                std::move(nodes.begin()+dest, nodes.begin()+end, nodes.begin()+inputs);
+        }
+        if (reuse) nodes.resize(count, Node{Op::input});
+        else std::vector<Node>().swap(src);
+        for (Index i = 0; i < literals.size(); ++i)
+            nodes[kept+i] = Node{Op::constant, 0, 0, literals[i]};
+        rebuildActivity();
+    }
+
     // A decoded or optimized graph has inputs first and checked backward
     // references. Require every non-input to be reachable. Use
     // the activity bit as a temporary mark, then rebuild it in place.
@@ -180,8 +259,12 @@ struct Program {
             if (!nodes[i].active) throw std::invalid_argument("Unreachable graph node");
             operands(nodes[i], [&](Index id) { nodes[id].active = true; });
         }
+        rebuildActivity();
+    }
+
+    void rebuildActivity() {
         for (Index i = 0; i < inputs; ++i) {
-            nodes[i].a = 0;
+            nodes[i] = Node{Op::input};
             nodes[i].active = true;
         }
         for (Index i = inputs; i < nodes.size(); ++i) {
