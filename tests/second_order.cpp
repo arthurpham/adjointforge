@@ -62,6 +62,53 @@ void buffers() {
     fixed.hessian(scratch, {}, a);
 }
 
+void outputOrder() {
+    // Reuse scratch across a later root, an input, a passive output, a
+    // repeated intermediate and the full graph again. The shortened
+    // sweeps must still overwrite every input derivative.
+    af::Recorder r;
+    const auto x = r.input(), y = r.input(), z = r.input();
+    const auto early = x*x + 3*y;
+    const auto late = early*z + y*y;
+    const auto f = r.finalize({late, x, -0.0, early, y, early, af::sqrt(z)});
+    const Vector point{2,-3,4}, direction{1,2,-1};
+    const Vector full{16,6,-5}, unit{1,0,0}, head{4,3,0}, zero(3);
+    const af::SecondOrder model(f);
+    auto h = model.createWorkspace();
+    auto w = f.createWorkspace();
+    Vector g(3), hv(3), matrix(9), tangent(f.outputCount());
+    w.setInputs(point);
+    f.forward(w);
+    for (unsigned repeat = 0; repeat < 3; ++repeat) {
+        f.reverse(w, 0);
+        check(w.gradient(2) == -5);
+        f.reverse(w, 1);
+        check(w.gradient(0) == 1 && w.gradient(1) == 0 && w.gradient(2) == 0);
+        f.reverse(w, {0,0,0,2,0,-1,-0.0});
+        check(w.gradient(0) == 4 && w.gradient(1) == 3 && w.gradient(2) == 0);
+        f.reverse(w, {0,0,0,0,0,0,0});
+        for (unsigned i = 0; i < 3; ++i) check(w.gradient(i) == 0);
+        f.jvp(w, direction, tangent);
+        check(tangent == Vector{33,1,0,10,2,10,-0.25});
+        check(model.evaluate(h, point, direction, g, hv, 0) == -11 &&
+              g == full && hv == Vector{4,1,10});
+        model.hessian(h, point, matrix, 0);
+        check(matrix == Vector{8,0,4,0,2,3,4,3,0});
+        check(model.evaluate(h, point, direction, g, hv, 1) == 2 && g == unit && hv == zero);
+        model.hessian(h, point, matrix, 1);
+        check(matrix == Vector(9));
+        check(std::signbit(model.evaluate(h, point, direction, g, hv, 2)) && g == zero && hv == zero);
+        check(model.evaluate(h, point, direction, g, hv, 5) == -5 &&
+              g == head && hv == Vector{2,0,0});
+    }
+    const Vector boundary{2,-3,0};
+    throws<std::domain_error>([&] { model.evaluate(h, boundary, direction, g, hv, 6); });
+    check(model.evaluate(h, boundary, direction, g, hv, 3) == -5 && g == head);
+    // An invalid forward value is an error even after the selected root.
+    throws<std::domain_error>([&] { model.evaluate(h, {2,-3,-1}, direction, g, hv, 1); });
+    check(model.evaluate(h, point, direction, g, hv, 0) == -11 && g == full);
+}
+
 void singularities() {
     af::Recorder r;
     auto x = r.input();
@@ -156,6 +203,7 @@ void threads() {
 
 int main() {
     buffers();
+    outputOrder();
     singularities();
     extremes();
     matrixCapacity();

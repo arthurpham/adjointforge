@@ -64,6 +64,8 @@ PROJECTION_TABLES = (
      (("jacobian", "Jacobian", "gradient"), ("hessian", "Hessian", "hvp"))),
     ("Intermediate projection,", "Intermediate projection, day 5475, output 3",
      (("midpoint_gradient", "Gradient", "gradient"), ("midpoint_hvp", "HVP", "hvp"))),
+    ("Intermediate Hessian,", "Intermediate Hessian, day 5475, output 3",
+     (("midpoint_hessian", "Hessian", "hvp"),)),
 )
 
 

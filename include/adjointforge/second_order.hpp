@@ -63,21 +63,21 @@ class SecondOrder {
         const auto& bar = w.first_.adjoints_;
         auto& d = w.tangent_;
         auto& db = w.curvature_;
-        detail::markPaths(p, v, d, &p.outputs[output]);
+        const auto stop = detail::markPaths(p, v, d, &p.outputs[output]);
         if (direction) {
             std::copy_n(direction, p.inputs, d.begin());
         } else if (p.inputs) {
             std::fill_n(d.begin(), p.inputs, 0.0);
             d[column] = 1.0;
         }
-        for (Index i = p.inputs; i < p.nodes.size(); ++i)
+        for (Index i = p.inputs; i < stop; ++i)
             d[i] = detail::checked(detail::tangent(p, i, v, d));
 
-        std::fill(db.begin(), db.end(), 0.0);
+        std::fill_n(db.begin(), stop, 0.0);
         const auto add = [&](Index slot, double delta) {
             if (p.nodes[slot].active) db[slot] = detail::checked(db[slot] + delta);
         };
-        for (Index i = p.nodes.size(); i-- > p.inputs;) {
+        for (Index i = stop; i-- > p.inputs;) {
             if (!p.nodes[i].active) continue;
             // Differentiate both factors of bar[i] * local_partial.
             if (db[i] != 0.0) detail::pullback(p.nodes, i, v, db[i], add);

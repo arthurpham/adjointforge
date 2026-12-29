@@ -227,6 +227,21 @@ void maskWidths() {
     }
 }
 
+void reorderedColors() {
+    af::Recorder r;
+    const auto x = r.input(), y = r.input(), z = r.input();
+    const auto early = y*y;
+    const auto middle = z+z;
+    const auto late = x*x*x;
+    // The highest node of this group is neither the first nor the last
+    // row. The second group ends earlier, despite its greater row index.
+    const auto f = r.finalize({middle,late,early,y,x,z});
+    const af::SparseJacobian plan(f);
+    check(plan.sweeps() == 2, "Unexpected grouping of permuted outputs");
+    auto w = plan.createWorkspace();
+    for (double v : {2.0, -0.0, -1.0}) parity(f, plan, w, {v,-2*v,3*v});
+}
+
 void contracts() {
     af::Recorder r;
     const auto x = r.input(), y = r.input();
@@ -327,6 +342,7 @@ int main() {
     wraparound();
     completeRows();
     maskWidths();
+    reorderedColors();
     contracts();
     errors();
 }

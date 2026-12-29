@@ -239,7 +239,7 @@ void benchmark(bool smoke) {
     const std::size_t count = smoke ? 2 : 8;
     const std::size_t samples = smoke ? 1 : 7;
     const Buffer direction{0.5, -0.25, 0.125, -0.0625};
-    std::vector<Scenario> scenarios, directional, second, jacobians, hessians, midFirst, midSecond;
+    std::vector<Scenario> scenarios, directional, second, jacobians, hessians, midFirst, midSecond, midHessian;
     for (std::size_t i = 0; i < count; ++i) {
         const double t = static_cast<double>(i) / static_cast<double>(count - 1);
         Buffer x{0.001 + 0.004 * t, 0.0001 + 0.0002 * t, -0.01 + 0.06 * t, 0.003 + 0.002 * t};
@@ -257,6 +257,13 @@ void benchmark(bool smoke) {
         midFirst.push_back({x, expected, {a*expected[3], b*expected[3], 0, 0}});
         midSecond.push_back({x, {expected[3], a*expected[3], b*expected[3], 0, 0},
                             {a*tangent[3], b*tangent[3], 0, 0}});
+        // The intermediate Hessian is survival times the outer product
+        // of the two log derivatives, padded with zero rate and premium rows.
+        midHessian.push_back({x, {}, {
+            a*a*expected[3], a*b*expected[3], 0, 0,
+            b*a*expected[3], b*b*expected[3], 0, 0,
+            0, 0, 0, 0,
+            0, 0, 0, 0}});
         // Assemble both dense references from analytical basis derivatives.
         const auto n = x.size();
         Buffer jacobian(expected.size()*n), hessian(n*n);
@@ -363,6 +370,13 @@ void benchmark(bool smoke) {
     measure("Checkpoint HVP", midSecond, samples, true, [&](const Buffer& x, Buffer& y, Buffer& h) {
         y[0] = risk.evaluateHvp(blocks, x, direction, gradient, h, 3);
         std::copy(gradient.begin(), gradient.end(), y.begin()+1);
+    });
+    std::cout << "Intermediate Hessian, day " << days/2 << ", output 3\n";
+    measure("Ordinary Hessian", midHessian, samples, true, [&](const Buffer& x, Buffer&, Buffer& h) {
+        model.hessian(scratch, x, h, 3);
+    });
+    measure("Checkpoint Hessian", midHessian, samples, true, [&](const Buffer& x, Buffer&, Buffer& h) {
+        risk.hessian(blocks, x, h, 3);
     });
 #ifdef AF_BENCH_PARALLEL
     parallel(risk, scenarios, directional, second, direction, samples);

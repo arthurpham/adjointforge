@@ -83,13 +83,15 @@ map. Ordinary second-order replay uses 4,906,112 scratch bytes per worker.
 
 ## Intermediate output
 
-An additional table selects the survival probability on day 5,475, output
-index 3. Every primal still runs through the final day. The reverse sweep
-can omit reconstruction after the midpoint. For elapsed years `t`,
+Two additional tables select the survival probability on day 5,475, output
+index 3. Every primal still runs through the final day. Ordinary replay
+can stop the directional sweep at the midpoint and start the reverse sweep
+there. Checkpoint replay can omit reconstruction after the midpoint. For elapsed years `t`,
 the reference differentiates the log probability using
 `a = (-t, -0.5 × t², 0, 0)`. The gradient is the survival probability
 times `a`. The Hessian-vector product is its directional change times
-`a`. Both calculations use the same workspaces as the full-term surplus.
+`a`. The dense Hessian is survival times the outer product of `a` with
+itself. All three calculations reuse the workspaces for the full-term surplus.
 
 ## Dense matrices
 
