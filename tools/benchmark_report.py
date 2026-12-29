@@ -140,6 +140,32 @@ def custom_calls(lines, times, sizes, target):
             "Call strip checksum mismatch")
 
 
+WORKER_CASES = {"Partial": (64, 4096), "Full": (128, 4096),
+                "Skew": (8192, 16), "Groups": (262144, 16)}
+
+
+def worker_times(target, mode):
+    for case in WORKER_CASES:
+        device = f"{target}/{mode}" if case == "Groups" else "scalar/interpreted"
+        for k in (1, 4):
+            yield f"workers/{device}/{case.lower()}/pool_{k}_us"
+
+
+def worker_dispatch(lines, times, target):
+    prefix = "Worker dispatch,"
+    rows = table(lines, prefix, rf"{prefix} samples {SAMPLES}", "Case Rows Workers Calls Median_us")
+    observed = []
+    for case, (count, calls) in WORKER_CASES.items():
+        if case == "Groups":
+            mode, = row(rows, rf"Group plan, {target} (JIT|interpreted)")
+            require(target != "scalar" or mode == "interpreted", "Invalid worker group compilation")
+        for workers in (1, 4):
+            median, = numbers(row(rows, rf"{case} {count} {workers} {calls} (\S+)"))
+            observed.append(median)
+    require(next(rows, "").partition(" ")[0] not in WORKER_CASES, "Unexpected worker row")
+    times.update(zip(worker_times(target, mode), observed))
+
+
 def packed_reverse(lines, times, sizes, target):
     prefix = "Packed reverse,"
     rows = table(lines, prefix)
@@ -556,6 +582,8 @@ def reference_key(key):
         return SCALAR + key.split("/")[-1]
     if key.startswith(("projection/", "sparse_projection/")):
         return key.rsplit("/", 1)[0] + "/ordinary_us"
+    if key.startswith("workers/"):
+        return key.rsplit("/", 1)[0] + "/pool_1_us"
     if key.startswith("reverse/"):
         return key.rsplit("/", 1)[0] + "/pool_1_ms"
     if key.startswith("aggregation/"):
@@ -636,6 +664,8 @@ def parse_log(text, require_extended=False):
     projection(lines, times, sizes)
     custom_calls(lines, times, sizes, backends[-1] if backends else "scalar")
     compilation(lines, times, sizes, backends)
+    if require_extended or any(s.startswith("Worker dispatch,") for s in lines):
+        worker_dispatch(lines, times, backends[-1] if backends else "scalar")
     if require_extended or any(s.startswith("Packed reverse,") for s in lines):
         packed_reverse(lines, times, sizes, backends[-1] if backends else "scalar")
     if require_extended or any(s.startswith("Compact aggregation,") for s in lines):
@@ -679,6 +709,9 @@ def speedups(times):
             expected.update(f"projection/{op}/{mode}_us" for op, _, _ in operations
                             for mode in ("ordinary", "checkpoint"))
     target = backends[-1] if backends else "scalar"
+    if any(key.startswith("workers/") for key in times):
+        mode = "JIT" if backends and f"workers/{target}/JIT/groups/pool_1_us" in times else "interpreted"
+        expected.update(worker_times(target, mode))
     if any(key.startswith("reverse/") for key in times):
         mode = "JIT" if backends and f"reverse/{target}/JIT/pool_1_ms" in times else "interpreted"
         expected.update(f"reverse/{target}/{mode}/pool_{k}_ms" for k in (1, 4))

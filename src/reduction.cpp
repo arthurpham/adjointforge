@@ -269,8 +269,12 @@ struct ReductionModel {
         Block block{exec.program, w.values_.data(), options.gradientOutput ? w.adjoints_.data() : nullptr,
                     options.gradientOutput.value_or(0), exec.native.get(), nullptr,
                     nullptr, nullptr, nullptr, nullptr, exec.math, &reduction, exec.reverse()};
+        // Small adjacent groups can share a cache line. Accumulate in
+        // private storage and publish each completed group just once.
+        std::array<double, 16> local;
         for (Index g = begin; g < end; ++g) {
-            auto* total = job.partials + g * stride;
+            auto* partial = job.partials + g * stride;
+            auto* total = options.workers > 1 && stride <= local.size() ? local.data() : partial;
             std::fill_n(total, stride, 0.0);
             reduction.sums = aggregation ? nullptr : total;
             reduction.gradients = total + sums;
@@ -307,6 +311,7 @@ struct ReductionModel {
                 i += n;
             }
             finish(total);
+            if (total != partial) std::copy_n(total, stride, partial);
         }
     }
 };

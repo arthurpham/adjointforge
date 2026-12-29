@@ -150,7 +150,7 @@ SIMD blocks followed by its own scalar tail. The scalar backend processes
 one row at a time. SIMD sums add lanes in row order and groups are folded
 in increasing order. Holding the inputs, group count, backend, math mode and
 floating-point environment fixed keeps the result independent of worker
-count. Changing groups can change rounding and the rows using scalar math.
+count. Chunk ownership can vary from call to call. Changing groups can change rounding and the rows using scalar math.
 
 All results are staged. Any exception, including an overflow in a partial
 sum or in the final fold, leaves caller-owned destinations unchanged. The
@@ -160,7 +160,10 @@ gradients use [batch evaluation](batch.md).
 
 ## Storage
 
-The reducer broadcasts the shared prefix once per active worker. The
+Workers claim whole groups. Each chunk broadcasts the shared prefix once.
+For up to 16 combined sums and gradients, a multi-worker reducer accumulates
+each group in a local array and writes its finished result once. This
+avoids repeated writes to shared cache lines between adjacent groups. The
 transposes used for ordered sums stay in registers. A scalar retry uses
 the existing tile. No allocation is needed in a successful prepared
 evaluation with nonallocating callbacks.
