@@ -18,6 +18,7 @@ The [API stability policy](docs/api-stability.md) covers source compatibility,
 binary rebuilds and saved graphs. Pin the source revision when integrating a model.
 
 - [Unary math](docs/math.md), [binary math](docs/binary.md) and [conditional payoffs](docs/selection.md)
+- [Calling recorded functions](docs/composition.md) with multiple inputs and outputs
 - [User-defined functions](docs/custom.md), [portable callback IDs](docs/registry.md) and [call strip benchmark](benchmarks/custom.md)
 - [Directional derivatives](docs/jvp.md), [Jacobians](docs/jacobian.md) and [batch evaluation](docs/batch.md)
 - [Parallel sparse Jacobians](docs/parallel.md#sparse-jacobians-at-one-point) and [issuer curve benchmark](benchmarks/parallel_sparse.md)
