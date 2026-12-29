@@ -201,12 +201,14 @@ It holds negative zero in the value buffer for sign changes and one in the
 adjoint buffer for `log1p` and `tan`. The [volatility swap benchmark](../benchmarks/transforms.md)
 compares the two execution modes at each supported vector width.
 
-The compiler tracks up to six recently used packed values or adjoints in
-volatile vector registers within each region. It writes each result to the
-workspace immediately so that evictions, interpreter transitions and
-numerical checks see the same data. The cache is rebuilt at every region
-boundary. This can reduce memory reads and instruction bytes at the cost of
-additional analysis during construction.
+The compiler selects an encoder for the resolved SIMD width once per
+plan. AVX2 still checks for hardware FMA at runtime. Within each region
+the encoder tracks up to six recently used values or adjoints in volatile
+vector registers. When updating an adjoint, it uses the operand lookup
+to discard the previous copy. It writes each result to the workspace
+immediately so that evictions, interpreter transitions and numerical
+checks see the same data. The register cache resets at every region
+boundary.
 
 Before allocating the code buffer for a very large graph, the compiler
 checks whether the instructions required by addition, subtraction and
