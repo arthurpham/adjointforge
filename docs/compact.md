@@ -81,9 +81,16 @@ and deserialized functions.
   up to 256 slots, two through 65,536 slots and four beyond that.
 - For W callers, compare `mappingBytes() + W * workspaceBytes()` with the
   original W workspaces. Both estimates exclude graph storage, caller
-  buffers and allocator overhead. Schedule construction also needs temporary
-  arrays proportional to graph size. Prepare once and share plan copies.
+  buffers and allocator overhead. Prepare once and share plan copies.
   Give each concurrent invocation its own workspace.
+
+The planner walks the graph backwards to count live values and mark the
+last read of each operand. During the forward walk it replaces each mask
+with a slot index. For up to 256 slots these masks use the final map's
+own storage. Wider layouts use a temporary byte per node in addition to
+the final map. All layouts keep a temporary list of free slots that can
+grow with the number of simultaneous values. The [preparation benchmark](../benchmarks/preparation.md)
+measures peak storage during planning.
 
 ## Choosing an execution mode
 

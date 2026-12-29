@@ -80,6 +80,46 @@ void boundary(Index n) {
     exercise(r.finalize(inputs), data, 2, n+1);
 }
 
+void lifetimes() {
+    // Pin arbitrary subsets of the operands. Cover every last-use mask
+    // including the case where all three slots survive the operation.
+    for (unsigned mask = 0; mask < 8; ++mask) {
+        af::Recorder r;
+        const std::vector<af::Scalar> args{r.input(), r.input(), r.input()};
+        const auto z = af::fma(args[0], args[1], args[2]);
+        std::vector<af::Scalar> out{z,z};
+        for (Index i = 0; i < args.size(); ++i) {
+            if (mask & (1u << i)) continue;
+            out.push_back(args[i]);
+            out.push_back(args[i]);
+        }
+        exercise(r.finalize(out), {3,5,7, -0.0,1,-1}, 2, mask ? 3 : 4);
+    }
+
+    af::Recorder r;
+    const auto x = r.input();
+    (void)r.input();
+    const auto y = r.input();
+    const auto a = af::fma(y,x,y);
+    const auto b = af::fma(a,a,a);
+    // The unused input slot can hold a constant. Releasing repeated
+    // operands twice would allow that constant to overwrite a live value.
+    const auto c = r.constant(4);
+    const auto d = af::fma(x,c,b);
+    exercise(r.finalize({d,c,x,d}), {2,8,1, -3,5,4}, 2, 3);
+
+    // All non-inputs are outputs. Duplicate output IDs do not affect
+    // peak liveness, even where an extra slot would widen the map.
+    for (Index count : {256u, 257u, 65536u, 65537u}) {
+        af::Recorder constants;
+        std::vector<af::Scalar> outputs;
+        for (Index i = 0; i < count; ++i)
+            outputs.push_back(constants.constant(static_cast<double>(i)));
+        outputs.push_back(outputs.front());
+        exercise(constants.finalize(outputs), {}, 1, count);
+    }
+}
+
 void deep() {
     // The slot width depends on the number of simultaneous values.
     af::Recorder r;
@@ -135,6 +175,7 @@ af::Function model(unsigned seed) {
 } // namespace
 
 int main() {
+    lifetimes();
     for (Index n : {255u, 256u, 257u, 65535u, 65536u, 65537u}) boundary(n);
     deep();
     constexpr Index rows = 13;

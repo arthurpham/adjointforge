@@ -1,3 +1,4 @@
+#include <adjointforge/compact.hpp>
 #include <adjointforge/optimize.hpp>
 #include <adjointforge/serialization.hpp>
 #include <algorithm>
@@ -176,6 +177,33 @@ void save(const af::Function& f, std::size_t samples, const std::vector<std::uin
         throw std::runtime_error("Graph archive exceeded its heap budget");
 }
 
+void schedule(const af::Function& f, std::size_t samples, double factor) {
+    std::vector<double> times(samples);
+    std::size_t peak = 0;
+    for (auto& time : times) {
+        const auto initial = heap::current.load();
+        heap::peak.store(initial);
+        const auto start = Clock::now();
+        const af::ValuePlan plan(f);
+        const std::chrono::duration<double, std::milli> elapsed = Clock::now() - start;
+        time = elapsed.count();
+        peak = (std::max)(peak, heap::peak.load() - initial);
+        if (plan.mappingBytes() != f.nodeCount() || plan.workspaceBytes() != 4*sizeof(double))
+            throw std::runtime_error("Incorrect compact schedule");
+        auto w = plan.createJvpWorkspace();
+        std::vector<double> values(3), changes(3);
+        plan.evaluateJvp(w, {2,5}, {1,-1}, values, changes);
+        if (values[0] != factor*2 || !std::signbit(values[1]) || values[2] != values[0] ||
+            changes[0] != factor || changes[1] != 0 || changes[2] != factor)
+            throw std::runtime_error("Incorrect compact replay");
+    }
+    std::sort(times.begin(), times.end());
+    std::cout << "Schedule " << f.nodeCount() << ' ' << peak << ' ' << std::fixed
+              << std::setprecision(3) << times[samples/2] << '\n';
+    if (samples == 1 && peak > f.nodeCount() + 16384)
+        throw std::runtime_error("Unexpected temporary schedule storage");
+}
+
 void repeated(std::size_t steps, std::size_t samples) {
     const double factor = static_cast<double>(steps + 1);
     const Recording model(steps, true);
@@ -185,6 +213,7 @@ void repeated(std::size_t steps, std::size_t samples) {
         return model.recorder.finalize({model.x, -0.0, model.x});
     });
     const auto f = model.snapshot();
+    schedule(f, samples, factor);
     const auto archive = af::serialize(f);
     save(f, samples, archive, false);
     save(f, samples, archive, true);

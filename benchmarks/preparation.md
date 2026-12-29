@@ -25,6 +25,7 @@ Each row reports one preparation operation.
 | Composed | Reserve and call a [recorded 256-step block](../docs/composition.md) for the same recurrence |
 | Snapshot | Finalize the running value, a passive negative zero and the same running value again |
 | Prefix | Select the initial input twice with a passive negative zero between them |
+| Schedule | Assign live slots for compact replay and verify a Jacobian-vector product |
 | Save | Serialize the full snapshot to a v1 byte vector and compare it with a reference archive |
 | SaveInto | Write the same bytes to an existing buffer with no further allocation |
 | Load | Decode and validate the full snapshot from a v1 byte vector |
@@ -58,7 +59,8 @@ default-aligned storage. Process memory can be higher.
 
 The smoke test checks that a full snapshot fits the compact node array
 plus one 32-bit slot per source node, that selecting the first input uses
-bounded space, that saving fits one archive and that loading fits one node array. For the three
+bounded space, that scheduling fits one byte per node, that saving fits
+one archive and that loading fits one node array. For the three
 optimization workloads, the checks allow 17, 29 and 19 bytes per source
 node respectively. Each check allows another 16 KiB for handles, pages,
 small output arrays and runtime bookkeeping.

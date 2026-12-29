@@ -20,56 +20,49 @@ struct ValueSchedule {
 
     ValueSchedule(const Function& f, const Program& p) : function(f) {
         const Index count = p.nodes.size();
-        // Program slot IDs are checked 32-bit quantities. A last use of
-        // count pins an output until all reported values have been copied.
-        std::vector<std::uint32_t> last(count);
-        auto operands = [](const Node& n, auto visit) {
-            if (n.op == Op::constant) return;
-            visit(n.a);
-            if (n.op != Op::unary) visit(n.b);
-            if (n.ternary()) visit(n.c);
+        // A byte for an earlier node tells us whether a later user or
+        // output keeps it live. On reaching the node, replace that byte
+        // with a mask of the operands that it reads for the last time.
+        std::vector<std::uint8_t> uses(count);
+        Index live = 0;
+        auto retain = [&](Index id) {
+            if (uses[id]) return false;
+            uses[id] = 1;
+            ++live;
+            return true;
         };
-        for (Index i = p.inputs; i < count; ++i) {
+        for (auto id : p.outputs) retain(id);
+        slots = (std::max)(p.inputs, live);
+        for (Index i = count; i-- > p.inputs;) {
             const auto& n = p.nodes[i];
             if (routesTangent(n)) ++branches;
             if (cancelsTangent(n) || n.op == Op::compare) needsPaths = true;
-            operands(n, [&](Index id) { last[id] = static_cast<std::uint32_t>(i); });
+            --live; // Every non-input in a finalized graph is reachable.
+            std::uint8_t mask = 0, bit = 1;
+            Program::operands(n, [&](Index id) {
+                if (retain(id)) mask |= bit; // Repeated arguments die once.
+                bit = static_cast<std::uint8_t>(bit << 1);
+            });
+            uses[i] = mask;
+            slots = (std::max)(slots, live);
         }
-        for (auto id : p.outputs) last[id] = static_cast<std::uint32_t>(count);
 
-        // At most three operands die at each node. A one-byte histogram
-        // gives the exact peak before allocating the final map. Release it
-        // first so we never need a second, full-width copy of the slot IDs.
-        slots = p.inputs;
-        {
-            std::vector<std::uint8_t> deaths(count);
-            Index live = 0;
-            for (Index i = 0; i < count; ++i) {
-                if (i < p.inputs && last[i]) ++live;
-                if (last[i] && last[i] < count) ++deaths[last[i]];
-            }
-            for (Index i = p.inputs; i < count; ++i) {
-                live = live - deaths[i] + 1;
-                slots = (std::max)(slots, live);
-            }
-        }
-        const auto pack = [&](auto& slot) {
+        // Read each mask before overwriting it. The one-byte layout can
+        // reuse the allocation directly, even on a very long recording.
+        const auto pack = [&](auto& slot, const auto& masks) {
             using Id = typename std::decay_t<decltype(slot)>::value_type;
-            slot.resize(count);
             std::vector<Id> free;
             Index next = p.inputs;
             for (Index i = 0; i < p.inputs; ++i) {
+                if (!masks[i]) free.push_back(static_cast<Id>(i));
                 slot[i] = static_cast<Id>(i);
-                if (!last[i]) free.push_back(slot[i]);
             }
             for (Index i = p.inputs; i < count; ++i) {
-                // All operands are read before the result is written.
-                operands(p.nodes[i], [&](Index id) {
-                    if (last[id] == i) {
-                        free.push_back(slot[id]);
-                        last[id] = 0; // release a repeated operand only once
-                    }
-                });
+                const auto mask = masks[i];
+                const auto& n = p.nodes[i];
+                if (mask & 1u) free.push_back(slot[n.a]);
+                if (mask & 2u) free.push_back(slot[n.b]);
+                if (mask & 4u) free.push_back(slot[n.c]);
                 if (free.empty()) slot[i] = static_cast<Id>(next++);
                 else {
                     slot[i] = free.back();
@@ -77,9 +70,14 @@ struct ValueSchedule {
                 }
             }
         };
-        if (slots <= 256) pack(mapping.emplace<0>());
-        else if (slots <= 65536) pack(mapping.emplace<1>());
-        else pack(mapping.emplace<2>());
+        if (slots <= 256) {
+            auto& small = mapping.emplace<0>(std::move(uses));
+            pack(small, small);
+        } else if (slots <= 65536) {
+            pack(mapping.emplace<1>(count), uses);
+        } else {
+            pack(mapping.emplace<2>(count), uses);
+        }
     }
 
     static Index bytesForBits(Index n) noexcept { return n/8 + (n%8 != 0); }
