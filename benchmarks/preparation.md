@@ -51,9 +51,22 @@ while interleaved transfer has space for one extra 32-bit slot per node.
 The original recording storage is already live at the start of the
 measurement. The returned function takes ownership of that allocation.
 
+## Sparse planning
+
+The last table times construction of a [sparse Jacobian](../docs/sparse.md)
+for eight balances observed at equal intervals. At each step the balance
+increases by the opening balance times a fixed rate. Both inputs affect
+every row. `Complete` declares only these two inputs and `Unused` adds a
+third input that appears in no row. Both plans must contain 16 entries
+and use eight reverse sweeps. The benchmark checks the pattern, values
+and analytic derivatives after each measurement. The smoke test allows
+two bytes per node for dependencies plus 16 KiB for the small returned
+plan, coloring data and bookkeeping. Wider models can also need a stack.
+
 ## Measurements
 
-Time is the median of seven passes in milliseconds. Recording time
+Time is the median of seven passes, in microseconds for sparse planning
+and milliseconds for all other tables. Recording time
 includes creating the recorder and any reservation. The composed case
 uses an existing block. The smoke test compares its serialized result
 byte for byte with the directly recorded graph. The remaining rows

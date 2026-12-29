@@ -141,6 +141,92 @@ void largeDiagonal() {
               y[i] == x[i]*x[i] && entries[i] == 2*x[i], "Diagonal row mismatch");
 }
 
+void wraparound() {
+    // Revisit exactly the same ancestors after the 16-bit marker wraps,
+    // twice. All intervening rows name a single constant.
+    af::Recorder r;
+    const auto x = r.input(), p = x*x;
+    // Force the general traversal, even with no control conflicts.
+    for (unsigned i = 0; i < 16; ++i) (void)r.input();
+    constexpr Index period = 65535;
+    std::vector<af::Scalar> outputs(2*period+1, r.constant(-0.0));
+    outputs[0] = outputs[period] = outputs[2*period] = p;
+    const auto f = r.finalizeAndReset(outputs);
+    const af::SparseJacobian plan(f);
+    check(plan.nonzeros() == 3 && plan.sweeps() == 3, "Stale sparse visit marker");
+    auto w = plan.createWorkspace();
+    Buffer values(outputs.size()), entries(3);
+    plan.evaluate(w, Buffer(17,4), values, entries);
+    check(entries == Buffer{8,8,8} && plan.columnIndices() == Indices{0,0,0}, "Repeated columns");
+    for (Index i = 0; i < outputs.size(); ++i) {
+        const Index expected = i%period == 0 ? 1 : 0;
+        check(plan.rowOffsets()[i+1] - plan.rowOffsets()[i] == expected, "Repeated row offsets");
+    }
+}
+
+void completeRows() {
+    // The first operand alone reaches every input. The unfinished branch
+    // shares a singular passive choice with the second output. Dropping
+    // the conflict would seed both together and cancel the singularity.
+    af::Recorder r;
+    const auto x = r.input();
+    const auto root = af::sqrt(af::select(x > 0, 0.0, 1.0));
+    const auto f = r.finalize({x+root, -root});
+    const af::SparseJacobian plan(f);
+    check(plan.sweeps() == 2 && plan.nonzeros() == 1, "Missing control conflict");
+    auto w = plan.createWorkspace();
+    Buffer values(2), entries(1);
+    rejects<std::domain_error>([&] { plan.evaluate(w, {1}, values, entries); });
+    parity(f, plan, w, {-1});
+
+    // Visit shared siblings and input-only rows with the general traversal.
+    const auto y = r.input();
+    for (unsigned i = 0; i < 15; ++i) (void)r.input();
+    const auto common = af::fma(x,y,x);
+    const auto full = r.finalizeAndReset({af::fma(common*common, common, x+y), x, y, common});
+    const af::SparseJacobian grouped(full);
+    check(grouped.rowOffsets() == Indices{0,2,3,4,6} && grouped.sweeps() == 3, "Full row grouping");
+    auto scratch = grouped.createWorkspace();
+    Buffer point(17,1);
+    point[0] = -2;
+    point[1] = 3;
+    parity(full, grouped, scratch, point);
+}
+
+void maskWidths() {
+    for (unsigned count : {2u, 3u, 7u, 8u, 15u, 16u, 17u}) {
+        af::Recorder r;
+        std::vector<af::Scalar> x;
+        for (unsigned i = 0; i < count; ++i) x.push_back(r.input());
+        // When available the middle input affects the predicate alone.
+        const auto gate = x[count/2] > 0;
+        const auto branch = af::select(gate, x.front(), -x.back());
+        const auto product = af::fma(x.front(), x.front(), x.back());
+        const auto f = r.finalize({branch, product, x.back(), branch, -0.0, x.front()});
+        const auto single = r.finalizeAndReset({product});
+        for (const auto& model : {f, af::optimize(f), af::deserialize(af::serialize(f)), single}) {
+            const af::SparseJacobian plan(model);
+            const Index high = count-1;
+            if (model.outputCount() == 1) {
+                check(plan.sweeps() == 1 && plan.columnIndices() == Indices{0,high},
+                      "Single output dependencies");
+            } else {
+                check(plan.rowOffsets() == Indices{0,2,4,5,7,7,8} &&
+                      plan.columnIndices() == Indices{0,high,0,high,high,0,high,0} &&
+                      plan.sweeps() == 4, "Incorrect high input bit or branch pattern");
+            }
+            auto w = plan.createWorkspace();
+            Buffer point(count);
+            for (double v : {-2.0, -0.0, 0.0, 3.0}) {
+                point.front() = -v;
+                point.back() = v;
+                point[count/2] = v;
+                parity(model, plan, w, point);
+            }
+        }
+    }
+}
+
 void contracts() {
     af::Recorder r;
     const auto x = r.input(), y = r.input();
@@ -238,6 +324,9 @@ int main() {
     layout();
     sparseGraphs();
     largeDiagonal();
+    wraparound();
+    completeRows();
+    maskWidths();
     contracts();
     errors();
 }

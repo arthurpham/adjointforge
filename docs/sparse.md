@@ -52,9 +52,17 @@ Each evaluation still checks all forward values.
 
 ## Work and storage
 
-Plan construction walks the ancestors of each output using an explicit
-stack. It records dependencies directly in CSR order without a dense
-matrix. Greedy coloring assigns each row to the first group with disjoint
+With multiple outputs and at most 16 inputs, the planner can propagate
+input dependencies in one forward pass. Each node uses a two-byte mask.
+A selection takes the union of the two arms and ignores the predicate.
+If an active choice between passive arms requires extra conflict checks,
+the planner switches to the general algorithm. Single outputs and wider
+graphs use that algorithm directly. It walks each output's ancestors
+using a two-byte visit marker per node and a stack of 32-bit node indices.
+Both algorithms write directly to CSR storage and release the dependency
+table after construction. See the [planning benchmark](../benchmarks/preparation.md#sparse-planning).
+
+Greedy coloring assigns each row to the first group with disjoint
 input columns. Simultaneous unit seeds then recover each row's derivatives
 from the same reverse sweep. The plan also separates rows with potentially
 shared derivative paths through choices of literal values. This preserves

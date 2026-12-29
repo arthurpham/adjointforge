@@ -168,6 +168,7 @@ PREPARATION = {"Record": 524293, "Reserved": 524293, "Composed": 524293,
                "SaveInto": 524294, "Load": 524294, "Optimize": 262149,
                "Unique": 262147, "Constants": 5}
 TRANSFER = ("Ordered", "Interleaved")
+SPARSE_LAYOUTS = {"Complete": 524290, "Unused": 524291}
 POOLS = ("Values", "JVP", "Gradient", "HVP")
 COLD = ((4, 1), (4, 4), (1, 4))
 BUDGET = "jit_budget/SSE2/"
@@ -208,6 +209,16 @@ def extended(lines, times, sizes, backends):
         if name != "Prefix":  # Can round to zero at millisecond precision.
             times[key + "_ms"] = latency
     require(next(rows, "").partition(" ")[0] not in PREPARATION, "Unexpected preparation row")
+
+    if any(line.startswith("Sparse planning,") for line in lines):
+        rows = table(lines, "Sparse planning,", rf"Sparse planning, steps 262144, samples {SAMPLES}",
+                     "Layout Nodes PeakAdditionalBytes MedianUs")
+        for layout, nodes in SPARSE_LAYOUTS.items():
+            peak, duration = row(rows, rf"{layout} {nodes} (\d+) (\S+)")
+            key = "sparse_planning/" + layout.lower()
+            sizes[key + "_peak"] = int(peak)
+            times[key + "_us"], = numbers([duration])
+        require(next(rows, "").partition(" ")[0] not in SPARSE_LAYOUTS, "Unexpected sparse planning row")
 
     if any(line.startswith("Sparse projection,") for line in lines):
         sparse_projection(lines, times, sizes)
@@ -280,6 +291,8 @@ def extended_times(times, backends):
     expected = {f"preparation/{name.lower()}_ms" for name in PREPARATION if name != "Prefix"}
     if "transfer/ordered_ms" in times:
         expected.update(f"transfer/{name.lower()}_ms" for name in TRANSFER)
+    if "sparse_planning/complete_us" in times:
+        expected.update(f"sparse_planning/{name.lower()}_us" for name in SPARSE_LAYOUTS)
     if "sparse_projection/workers_1/ordinary_us" in times:
         expected.update(f"sparse_projection/workers_{n}/{mode}_us"
                         for n in (1, 4) for mode in ("ordinary", "checkpoint"))
@@ -335,6 +348,8 @@ def validate_sizes(times, sizes):
     if "preparation/record_ms" in times:
         expected.update(f"preparation/{name.lower()}_peak" for name in PREPARATION)
         expected.update({"archive/expanded", "archive/custom"})
+        if "sparse_planning/complete_us" in times:
+            expected.update(f"sparse_planning/{name.lower()}_peak" for name in SPARSE_LAYOUTS)
         if "sparse_projection/workers_1/ordinary_us" in times:
             expected.add("sparse_projection/slot_map")
         if "transfer/ordered_ms" in times:
@@ -441,6 +456,7 @@ def parse_log(text, require_extended=False):
         for prefix, _, operations in PROJECTION_TABLES:
             require(f"projection/{operations[0][0]}/ordinary_us" in times, f"Missing {prefix} table")
         require("transfer/ordered_ms" in times, "Missing recording transfer")
+        require("sparse_planning/complete_us" in times, "Missing sparse planning")
         require("sparse_projection/workers_1/ordinary_us" in times, "Missing sparse projection")
     validate_sizes(times, sizes)
     return times, sizes
