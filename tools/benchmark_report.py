@@ -140,6 +140,34 @@ def custom_calls(lines, times, sizes, target):
             "Call strip checksum mismatch")
 
 
+REDUCTIONS = ("Tiled", "Reduced", "Reduced4")
+
+
+def loop_reduction(lines, times, sizes, target):
+    prefix = "Loop reduction,"
+    rows = table(lines, prefix)
+    mode, = row(rows, rf"{prefix} {target} (JIT|interpreted), rows 32768, groups 8, samples {SAMPLES}")
+    require(target != "scalar" or mode == "interpreted", "Invalid scalar loop compilation")
+    row(rows, "Method Workspace_bytes Median_ms Total")
+    for method in REDUCTIONS:
+        scratch, latency, checksum = row(rows, rf"{method} (\d+) (\S+) (\S+)")
+        key = f"reduction/{target}/{mode}/{method.lower()}"
+        times[key + "_ms"], total = numbers([latency, checksum])
+        require(total == 90538.553760, "Incorrect loop reduction checksum")
+        sizes[key + "_scratch"] = int(scratch)
+    require(next(rows, "").partition(" ")[0] not in REDUCTIONS, "Unexpected loop reduction row")
+
+
+def reduction_sizes(key):
+    _, backend, mode, _ = key.split("/")
+    lanes = LANES[backend]
+    packed = lanes if backend != "scalar" else 0
+    workspace = 16 * (353*(1+packed) + (packed if mode == "JIT" else 0))
+    worker = workspace + 8*(96+lanes*16)
+    fold = 8*9*113
+    return {"tiled": workspace + 8*(32*241+113), "reduced": worker+fold, "reduced4": 4*worker+fold}
+
+
 def repeated_projection(lines, times, sizes, target):
     prefix = "Repeated projection, requested "
     require(sum(s.startswith("Repeated projection,") for s in lines) == 2,
@@ -399,6 +427,11 @@ def validate_sizes(times, sizes):
                     workspace += 16*width
                 require(sizes.get(scratch) == workspace, "Incorrect recurrence workspace size")
     for key in times:
+        if key.startswith("reduction/"):
+            scratch = key[:-3] + "_scratch"
+            expected.add(scratch)
+            method = key[:-3].split("/")[-1]
+            require(sizes.get(scratch) == reduction_sizes(key)[method], "Incorrect loop workspace size")
         if key.startswith(("projection/", "calls/", "sparse_projection/")):
             expected.add(key[:-3] + "_scratch")
         if key.startswith(("jit/", "calls/packed-", "jit_group/", "jit_budget/")):
@@ -438,6 +471,8 @@ def reference_key(key):
         return SCALAR + key.split("/")[-1]
     if key.startswith(("projection/", "sparse_projection/")):
         return key.rsplit("/", 1)[0] + "/ordinary_us"
+    if key.startswith("reduction/"):
+        return key.rsplit("/", 1)[0] + "/tiled_ms"
     if key.startswith("repeated/"):
         return key.rsplit("/", 1)[0] + "/interpreted_ms"
     if key.startswith("calls/"):
@@ -512,6 +547,8 @@ def parse_log(text, require_extended=False):
     projection(lines, times, sizes)
     custom_calls(lines, times, sizes, backends[-1] if backends else "scalar")
     compilation(lines, times, sizes, backends)
+    if require_extended or any(s.startswith("Loop reduction,") for s in lines):
+        loop_reduction(lines, times, sizes, backends[-1] if backends else "scalar")
     if require_extended or any(s.startswith("Repeated projection,") for s in lines):
         repeated_projection(lines, times, sizes, backends[-1] if backends else "scalar")
     if require_extended or any(s.startswith("Graph preparation,") and ", samples " in s for s in lines):
@@ -549,6 +586,9 @@ def speedups(times):
             expected.update(f"projection/{op}/{mode}_us" for op, _, _ in operations
                             for mode in ("ordinary", "checkpoint"))
     target = backends[-1] if backends else "scalar"
+    if any(key.startswith("reduction/") for key in times):
+        mode = "JIT" if backends and f"reduction/{target}/JIT/tiled_ms" in times else "interpreted"
+        expected.update(f"reduction/{target}/{mode}/{method.lower()}_ms" for method in REDUCTIONS)
     if any(key.startswith("repeated/") for key in times):
         expected.add(f"repeated/{target}/interpreted_ms")
         if backends and f"repeated/{target}/JIT_ms" in times:

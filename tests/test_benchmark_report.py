@@ -161,6 +161,11 @@ REPEATED_ROWS = """Payment Direction Loss Gradient HVP
 1.5 0.5 0.722636712084 1.063698553788 0.391432719377
 1.625 0.75 0.861715167548 1.161556733632 0.587149079065
 1.75 1 1.013025895492 1.259414913476 0.782865438754"""
+REDUCTION = """Loop reduction, SSE2 JIT, rows 32768, groups 8, samples 7
+Method Workspace_bytes Median_ms Total
+Tiled 79576 12.0 90538.553760
+Reduced 26136 8.0 90538.553760
+Reduced4 80136 3.0 90538.553760"""
 REPEATED = f"""Repeated projection, requested interpreted, steps 262144, rows 8, block 64, backend SSE2, block HVP JIT no
 Recorded nodes 134, code bytes 0, workspace bytes 12864, batch bytes 704
 Plan setup us 0.1, samples 7, median replay seconds 0.08
@@ -339,10 +344,10 @@ Interleaved 524294 2097432 5.603"""
         self.assertEqual(current["speedups"]["transfer/ordered_ms"], 2)
         self.assertEqual(current["bytes"]["transfer/interleaved_peak"], 2097432)
         complete = "\n".join((ENVIRONMENT, log, MATRICES, SPARSE_PROJECTION, MIDPOINT, MID_HESSIAN,
-                              SPARSE_PLANNING, REPEATED))
+                              SPARSE_PLANNING, REPEATED, REDUCTION))
         tracker.report(complete, PLATFORM, "current", require_extended=True)
         for incomplete in (complete.replace(ENVIRONMENT, ""), complete.replace(REPEATED, ""),
-                           complete.replace(block, ""), complete.replace(MATRICES, ""),
+                           complete.replace(block, ""), complete.replace(MATRICES, ""), complete.replace(REDUCTION, ""),
                            complete.replace(MIDPOINT, ""), complete.replace(SPARSE_PLANNING, ""),
                            complete.replace(SPARSE_PROJECTION, ""), complete.replace(MID_HESSIAN, "")):
             with self.assertRaises(ValueError):
@@ -352,6 +357,27 @@ Interleaved 524294 2097432 5.603"""
             with self.assertRaises(ValueError):
                 report(invalid)
         del current["bytes"]["transfer/ordered_peak"]
+        with self.assertRaises(ValueError):
+            report(log, current)
+
+    def test_loop_reduction(self):
+        log = LOG + REDUCTION
+        current = report(log, report())
+        self.assertEqual(len(current["comparison"]["added"]), 3)
+        key = "reduction/SSE2/JIT/"
+        self.assertEqual(current["speedups"][key + "reduced_ms"], 1.5)
+        self.assertEqual(current["speedups"][key + "reduced4_ms"], 4)
+        self.assertEqual(current["bytes"][key + "tiled_scratch"], 79576)
+        self.assertEqual(report("  " + log.replace("\n", "\r\n  "))["times"], current["times"])
+        for old, new in (("32768", "512"), ("Reduced4", "Tiled"), ("SSE2", "AVX2"),
+                         ("samples 7", "samples 1"), ("90538.553760", "90538.553761"),
+                         ("JIT", "interpreted"), ("8.0", "nan"), ("79576", "79575")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                report(LOG + REDUCTION.replace(old, new, 1))
+        for bad in (REDUCTION + "\n" + REDUCTION, REDUCTION.rsplit("\n", 1)[0]):
+            with self.assertRaises(ValueError):
+                report(LOG + bad)
+        del current["times"][key + "reduced_ms"]
         with self.assertRaises(ValueError):
             report(log, current)
 

@@ -50,4 +50,28 @@ inline void unpackRows(const double* packed, Index columns, double* rows, SlotAt
             rows[j * columns + i] = packed[slot(i) * width + j];
 }
 
+// Transpose only in registers. Each column receives lanes in row order.
+// All summands are finite. A sum that overflows stays nonfinite, so the
+// reducer can check the group once, outside speculative SIMD replay.
+template<class Ops, class SlotAt>
+inline void sumRows(const double* packed, Index columns, double* sums, SlotAt slot) noexcept {
+    constexpr Index width = Ops::width;
+    Index i = 0;
+    for (; columns - i >= width; i += width) {
+        typename Ops::Vec tile[width];
+        for (Index j = 0; j < width; ++j)
+            tile[j] = Ops::load(packed + slot(i + j) * width);
+        Ops::transpose(tile);
+        auto total = Ops::load(sums + i);
+        for (const auto& row : tile) total = Ops::add(total, row);
+        Ops::store(sums + i, total);
+    }
+    for (; i < columns; ++i) {
+        auto total = sums[i];
+        const auto* x = packed + slot(i) * width;
+        for (Index j = 0; j < width; ++j) total += x[j];
+        sums[i] = total;
+    }
+}
+
 } // namespace adjointforge::detail

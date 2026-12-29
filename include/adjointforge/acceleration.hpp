@@ -19,11 +19,13 @@ const char* backendName(Backend target) noexcept;
 
 namespace detail {
 struct Execution;
+struct ReductionModel;
 struct ParallelState;
 template<class Model, class Scratch, class Job> struct WorkerPool;
 }
 
 class BatchWorkspace {
+    friend struct detail::ReductionModel;
     friend class Accelerator;
     std::shared_ptr<const detail::Execution> plan_;
     Workspace scalar_;
@@ -36,6 +38,7 @@ public:
 };
 
 class Accelerator {
+    friend struct detail::ReductionModel;
     friend class HvpAccelerator;
     explicit Accelerator(const std::shared_ptr<const detail::Execution>& plan) noexcept : plan_(plan) {}
     friend struct detail::WorkerPool<Accelerator, BatchWorkspace, detail::BatchRequest>;
