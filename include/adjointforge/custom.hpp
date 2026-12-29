@@ -11,6 +11,7 @@ namespace adjointforge {
 // Callbacks must be deterministic and safe for concurrent calls. Recording
 // retains a shared copy of the rule. Capture any required state by value.
 class CustomUnary {
+    friend class CustomRegistry;
 public:
     using Callback = std::function<double(double)>;
 
@@ -44,6 +45,7 @@ public:
 };
 
 class CustomBinary {
+    friend class CustomRegistry;
 public:
     using Gradient = detail::CustomRule::Gradient; // dx, dy
     using Hessian = detail::CustomRule::Hessian;   // dxx, dxy, dyy

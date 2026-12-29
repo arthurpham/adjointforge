@@ -47,8 +47,9 @@ the target, compiler ABI, standard library and runtime configuration.
   leave destinations untouched. Numerical row failures preserve completed
   rows and invalidate the remaining suffix with NaNs. Exception text,
   performance and bitwise agreement across backends can change.
-- The [graph archive](serialization.md) has its own format version, currently
-  1. Preserve existing tag meanings and bump the format version for
+- The [graph archive](serialization.md) has its own format version. Plain
+  archives use version 1. [Registered custom calls](registry.md) use version
+  2. Preserve existing tag meanings and bump the format version for
   incompatible encodings. An older reader rejects unknown versions or
   operations with `std::invalid_argument`. Keep the model schema and source
   alongside saved graphs. Recreate workspaces and plans after loading.
@@ -61,8 +62,9 @@ test](../tests/consumer/api_contract.cpp) exercises legacy and current
 calls against the installed package, including recovery after invalid
 inputs. The [version checks](../tests/consumer/version.cmake) exercise
 the installed CMake version file. The library's [serialization
-tests](../tests/serialization.cpp) retain an independent version 1 byte
-fixture to detect incompatible format changes.
+tests](../tests/serialization.cpp) and [registry tests](../tests/registry.cpp)
+retain independent version 1 and 2 byte fixtures to detect incompatible
+format changes.
 
 On upgrade, rebuild this consumer and your application. Check the models
 you have saved and the numerical tolerances you require on every deployment

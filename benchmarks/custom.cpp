@@ -1,5 +1,6 @@
 #include "../examples/custom_option.hpp"
 #include <adjointforge/second_order.hpp>
+#include <adjointforge/registry.hpp>
 #ifdef AF_BENCH_ACCELERATION
 #include <adjointforge/hvp.hpp>
 #endif
@@ -21,14 +22,19 @@ using Clock = std::chrono::steady_clock;
 
 double strike(Index i) { return 70.0 + 2.0*static_cast<double>(i); }
 
-af::Function portfolio(Index size, bool custom) {
+// The ID is the strike in cents in this model's schema.
+std::uint64_t id(Index i) { return 7000 + 200*i; }
+
+af::Function portfolio(Index size, bool custom, af::CustomRegistry& writer) {
     af::Recorder r;
     const auto forward = r.input(), deviation = r.input();
     af::Scalar sum = 0;
     for (Index i = 0; i < size; ++i) {
         const double k = strike(i);
         if (custom) {
-            sum += custom_option::call(k)(forward, deviation);
+            const auto call = custom_option::call(k);
+            writer.bind(id(i), call);
+            sum += call(forward, deviation);
         } else {
             const auto a = af::log(forward/k)/deviation + 0.5*deviation;
             sum += forward*af::normal_cdf(a) - k*af::normal_cdf(a-deviation);
@@ -120,12 +126,45 @@ void measure(const std::string& name, const Scenarios& s, Index samples, Run run
               << " us/scenario, checksum " << std::setprecision(7) << checksum << '\n';
 }
 
+struct Archive {
+    Index bytes = 0;
+    double save = 0, load = 0;
+};
+
+af::Function roundTrip(Index count, bool custom, Index samples, Archive& result) {
+    af::CustomRegistry writer, reader;
+    const auto f = portfolio(count, custom, writer);
+    if (custom)
+        for (Index i = count; i-- > 0;) reader.bind(id(i), custom_option::call(strike(i)));
+    const auto bytes = writer.serialize(f);
+    const auto restored = reader.deserialize(bytes);
+    if (reader.serialize(restored) != bytes || restored.customFunctionCount() != writer.size())
+        throw std::runtime_error("Invalid restored model");
+    Data saves(samples), loads(samples);
+    for (Index i = 0; i < samples; ++i) {
+        const auto start = Clock::now();
+        const auto encoded = writer.serialize(f);
+        const auto between = Clock::now();
+        const auto loaded = reader.deserialize(encoded);
+        const auto stop = Clock::now();
+        saves[i] = std::chrono::duration<double, std::micro>(between-start).count();
+        loads[i] = std::chrono::duration<double, std::micro>(stop-between).count();
+        if (encoded != bytes || loaded.nodeCount() != f.nodeCount())
+            throw std::runtime_error("Inconsistent custom archive");
+    }
+    std::sort(saves.begin(), saves.end());
+    std::sort(loads.begin(), loads.end());
+    result = {bytes.size(), saves[samples/2], loads[samples/2]};
+    return restored;
+}
+
 void benchmark(bool smoke) {
     const Index count = smoke ? 5 : 32, samples = smoke ? 1 : 7;
     const Scenarios s(count, smoke ? 17 : 257);
     std::cout << "Call strip, strikes " << count << ", rows " << s.rows << ", samples " << samples << '\n';
+    Archive results[2];
     for (bool custom : {false,true}) {
-        const auto f = portfolio(count, custom);
+        const auto f = roundTrip(count, custom, samples, results[custom]);
         const std::string name = custom ? "Custom" : "Expanded";
         const af::SecondOrder model(f);
         auto w = model.createWorkspace();
@@ -150,6 +189,12 @@ void benchmark(bool smoke) {
             packed.evaluate(hw, s.inputs, s.directions, s.rows, out.values, out.gradients, out.products);
         });
 #endif
+    }
+    std::cout << "Call strip archives\nModel Bytes SaveUs LoadUs\n";
+    for (bool custom : {false,true}) {
+        const auto& a = results[custom];
+        std::cout << (custom ? "Custom " : "Expanded ") << a.bytes << ' '
+                  << std::setprecision(3) << a.save << ' ' << a.load << '\n';
     }
 }
 } // namespace

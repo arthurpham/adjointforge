@@ -90,6 +90,7 @@ if(BUILD_TESTING)
     adjointforge_add_test(randomized tests/randomized.cpp)
     adjointforge_add_test(optimization tests/optimization.cpp)
     adjointforge_add_test(serialization tests/serialization.cpp)
+    adjointforge_add_test(registry tests/registry.cpp)
     adjointforge_add_test(curvature tests/curvature.cpp)
     adjointforge_add_test(second_order tests/second_order.cpp)
     adjointforge_add_test(passive tests/passive.cpp)
@@ -169,7 +170,7 @@ if(BUILD_TESTING)
         target_link_libraries(concurrency_stress PRIVATE AdjointForge::Acceleration)
         set_tests_properties(concurrency_stress PROPERTIES TIMEOUT 90)
         set(concurrency_tests
-            replay checkpoint compact compact_jvp custom_acceleration second_order sparse
+            replay checkpoint compact compact_jvp custom_acceleration registry second_order sparse
             hvp_contract plan_cache hvp_cache shared_sweeps
             parallel_compact parallel_batch parallel_hvp parallel_sparse jvp_batch jit concurrency_stress)
         set_tests_properties(${concurrency_tests} PROPERTIES LABELS concurrency)

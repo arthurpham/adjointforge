@@ -34,3 +34,18 @@ second-order scratch drops from 15,456 to 2,144 bytes per worker. This
 excludes the 32 shared rule objects, their captures and the lookup table.
 A larger rule may save more operations. A small rule can cost more than
 equivalent vector arithmetic since each lane calls it separately.
+
+## Saving the option strip
+
+The benchmark loads both functions from saved graphs before running the
+pricing checks. The expanded model uses version 1 and the custom model
+uses [version 2 with a registry](../docs/registry.md). For this portfolio
+the application ID equals the strike in cents. The reader sets up its
+own callback instances in reverse registration order.
+
+The final table reports the archive length in bytes and median save and
+load times in microseconds per model. The timers include checksum and
+graph storage costs and exclude registry setup, model recording,
+destruction and replay. The 32-strike model needs 7,756 bytes in expanded
+form and 1,100 bytes with registered calls. The service must also retain
+the rule definitions and strike configuration.

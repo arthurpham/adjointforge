@@ -5,6 +5,7 @@
 #include <adjointforge/hvp.hpp>
 #include <adjointforge/jvp.hpp>
 #include <adjointforge/serialization.hpp>
+#include <adjointforge/registry.hpp>
 #include <adjointforge/second_order.hpp>
 #include <adjointforge/compact.hpp>
 #include <adjointforge/checkpoint.hpp>

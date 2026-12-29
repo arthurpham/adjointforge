@@ -99,7 +99,8 @@ Constant calls can fold into ordinary literals.
 `Function::customFunctionCount()` returns the number of distinct retained
 rules. Shared callback objects, captured data and registry storage are
 separate from reported workspace bytes. Version 1 archives cannot represent
-live callbacks. `serialize` throws `std::invalid_argument` when this count
-is nonzero. Record such a model again using its application configuration.
+live callbacks. Plain `serialize` throws `std::invalid_argument` when this
+count is nonzero. Use [CustomRegistry](registry.md) to record stable rule
+IDs in version 2 files and supply the matching callbacks on each host.
 The [call strip benchmark](../benchmarks/custom.md) compares a custom rule
 with a model built from elementary operations.

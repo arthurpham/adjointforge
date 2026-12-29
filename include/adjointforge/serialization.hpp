@@ -152,55 +152,54 @@ inline Node readNode(const Byte* p, const Graph& graph) {
     return n;
 }
 
-} // namespace detail::archive
-
-inline std::vector<std::uint8_t> serialize(const Function& f) {
-    namespace wire = detail::archive;
-    if (f.customFunctionCount())
-        throw std::invalid_argument("Custom functions cannot be serialized");
-    if (f.nodeCount() > detail::Slot::limit || f.outputCount() > detail::Slot::limit)
-        throw std::length_error("Graph exceeds version 1 field widths");
-    const auto nodes = static_cast<std::uint32_t>(f.nodeCount());
-    const auto outputs = static_cast<std::uint32_t>(f.outputCount());
-    const auto size = wire::sizeOf(nodes, outputs);
+template<class WriteNode>
+inline std::vector<Byte> writeProgram(const Program& program, std::uint32_t format,
+                                      WriteNode write) {
+    if (program.nodes.size() > Slot::limit || program.outputs.size() > Slot::limit)
+        throw std::length_error("Graph exceeds archive field widths");
+    const auto nodes = static_cast<std::uint32_t>(program.nodes.size());
+    const auto outputs = static_cast<std::uint32_t>(program.outputs.size());
+    const auto size = sizeOf(nodes, outputs);
     std::vector<std::uint8_t> bytes;
     if (size > bytes.max_size()) throw std::length_error("Graph exceeds byte buffer capacity");
     bytes.resize(static_cast<std::size_t>(size));
     auto* p = bytes.data();
-    wire::put(p, wire::magic);
-    wire::put(p + 4, wire::version);
-    wire::put(p + 8, static_cast<std::uint32_t>(f.inputCount()));
-    wire::put(p + 12, nodes);
-    wire::put(p + 16, outputs);
-    p += wire::header;
-    for (const auto& n : f.program_->nodes) {
-        wire::writeNode(p, n);
-        p += wire::record;
+    put(p, magic);
+    put(p + 4, format);
+    put(p + 8, static_cast<std::uint32_t>(program.inputs));
+    put(p + 12, nodes);
+    put(p + 16, outputs);
+    p += header;
+    for (const auto& n : program.nodes) {
+        write(p, n);
+        p += record;
     }
-    for (auto id : f.program_->outputs) {
-        wire::put(p, static_cast<std::uint32_t>(id));
+    for (auto id : program.outputs) {
+        put(p, static_cast<std::uint32_t>(id));
         p += 4;
     }
-    wire::put(p, wire::checksum(bytes.data(), bytes.size() - wire::trailer));
+    put(p, checksum(bytes.data(), bytes.size() - trailer));
     return bytes;
 }
 
-inline Function deserialize(const std::vector<std::uint8_t>& bytes, DeserializeLimits limits = {}) {
-    namespace wire = detail::archive;
+template<class ReadNode>
+inline std::shared_ptr<const Program> readProgram(const std::vector<Byte>& bytes,
+                                                  DeserializeLimits limits, std::uint32_t format,
+                                                  ReadNode read) {
     if (bytes.size() > limits.maxBytes) throw std::length_error("Graph exceeds byte limit");
     const auto* p = bytes.data();
-    if (bytes.size() < wire::header + wire::trailer ||
-        wire::get(p) != wire::magic || wire::get(p + 4) != wire::version)
+    if (bytes.size() < header + trailer ||
+        get(p) != magic || get(p + 4) != format)
         throw std::invalid_argument("Unsupported graph header");
 
-    const auto inputs = wire::get(p + 8), nodes = wire::get(p + 12), outputs = wire::get(p + 16);
+    const auto inputs = get(p + 8), nodes = get(p + 12), outputs = get(p + 16);
     if (!nodes || inputs > nodes || !outputs) throw std::invalid_argument("Invalid graph counts");
     if (nodes > limits.maxNodes || inputs > limits.maxInputs || outputs > limits.maxOutputs)
         throw std::length_error("Graph exceeds count limits");
-    if (wire::sizeOf(nodes, outputs) != bytes.size())
+    if (sizeOf(nodes, outputs) != bytes.size())
         throw std::invalid_argument("Graph length mismatch");
-    const auto payload = bytes.size() - wire::trailer;
-    if (wire::checksum(p, payload) != wire::get(p + payload))
+    const auto payload = bytes.size() - trailer;
+    if (checksum(p, payload) != get(p + payload))
         throw std::invalid_argument("Graph checksum mismatch");
 
     // Validate all sizes before reserving either array. Program then rebuilds
@@ -212,17 +211,30 @@ inline Function deserialize(const std::vector<std::uint8_t>& bytes, DeserializeL
     graph.inputs = inputs;
     graph.nodes.reserve(nodes);
     ids.reserve(outputs);
-    p += wire::header;
-    for (std::size_t i = 0; i < nodes; ++i, p += wire::record)
-        graph.append(wire::readNode(p, graph));
+    p += header;
+    for (std::size_t i = 0; i < nodes; ++i, p += record)
+        graph.append(read(p, graph));
     for (std::size_t i = 0; i < outputs; ++i, p += 4) {
-        const auto id = wire::get(p);
+        const auto id = get(p);
         if (id >= nodes || graph.nodes[id].op == detail::Op::compare)
             throw std::invalid_argument("Invalid graph output");
         ids.push_back(id);
     }
-    return Function(std::make_shared<const detail::Program>(
-        detail::Program::Ordered{}, std::move(graph), std::move(ids)));
+    return std::make_shared<const Program>(Program::Ordered{}, std::move(graph), std::move(ids));
+}
+
+} // namespace detail::archive
+
+inline std::vector<std::uint8_t> serialize(const Function& f) {
+    namespace wire = detail::archive;
+    if (f.customFunctionCount())
+        throw std::invalid_argument("Custom functions require a registry");
+    return wire::writeProgram(*f.program_, wire::version, wire::writeNode);
+}
+
+inline Function deserialize(const std::vector<std::uint8_t>& bytes, DeserializeLimits limits = {}) {
+    namespace wire = detail::archive;
+    return Function(wire::readProgram(bytes, limits, wire::version, wire::readNode));
 }
 
 } // namespace adjointforge
