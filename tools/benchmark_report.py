@@ -515,11 +515,48 @@ def label(value):
     return value
 
 
+def validate_environment(data):
+    require(isinstance(data, dict) and set(data) == {"compiler", "build", "bits", "logical_cpus", "cpu"},
+            "Invalid measurement environment")
+    for key in ("compiler", "build"):
+        label(data[key])
+    require(type(data["bits"]) is int and data["bits"] in (32, 64), "Invalid target width")
+    require(type(data["logical_cpus"]) is int and 0 <= data["logical_cpus"] < 2**32,
+            "Invalid logical CPU count")
+    require(isinstance(data["cpu"], str) and re.fullmatch(r"[a-zA-Z0-9 .()+@_/-]{1,48}", data["cpu"])
+            and data["cpu"].strip(), "Invalid CPU brand")
+
+
+def environment(text, required):
+    rows = [" ".join(line.split()) for line in text.splitlines()
+            if line.lstrip().startswith("Measurement environment")]
+    if not rows and not required:
+        return None
+    require(len(rows) == 1, "Expected one measurement environment")
+    match = re.fullmatch(r"Measurement environment, compiler (\S+), build (\S+), bits (32|64), "
+                         r"logical CPUs ([0-9]{1,10}), CPU (.+)", rows[0])
+    require(match, "Invalid measurement environment")
+    compiler, build, bits, count, cpu = match.groups()
+    data = {"compiler": compiler, "build": build, "bits": int(bits), "logical_cpus": int(count), "cpu": cpu}
+    validate_environment(data)
+    return data
+
+
+def describe_environment(data):
+    validate_environment(data)
+    logical = str(data["logical_cpus"]) if data["logical_cpus"] else "unknown"
+    return (f"{data['compiler']}, {data['build']}, {data['bits']}-bit, "
+            f"{logical} logical CPUs, {data['cpu']}")
+
+
 def report(text, platform, revision, baseline=None, threshold=20.0, require_extended=False):
     require(math.isfinite(threshold) and threshold >= 0, "Invalid threshold percent")
     times, sizes = parse_log(text, require_extended)
     result = {"schema": SCHEMA, "platform": label(platform), "revision": label(revision),
               "samples": SAMPLES, "times": times, "speedups": speedups(times), "bytes": sizes}
+    host = environment(text, require_extended)
+    if host:
+        result["environment"] = host
     if baseline is None:
         return result
 
@@ -547,6 +584,9 @@ def report(text, platform, revision, baseline=None, threshold=20.0, require_exte
         "change_bytes": {key: sizes[key] - previous_sizes[key] for key in sizes.keys() & previous_sizes.keys()},
         "dropped_bytes": sorted(previous_sizes.keys() - sizes.keys()),
     }
+    if "environment" in baseline:
+        validate_environment(baseline["environment"])
+        result["comparison"]["baseline_environment"] = dict(baseline["environment"])
     return result
 
 
@@ -557,6 +597,18 @@ def ratio(values, key):
 def summary(data):
     lines = [f"### Benchmark medians for `{data['platform']}` at `{data['revision']}`", ""]
     comparison = data.get("comparison")
+    current = data.get("environment")
+    previous = comparison.get("baseline_environment") if comparison else None
+    if current:
+        lines.extend([f"Measured on `{describe_environment(current)}`.", ""])
+    if comparison and current != previous:
+        if previous:
+            lines.extend([f"Baseline measured on `{describe_environment(previous)}`.", ""])
+        if previous and current:
+            lines.extend(["**The measurement environments differ.** Retest on the same host and build "
+                          "configuration before attributing a timing change to code.", ""])
+        else:
+            lines.extend(["One run lacks environment data. Check hardware and build settings separately.", ""])
     if comparison:
         lines.append(f"Against `{comparison['baseline_revision']}`, "
                      f"**{len(comparison['regressions'])} of {len(comparison['change_percent'])}** "
