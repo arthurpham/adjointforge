@@ -140,6 +140,40 @@ def custom_calls(lines, times, sizes, target):
             "Call strip checksum mismatch")
 
 
+def packed_reverse(lines, times, sizes, target):
+    prefix = "Packed reverse,"
+    rows = table(lines, prefix)
+    mode, = row(rows, rf"{prefix} {target} (JIT|interpreted), rows 4096, nodes 8195, samples {SAMPLES}")
+    key = f"reverse/{target}/{mode}/"
+    mapping, code = map(int, row(rows, r"Shared map bytes (\d+), code bytes (\d+)"))
+    sizes[key + "map"] = mapping
+    sizes[key + "native_code"] = code
+    row(rows, "Workers Workspace_bytes Median_ms Total")
+    for workers in (1, 4):
+        scratch, latency, checksum = row(rows, rf"{workers} (\d+) (\S+) (\S+)")
+        times[key + f"pool_{workers}_ms"], total = numbers([latency, checksum])
+        require(total == 3704832, "Incorrect balance sum")
+        sizes[key + f"pool_{workers}_scratch"] = int(scratch)
+    require(not next(rows, "").partition(" ")[0].isdigit(), "Unexpected reverse row")
+
+
+def check_reverse_sizes(key, sizes):
+    _, backend, mode, label = key.split("/")
+    prefix = key.rsplit("/", 1)[0] + "/"
+    width = LANES[backend] if backend != "scalar" else 0
+    compiled = mode == "JIT"
+    workers = 4 if label == "pool_4_ms" else 1
+    # Three inputs, one live seed and one incoming intermediate. The
+    # unit and zero vectors follow the adjoints in generated code.
+    nodes = 8195
+    scratch = 16*nodes + 8*width*(nodes + 5 + 3*compiled)
+    require(sizes.get(prefix + "map") == (4*nodes if width else 0) and
+            sizes.get(key[:-3] + "_scratch") == workers*scratch and
+            (sizes.get(prefix + "native_code") != 0) == compiled,
+            "Incorrect packed reverse storage")
+    return {prefix + "map", prefix + "native_code", key[:-3] + "_scratch"}
+
+
 AGGREGATIONS = ("Expanded", "Manual", "Native", "Native4")
 
 
@@ -174,7 +208,12 @@ def check_aggregation_size(key, sizes):
     if label == "manual_ms":
         scratch = workspace + 8*(32*121+589)
     code = sizes.get(key[:-3] + "_code")
-    require((code != 0) == compiled and sizes.get(key[:-3] + "_scratch") == scratch,
+    allowed = {scratch}
+    if expanded and packed:
+        # The expanded graph has 1,060 live adjoint slots. Retain the
+        # dense measurement for comparisons with older schema-2 reports.
+        allowed.add(scratch - 8*packed*(nodes - 1060 - compiled))
+    require((code != 0) == compiled and sizes.get(key[:-3] + "_scratch") in allowed,
             "Incorrect aggregation workspace or code size")
     if not expanded:
         require(code == sizes.get(key.rsplit("/", 1)[0] + "/manual_code"), "Inconsistent compact plan")
@@ -467,6 +506,8 @@ def validate_sizes(times, sizes):
                     workspace += 16*width
                 require(sizes.get(scratch) == workspace, "Incorrect recurrence workspace size")
     for key in times:
+        if key.startswith("reverse/"):
+            expected.update(check_reverse_sizes(key, sizes))
         if key.startswith("aggregation/"):
             expected.update({key[:-3] + "_scratch", key[:-3] + "_code"})
             check_aggregation_size(key, sizes)
@@ -492,7 +533,8 @@ def validate_sizes(times, sizes):
             expected.update(f"transfer/{name.lower()}_peak" for name in TRANSFER)
     require(expected == sizes.keys(), "Missing or unexpected byte counts")
     for key, value in sizes.items():
-        optional = ((key.startswith(("calls/", "aggregation/")) and key.endswith("_code")) or
+        optional = ((key.startswith("reverse/") and key.endswith(("_code", "/map"))) or
+                    (key.startswith(("calls/", "aggregation/")) and key.endswith("_code")) or
                     key in ("preparation/saveinto_peak", BUDGET + "product_code"))
         require(type(value) is int and value >= (0 if optional else 1), f"Invalid byte count for {key}")
         if key.endswith("_code"):
@@ -514,6 +556,8 @@ def reference_key(key):
         return SCALAR + key.split("/")[-1]
     if key.startswith(("projection/", "sparse_projection/")):
         return key.rsplit("/", 1)[0] + "/ordinary_us"
+    if key.startswith("reverse/"):
+        return key.rsplit("/", 1)[0] + "/pool_1_ms"
     if key.startswith("aggregation/"):
         return None if key.endswith("/expanded_ms") else key.rsplit("/", 1)[0] + "/manual_ms"
     if key.startswith("reduction/"):
@@ -592,6 +636,8 @@ def parse_log(text, require_extended=False):
     projection(lines, times, sizes)
     custom_calls(lines, times, sizes, backends[-1] if backends else "scalar")
     compilation(lines, times, sizes, backends)
+    if require_extended or any(s.startswith("Packed reverse,") for s in lines):
+        packed_reverse(lines, times, sizes, backends[-1] if backends else "scalar")
     if require_extended or any(s.startswith("Compact aggregation,") for s in lines):
         aggregation(lines, times, sizes, backends[-1] if backends else "scalar")
     if require_extended or any(s.startswith("Loop reduction,") for s in lines):
@@ -633,6 +679,9 @@ def speedups(times):
             expected.update(f"projection/{op}/{mode}_us" for op, _, _ in operations
                             for mode in ("ordinary", "checkpoint"))
     target = backends[-1] if backends else "scalar"
+    if any(key.startswith("reverse/") for key in times):
+        mode = "JIT" if backends and f"reverse/{target}/JIT/pool_1_ms" in times else "interpreted"
+        expected.update(f"reverse/{target}/{mode}/pool_{k}_ms" for k in (1, 4))
     if any(key.startswith("aggregation/") for key in times):
         for method in AGGREGATIONS:
             source = "expanded" if method == "Expanded" else "manual"

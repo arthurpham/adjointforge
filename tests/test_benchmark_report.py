@@ -161,6 +161,11 @@ REPEATED_ROWS = """Payment Direction Loss Gradient HVP
 1.5 0.5 0.722636712084 1.063698553788 0.391432719377
 1.625 0.75 0.861715167548 1.161556733632 0.587149079065
 1.75 1 1.013025895492 1.259414913476 0.782865438754"""
+REVERSE = """Packed reverse, SSE2 JIT, rows 4096, nodes 8195, samples 7
+Shared map bytes 32780, code bytes 465000
+Workers Workspace_bytes Median_ms Total
+1 262368 40.0 3704832.000000
+4 1049472 12.5 3704832.000000"""
 AGGREGATION = """Compact aggregation, SSE2, rows 16384, groups 8, samples 7
 Method Nodes Outputs Workspace_bytes Code_bytes Median_ms Total
 Expanded 2677 553 171416 9024 60.0 87265.769653
@@ -350,10 +355,11 @@ Interleaved 524294 2097432 5.603"""
         self.assertEqual(current["speedups"]["transfer/ordered_ms"], 2)
         self.assertEqual(current["bytes"]["transfer/interleaved_peak"], 2097432)
         complete = "\n".join((ENVIRONMENT, log, MATRICES, SPARSE_PROJECTION, MIDPOINT, MID_HESSIAN,
-                              SPARSE_PLANNING, REPEATED, REDUCTION, AGGREGATION))
+                              SPARSE_PLANNING, REPEATED, REDUCTION, AGGREGATION, REVERSE))
         tracker.report(complete, PLATFORM, "current", require_extended=True)
         for incomplete in (complete.replace(ENVIRONMENT, ""), complete.replace(REPEATED, ""),
                            complete.replace(block, ""), complete.replace(MATRICES, ""),
+                           complete.replace(REVERSE, ""),
                            complete.replace(REDUCTION, ""), complete.replace(AGGREGATION, ""),
                            complete.replace(MIDPOINT, ""), complete.replace(SPARSE_PLANNING, ""),
                            complete.replace(SPARSE_PROJECTION, ""), complete.replace(MID_HESSIAN, "")):
@@ -364,6 +370,25 @@ Interleaved 524294 2097432 5.603"""
             with self.assertRaises(ValueError):
                 report(invalid)
         del current["bytes"]["transfer/ordered_peak"]
+        with self.assertRaises(ValueError):
+            report(log, current)
+
+    def test_packed_reverse(self):
+        log = LOG + REVERSE
+        current = report(log, report())
+        self.assertEqual(len(current["comparison"]["added"]), 2)
+        key = "reverse/SSE2/JIT/"
+        self.assertEqual(current["speedups"][key + "pool_4_ms"], 3.2)
+        self.assertEqual(current["bytes"][key + "map"], 32780)
+        for old, new in (("32780", "0"), ("465000", "0"), ("1049472", "1049471"),
+                         ("3704832", "3704831"), ("4096", "67"), ("SSE2", "AVX2"),
+                         ("samples 7", "samples 1"), ("40.0", "nan")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                report(LOG + REVERSE.replace(old, new, 1))
+        fallback = REVERSE.replace("465000", "0").replace("JIT", "interpreted")
+        fallback = fallback.replace("262368", "262320").replace("1049472", "1049280")
+        self.assertIn("reverse/SSE2/interpreted/pool_1_ms", report(LOG + fallback)["times"])
+        del current["bytes"][key + "map"]
         with self.assertRaises(ValueError):
             report(log, current)
 
@@ -380,6 +405,8 @@ Interleaved 524294 2097432 5.603"""
                          ("samples 7", "samples 1"), ("6.0", "nan"), ("16384", "515")):
             with self.subTest(old=old), self.assertRaises(ValueError):
                 report(LOG + AGGREGATION.replace(old, new, 1))
+        packed = AGGREGATION.replace("171416", "145560")
+        self.assertEqual(report(LOG + packed, current)["bytes"][key + "expanded_scratch"], 145560)
         fallback = AGGREGATION.replace("171416 9024", "171384 0")
         self.assertIn("aggregation/SSE2/interpreted/expanded_ms", report(LOG + fallback)["times"])
         del current["bytes"][key + "manual_code"]

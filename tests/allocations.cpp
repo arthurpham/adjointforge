@@ -227,6 +227,12 @@ int main() {
     layout.addCumulativeCounts(0, {8.0, 9.0, 10.0});
     layout.addSquaredProduct(1, 0);
     adjointforge::LoopReducer aggregate(native, 1, {4, 2, 0}, layout);
+    adjointforge::Recorder chain;
+    auto balance = chain.input();
+    const auto payment = chain.input();
+    for (int step = 0; step < 256; ++step) balance = balance*0.5 + payment;
+    const adjointforge::Accelerator projection(chain.finalizeAndReset(balance), target, mode);
+    auto projectionWork = projection.createWorkspace();
     auto prepared = native.createWorkspace();
     auto forward = native.createWorkspace(adjointforge::WorkspaceMode::valuesOnly);
     std::vector<double> scenarios(34, 3.0), prices(34), deltas(34);
@@ -333,6 +339,11 @@ int main() {
     adjointforge::evaluateBatch(f, w, inputs, 2, values, &gradients);
     if (values[2] != 12 || gradients[0] != 2 || gradients[3] != 3) return 1;
 #ifdef AF_TEST_ACCELERATION
+    for (int pass = 0; pass < 3; ++pass) {
+        projection.evaluate(projectionWork, {17, {scenarios.data(), 34}, {prices.data(), 17}},
+                            {deltas.data(), 34});
+        if (prices[0] != 6 || prices[16] != 6 || deltas[1] != 2 || deltas[33] != 2) return 1;
+    }
     double delta = 0.0;
     const adjointforge::ReductionResult reduced{{prices.data(), 2}, {&delta, 1}};
     reduce.reduce(17, {scenarios.data(), 1}, {scenarios.data(), 17}, reduced);

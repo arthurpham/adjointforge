@@ -47,16 +47,34 @@ and error behavior follow [evaluateBatch](batch.md). Omit the gradient buffer
 for a value-only call. Share the immutable accelerator between workers. Each
 worker needs its own scratch object from that accelerator or a copy of it.
 The [parallel evaluator](parallel.md) manages these workspaces for you.
-Successful calls reuse prepared storage. The scalar workspace and two packed
-buffers use about `16 * (1 + width) * nodeCount()` bytes for SIMD. Budget for
-all workers, particularly in 32-bit processes.
+Successful calls reuse prepared storage.
+
+## Packed reverse storage
+
+An ordinary first-order SIMD plan can reuse adjoint storage after a
+node has passed its contribution to its parents. All output seeds start
+live together, including repeated outputs in a VJP. Inputs have fixed
+slots, so returned gradients stay in declaration order. The interpreter
+and generated code share the schedule. A guarded block can still switch
+to checked reverse rules or retry individual rows.
+
+The plan keeps a four-byte map per node only when it saves more space
+than it costs for one derivative workspace. Small graphs, scalar replay
+and first-order views of an HVP plan retain direct addressing. The latter
+need the full gradient history for second derivatives. An allocation
+failure during optional planning also leaves the direct layout available.
+
+Budget `workers * plan.workspaceBytes(mode) + plan.mappingBytes()` for
+scratch and the shared map. Count the map once across copies of a plan,
+including when you use a [loop reducer](reduction.md). The map belongs
+to the plan even if the request only needs values. See the [projection
+benchmark](../benchmarks/packed_reverse.md) for a worked example.
 
 ## Budgeting for price-only workloads
 
-Both `Function` and `Accelerator` accept `WorkspaceMode::valuesOnly`. This
-halves numeric scratch storage by omitting the adjoint buffers, including
-the scalar scratch used for tails and errors. The default still supports
-both prices and derivatives.
+Both `Function` and `Accelerator` accept `WorkspaceMode::valuesOnly`.
+This omits the adjoint buffers, including scalar scratch for tails and
+errors. The default supports both prices and derivatives.
 
 ```cpp
 const auto mode = af::WorkspaceMode::valuesOnly;
@@ -204,9 +222,10 @@ Subsequent blocks can use compiled code again.
 `compiled()` means at least one region was emitted. `codeBytes()` includes
 padding and excludes workspace and page rounding. Keep the accelerator alive
 across batches to amortize setup. Copies share the plan and its code pages.
-The workspace includes one extra packed slot in each allocated buffer.
-It holds negative zero in the value buffer for sign changes and one in the
-adjoint buffer for `log1p` and `tan`. The [volatility swap benchmark](../benchmarks/transforms.md)
+A compiled plan stores negative zero in an extra value slot for sign
+changes and one in an extra adjoint slot for `log1p` and `tan`. The
+compact reverse layout also reserves positive zero to start new sums
+when a slot is reused. The [volatility swap benchmark](../benchmarks/transforms.md)
 compares the two execution modes at each supported vector width.
 
 The compiler selects an encoder for the resolved SIMD width once per

@@ -13,12 +13,16 @@ void laneReverse(const Block& block, double* adjoints, Index i, Index width) {
         double operator[](Index k) const { return data[k * stride]; }
     };
     const auto& nodes = block.program.nodes;
+    const auto slot = [&](Index k) { return block.reverse ? (*block.reverse)[k] : k; };
     for (Index j = 0; j < width; ++j) {
         auto* adj = adjoints + j;
-        const double seed = adj[i * width];
+        const double seed = adj[slot(i) * width];
         if (seed == 0.0) continue;
         pullback(nodes, i, Lane{block.values + j, width}, seed, [&](Index k, double delta) {
-            if (nodes[k].active) adj[k * width] = checked(adj[k * width] + delta);
+            if (nodes[k].active) {
+                auto& dest = adj[slot(k) * width];
+                dest = checked(dest + delta);
+            }
         });
     }
 }
@@ -65,14 +69,18 @@ Backend Accelerator::backend() const noexcept { return plan_->target.backend; }
 std::size_t Accelerator::width() const noexcept { return plan_->target.width; }
 
 std::uint64_t Accelerator::workspaceBytes(WorkspaceMode mode) const noexcept {
-    const auto packed = plan_->packedSlots() * sizeof(double);
-    return plan_->function.workspaceBytes(mode) +
-           (mode == WorkspaceMode::valuesOnly ? packed : packed * 2);
+    const auto derivatives = mode == WorkspaceMode::valuesOnly ? 0 : plan_->adjointSlots();
+    return plan_->function.workspaceBytes(mode) + (plan_->packedSlots() + derivatives) * sizeof(double);
+}
+
+std::uint64_t Accelerator::mappingBytes() const noexcept {
+    return static_cast<std::uint64_t>(plan_->layout.entries.size()) * sizeof(std::uint32_t);
 }
 
 BatchWorkspace::BatchWorkspace(std::shared_ptr<const detail::Execution> plan, WorkspaceMode mode)
     : plan_(std::move(plan)), scalar_(plan_->function.createWorkspace(mode)),
-      values_(plan_->slots()), adjoints_(scalar_.supportsDerivatives() ? values_.size() : 0) {}
+      values_(plan_->slots()), // The compressed allocation is never larger than values_.
+      adjoints_(scalar_.supportsDerivatives() ? static_cast<std::size_t>(plan_->adjointSlots()) : 0) {}
 
 BatchWorkspace Accelerator::createWorkspace(WorkspaceMode mode) const {
     BatchWorkspace scratch(plan_, mode);
@@ -130,7 +138,7 @@ void Accelerator::evaluateRange(BatchWorkspace& w, const detail::BatchRequest& j
     if (plan_->target.kernel) {
         detail::Block block{p, w.values_.data(), job.gradients ? w.adjoints_.data() : nullptr,
                             job.output, plan_->native.get(), nullptr, nullptr, nullptr, nullptr,
-                            nullptr, plan_->math};
+                            nullptr, plan_->math, nullptr, plan_->reverse()};
         // Publish only complete, successful blocks. If any lane failed,
         // replay the current block in row order for the precise exception
         // and the same valid prefix / NaN suffix as evaluateBatch.

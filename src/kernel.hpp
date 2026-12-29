@@ -6,7 +6,7 @@
 
 namespace adjointforge::detail {
 
-template<class Ops>
+template<class Ops, bool compact = false>
 inline void packedPullback(const Block& block, double* adj, Index i, bool native) {
     using Vec = typename Ops::Vec;
     constexpr Index width = Ops::width;
@@ -19,15 +19,27 @@ inline void packedPullback(const Block& block, double* adj, Index i, bool native
         Ops::store(dest, x);
     };
     const Vec zero = Ops::splat(0.0);
+    const auto at = [&](Index k) {
+        if constexpr (compact) k = (*block.reverse)[k];
+        return adj + k * width;
+    };
     auto add = [&](Index k, Vec delta) {
         if (nodes[k].active) {
-            double* ptr = adj + k * width;
+            double* ptr = at(k);
             store(ptr, Ops::add(Ops::load(ptr), delta));
         }
     };
     const auto& n = nodes[i];
     if (!n.active) return;
-    const Vec d = Ops::load(adj + i * width);
+    if constexpr (compact) {
+        // A lane rule may skip a zero seed or update only one branch.
+        // Reset all reused operands before any such early return.
+        const auto mask = block.reverse->resets(i);
+        if (mask & 1u) Ops::store(at(n.a), zero);
+        if (mask & 2u) Ops::store(at(n.b), zero);
+        if (mask & 4u) Ops::store(at(n.c), zero);
+    }
+    const Vec d = Ops::load(at(i));
     if (native && !Ops::finite(d)) throw std::overflow_error("Nonfinite compiled derivative");
     const Index a = n.a, b = n.b;
     switch (n.op) {
@@ -224,16 +236,21 @@ inline bool runPacked(const Block& block) {
     if (block.directional && block.directional->mode == DirectionMode::jvp)
         return nativeReverse;
     const Vec zero = Ops::splat(0.0);
-    for (Index k = 0; k < p.nodes.size(); ++k) Ops::store(adj + k * width, zero);
+    const auto count = block.reverse ? block.reverse->count : p.nodes.size();
+    const auto seedAt = [&](Index k) {
+        const auto id = p.outputs[k];
+        return adj + (block.reverse ? (*block.reverse)[id] : id) * width;
+    };
+    for (Index k = 0; k < count; ++k) Ops::store(adj + k * width, zero);
     if (block.seeds) {
         // Several output indices may refer to a single graph node. Accumulate
         // in declaration order, checking intermediate sums just like reverse().
         readRows<Ops>(block.seeds, p.outputs.size(), [&](Index k, Vec seed) {
-            auto* slot = adj + p.outputs[k] * width;
+            auto* slot = seedAt(k);
             store(slot, Ops::add(Ops::load(slot), seed));
         });
     } else {
-        Ops::store(adj + p.outputs[block.output] * width, Ops::splat(1.0));
+        Ops::store(seedAt(block.output), Ops::splat(1.0));
     }
     next = nativeReverse ? block.native->reverse.data() : nullptr;
     for (Index i = p.nodes.size(); i-- > p.inputs;) {
@@ -243,13 +260,15 @@ inline bool runPacked(const Block& block) {
             ++next;
             continue;
         }
-        packedPullback<Ops>(block, adj, i, next != nullptr);
+        if (block.reverse) packedPullback<Ops, true>(block, adj, i, next != nullptr);
+        else packedPullback<Ops>(block, adj, i, next != nullptr);
     }
     // Compiled updates accumulate into input and intermediate slots. An
     // infinite intermediate need not reach any input (e.g. x - x). Once
     // nonfinite, a slot cannot become finite through further additions.
+    // Recycled seeds were already checked or propagated to a parent.
     if (nativeReverse)
-        for (Index i = 0; i < p.nodes.size(); ++i)
+        for (Index i = 0; i < count; ++i)
             if (!Ops::finite(Ops::load(adj + i * width)))
                 throw std::overflow_error("Nonfinite compiled derivative");
     return nativeReverse;

@@ -162,6 +162,8 @@ if(BUILD_TESTING)
         target_link_libraries(cpu_detection PRIVATE AdjointForge::Acceleration)
         adjointforge_add_test(custom_acceleration tests/custom_acceleration.cpp)
         target_link_libraries(custom_acceleration PRIVATE AdjointForge::Acceleration)
+        adjointforge_add_test(reverse_slots tests/reverse_slots.cpp)
+        target_link_libraries(reverse_slots PRIVATE AdjointForge::Acceleration)
         adjointforge_add_test(accelerated_graphs tests/accelerated_graphs.cpp)
         target_link_libraries(accelerated_graphs PRIVATE AdjointForge::Acceleration)
         adjointforge_add_test(jit tests/jit.cpp)
@@ -192,7 +194,7 @@ if(BUILD_TESTING)
         set_tests_properties(concurrency_stress PROPERTIES TIMEOUT 90)
         set(concurrency_tests
             replay checkpoint compact compact_jvp custom_acceleration composition registry second_order sparse
-            hvp_contract plan_cache hvp_cache shared_sweeps
+            hvp_contract plan_cache hvp_cache shared_sweeps reverse_slots
             compact_aggregation loop_reduction parallel_compact parallel_batch parallel_hvp parallel_sparse jvp_batch jit concurrency_stress)
         if(TARGET jit_denied)
             list(APPEND concurrency_tests jit_denied)
@@ -274,6 +276,8 @@ if(ADJOINTFORGE_BUILD_BENCHMARKS)
         target_link_libraries(adjointforge_wide_benchmark PRIVATE AdjointForge::Acceleration)
         add_executable(adjointforge_transform_benchmark benchmarks/transforms.cpp)
         target_link_libraries(adjointforge_transform_benchmark PRIVATE AdjointForge::Acceleration)
+        add_executable(adjointforge_packed_reverse_benchmark benchmarks/packed_reverse.cpp)
+        target_link_libraries(adjointforge_packed_reverse_benchmark PRIVATE AdjointForge::Acceleration)
         add_executable(adjointforge_aggregation_benchmark benchmarks/aggregation.cpp)
         target_link_libraries(adjointforge_aggregation_benchmark PRIVATE AdjointForge::Acceleration)
         add_executable(adjointforge_reduction_benchmark benchmarks/reduction.cpp)
@@ -300,6 +304,7 @@ if(ADJOINTFORGE_BUILD_BENCHMARKS)
             add_test(NAME hvp_validation COMMAND adjointforge_hvp_benchmark --smoke)
             add_test(NAME wide_validation COMMAND adjointforge_wide_benchmark --smoke)
             add_test(NAME transform_validation COMMAND adjointforge_transform_benchmark --smoke)
+            add_test(NAME packed_reverse_validation COMMAND adjointforge_packed_reverse_benchmark --smoke)
             add_test(NAME aggregation_validation COMMAND adjointforge_aggregation_benchmark --smoke)
             add_test(NAME reduction_validation COMMAND adjointforge_reduction_benchmark --smoke)
             add_test(NAME monte_carlo_validation COMMAND adjointforge_monte_carlo_benchmark --smoke)
@@ -351,6 +356,7 @@ if(ADJOINTFORGE_BUILD_BENCHMARKS)
             COMMAND adjointforge_parallel_sparse_benchmark
             COMMAND adjointforge_preparation_benchmark
             COMMAND adjointforge_compact_benchmark
+            COMMAND adjointforge_packed_reverse_benchmark
             COMMAND adjointforge_aggregation_benchmark
             COMMAND adjointforge_reduction_benchmark
             COMMAND adjointforge_repeated --benchmark --interpret
@@ -364,6 +370,7 @@ if(ADJOINTFORGE_BUILD_BENCHMARKS)
                     adjointforge_hvp_benchmark adjointforge_dense_benchmark
                     adjointforge_sparse_benchmark adjointforge_parallel_sparse_benchmark
                     adjointforge_preparation_benchmark adjointforge_compact_benchmark
+                    adjointforge_packed_reverse_benchmark
                     adjointforge_aggregation_benchmark adjointforge_reduction_benchmark
                     adjointforge_repeated adjointforge_custom_benchmark
                     adjointforge_cache_benchmark adjointforge_jit_compile_benchmark

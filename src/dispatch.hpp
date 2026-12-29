@@ -33,6 +33,7 @@ struct Block {
     const DirectionalRows* directional = nullptr;
     MathMode math = MathMode::standard;
     const PackedReduction* reduction = nullptr;
+    const ReverseSlots* reverse = nullptr;
 };
 
 void laneTangent(const Block&, Index i, Index width, double* tangent);

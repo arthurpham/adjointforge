@@ -268,7 +268,7 @@ struct ReductionModel {
         PackedReduction reduction{shared, nullptr, nullptr};
         Block block{exec.program, w.values_.data(), options.gradientOutput ? w.adjoints_.data() : nullptr,
                     options.gradientOutput.value_or(0), exec.native.get(), nullptr,
-                    nullptr, nullptr, nullptr, nullptr, exec.math, &reduction};
+                    nullptr, nullptr, nullptr, nullptr, exec.math, &reduction, exec.reverse()};
         for (Index g = begin; g < end; ++g) {
             auto* total = job.partials + g * stride;
             std::fill_n(total, stride, 0.0);
