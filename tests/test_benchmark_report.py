@@ -161,6 +161,12 @@ REPEATED_ROWS = """Payment Direction Loss Gradient HVP
 1.5 0.5 0.722636712084 1.063698553788 0.391432719377
 1.625 0.75 0.861715167548 1.161556733632 0.587149079065
 1.75 1 1.013025895492 1.259414913476 0.782865438754"""
+AGGREGATION = """Compact aggregation, SSE2, rows 16384, groups 8, samples 7
+Method Nodes Outputs Workspace_bytes Code_bytes Median_ms Total
+Expanded 2677 553 171416 9024 60.0 87265.769653
+Manual 181 25 44408 3456 6.0 87265.769653
+Native 181 25 51608 3456 3.0 87265.769653
+Native4 181 25 79208 3456 1.0 87265.769653"""
 REDUCTION = """Loop reduction, SSE2 JIT, rows 32768, groups 8, samples 7
 Method Workspace_bytes Median_ms Total
 Tiled 79576 12.0 90538.553760
@@ -344,10 +350,11 @@ Interleaved 524294 2097432 5.603"""
         self.assertEqual(current["speedups"]["transfer/ordered_ms"], 2)
         self.assertEqual(current["bytes"]["transfer/interleaved_peak"], 2097432)
         complete = "\n".join((ENVIRONMENT, log, MATRICES, SPARSE_PROJECTION, MIDPOINT, MID_HESSIAN,
-                              SPARSE_PLANNING, REPEATED, REDUCTION))
+                              SPARSE_PLANNING, REPEATED, REDUCTION, AGGREGATION))
         tracker.report(complete, PLATFORM, "current", require_extended=True)
         for incomplete in (complete.replace(ENVIRONMENT, ""), complete.replace(REPEATED, ""),
-                           complete.replace(block, ""), complete.replace(MATRICES, ""), complete.replace(REDUCTION, ""),
+                           complete.replace(block, ""), complete.replace(MATRICES, ""),
+                           complete.replace(REDUCTION, ""), complete.replace(AGGREGATION, ""),
                            complete.replace(MIDPOINT, ""), complete.replace(SPARSE_PLANNING, ""),
                            complete.replace(SPARSE_PROJECTION, ""), complete.replace(MID_HESSIAN, "")):
             with self.assertRaises(ValueError):
@@ -357,6 +364,25 @@ Interleaved 524294 2097432 5.603"""
             with self.assertRaises(ValueError):
                 report(invalid)
         del current["bytes"]["transfer/ordered_peak"]
+        with self.assertRaises(ValueError):
+            report(log, current)
+
+    def test_compact_aggregation(self):
+        log = LOG + AGGREGATION
+        current = report(log, report())
+        self.assertEqual(len(current["comparison"]["added"]), 4)
+        key = "aggregation/SSE2/JIT/"
+        self.assertEqual(current["speedups"][key + "native_ms"], 2)
+        self.assertEqual(current["speedups"][key + "native4_ms"], 6)
+        self.assertEqual(current["bytes"][key + "expanded_scratch"], 171416)
+        for old, new in (("553", "25"), ("SSE2", "AVX2"), ("Native4", "Native"), ("51608", "1"),
+                         ("87265.769653", "87265.769654"), ("3456", "0"), ("3456", "1234"),
+                         ("samples 7", "samples 1"), ("6.0", "nan"), ("16384", "515")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                report(LOG + AGGREGATION.replace(old, new, 1))
+        fallback = AGGREGATION.replace("171416 9024", "171384 0")
+        self.assertIn("aggregation/SSE2/interpreted/expanded_ms", report(LOG + fallback)["times"])
+        del current["bytes"][key + "manual_code"]
         with self.assertRaises(ValueError):
             report(log, current)
 

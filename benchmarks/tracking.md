@@ -10,6 +10,7 @@ the following workloads with independent checks.
 | [Issuer curves](parallel_sparse.md) | Microseconds per portfolio for prices and the sparse Jacobian | Serial sparse replay |
 | [Insurance projection](compact.md) | Microseconds per scenario for values, JVP, gradient, HVP, Jacobian or Hessian | Ordinary replay of the same operation |
 | [Loop reduction](reduction.md) | Milliseconds and scratch for 32,768 scenarios | Tiled batches on the same backend |
+| [Compact aggregation](aggregation.md) | Milliseconds, scratch and code for 16,384 scenarios | Manual compact aggregation on the same backend for the compact cases |
 | [Repeated payment block](../docs/repeated.md) | Milliseconds for eight scenarios of 262,144 steps | Interpreted block on the same backend |
 | [Custom calls](custom.md) | Microseconds per scenario for value, gradient and HVP | Expanded formula on the same backend |
 | [JIT compilation](jit_compile.md) | Microseconds per fresh plan, by graph, sweep and SIMD width | Compare latency directly across builds |

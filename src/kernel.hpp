@@ -315,8 +315,9 @@ inline void runBlock(const Block& block) {
     const bool nativeTangents = runPacked<Ops>(block);
     // Delay publication until all requested sweeps have succeeded.
     if (block.reduction) {
-        sumRows<Ops>(block.values, p.outputs.size(), block.reduction->sums,
-                     [&](Index i) { return p.outputs[i]; });
+        if (block.reduction->sums)
+            sumRows<Ops>(block.values, p.outputs.size(), block.reduction->sums,
+                         [&](Index i) { return p.outputs[i]; });
         if (block.adjoints)
             sumRows<Ops>(block.adjoints, shared, block.reduction->gradients, [](Index i) { return i; });
         return;

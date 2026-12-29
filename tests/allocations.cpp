@@ -223,6 +223,10 @@ int main() {
     std::vector<double> tangents(34);
     std::vector<double> selected(17), products(34);
     adjointforge::LoopReducer reduce(native, 1, {4, 2, 0});
+    adjointforge::Aggregation layout;
+    layout.addCumulativeCounts(0, {8.0, 9.0, 10.0});
+    layout.addSquaredProduct(1, 0);
+    adjointforge::LoopReducer aggregate(native, 1, {4, 2, 0}, layout);
     auto prepared = native.createWorkspace();
     auto forward = native.createWorkspace(adjointforge::WorkspaceMode::valuesOnly);
     std::vector<double> scenarios(34, 3.0), prices(34), deltas(34);
@@ -338,6 +342,9 @@ int main() {
             std::fill_n(tile.data, n, 2.0);
         }, reduced);
     if (prices[0] != 210 || prices[1] != 175 || delta != 70) return 1;
+    aggregate.reduce(17, {scenarios.data(), 1}, {scenarios.data(), 17}, {{prices.data(), 4}, {&delta, 1}});
+    if (prices[0] != 0 || prices[1] != 17 || prices[2] != 17 ||
+        prices[3] != 17*54*54 || delta != 51) return 1;
     recurrence.reset(payments, payments);
     recurrence.advance(hvp, hwork);
     recurrence.advance(hvp, hwork);

@@ -140,6 +140,46 @@ def custom_calls(lines, times, sizes, target):
             "Call strip checksum mismatch")
 
 
+AGGREGATIONS = ("Expanded", "Manual", "Native", "Native4")
+
+
+def aggregation(lines, times, sizes, target):
+    prefix = "Compact aggregation,"
+    rows = table(lines, prefix, rf"{prefix} {target}, rows 16384, groups 8, samples {SAMPLES}",
+                 "Method Nodes Outputs Workspace_bytes Code_bytes Median_ms Total")
+    for method in AGGREGATIONS:
+        nodes, outputs = (2677, 553) if method == "Expanded" else (181, 25)
+        fields = row(rows, rf"{method} {nodes} {outputs} (\d+) (\d+) (\S+) (\S+)")
+        scratch, code = map(int, fields[:2])
+        latency, total = numbers(fields[2:])
+        require(total == 87265.769653, "Incorrect aggregation checksum")
+        mode = "JIT" if code else "interpreted"
+        key = f"aggregation/{target}/{mode}/{method.lower()}"
+        times[key + "_ms"] = latency
+        sizes[key + "_scratch"] = scratch
+        sizes[key + "_code"] = code
+    require(next(rows, "").partition(" ")[0] not in AGGREGATIONS, "Unexpected aggregation row")
+
+
+def check_aggregation_size(key, sizes):
+    _, backend, mode, label = key.split("/")
+    lanes = LANES[backend]
+    packed = lanes if backend != "scalar" else 0
+    compiled = mode == "JIT"
+    expanded = label == "expanded_ms"
+    nodes = 2677 if expanded else 181
+    workspace = 16 * (nodes*(1+packed) + (packed if compiled else 0))
+    worker = workspace + 8*(36+12*lanes)
+    scratch = (4 if label == "native4_ms" else 1)*worker + 8*9*589
+    if label == "manual_ms":
+        scratch = workspace + 8*(32*121+589)
+    code = sizes.get(key[:-3] + "_code")
+    require((code != 0) == compiled and sizes.get(key[:-3] + "_scratch") == scratch,
+            "Incorrect aggregation workspace or code size")
+    if not expanded:
+        require(code == sizes.get(key.rsplit("/", 1)[0] + "/manual_code"), "Inconsistent compact plan")
+
+
 REDUCTIONS = ("Tiled", "Reduced", "Reduced4")
 
 
@@ -427,6 +467,9 @@ def validate_sizes(times, sizes):
                     workspace += 16*width
                 require(sizes.get(scratch) == workspace, "Incorrect recurrence workspace size")
     for key in times:
+        if key.startswith("aggregation/"):
+            expected.update({key[:-3] + "_scratch", key[:-3] + "_code"})
+            check_aggregation_size(key, sizes)
         if key.startswith("reduction/"):
             scratch = key[:-3] + "_scratch"
             expected.add(scratch)
@@ -449,7 +492,7 @@ def validate_sizes(times, sizes):
             expected.update(f"transfer/{name.lower()}_peak" for name in TRANSFER)
     require(expected == sizes.keys(), "Missing or unexpected byte counts")
     for key, value in sizes.items():
-        optional = ((key.startswith("calls/") and key.endswith("_code")) or
+        optional = ((key.startswith(("calls/", "aggregation/")) and key.endswith("_code")) or
                     key in ("preparation/saveinto_peak", BUDGET + "product_code"))
         require(type(value) is int and value >= (0 if optional else 1), f"Invalid byte count for {key}")
         if key.endswith("_code"):
@@ -471,6 +514,8 @@ def reference_key(key):
         return SCALAR + key.split("/")[-1]
     if key.startswith(("projection/", "sparse_projection/")):
         return key.rsplit("/", 1)[0] + "/ordinary_us"
+    if key.startswith("aggregation/"):
+        return None if key.endswith("/expanded_ms") else key.rsplit("/", 1)[0] + "/manual_ms"
     if key.startswith("reduction/"):
         return key.rsplit("/", 1)[0] + "/tiled_ms"
     if key.startswith("repeated/"):
@@ -547,6 +592,8 @@ def parse_log(text, require_extended=False):
     projection(lines, times, sizes)
     custom_calls(lines, times, sizes, backends[-1] if backends else "scalar")
     compilation(lines, times, sizes, backends)
+    if require_extended or any(s.startswith("Compact aggregation,") for s in lines):
+        aggregation(lines, times, sizes, backends[-1] if backends else "scalar")
     if require_extended or any(s.startswith("Loop reduction,") for s in lines):
         loop_reduction(lines, times, sizes, backends[-1] if backends else "scalar")
     if require_extended or any(s.startswith("Repeated projection,") for s in lines):
@@ -586,6 +633,11 @@ def speedups(times):
             expected.update(f"projection/{op}/{mode}_us" for op, _, _ in operations
                             for mode in ("ordinary", "checkpoint"))
     target = backends[-1] if backends else "scalar"
+    if any(key.startswith("aggregation/") for key in times):
+        for method in AGGREGATIONS:
+            source = "expanded" if method == "Expanded" else "manual"
+            mode = "JIT" if backends and f"aggregation/{target}/JIT/{source}_ms" in times else "interpreted"
+            expected.add(f"aggregation/{target}/{mode}/{method.lower()}_ms")
     if any(key.startswith("reduction/") for key in times):
         mode = "JIT" if backends and f"reduction/{target}/JIT/tiled_ms" in times else "interpreted"
         expected.update(f"reduction/{target}/{mode}/{method.lower()}_ms" for method in REDUCTIONS)
