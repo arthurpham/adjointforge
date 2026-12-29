@@ -3,6 +3,7 @@
 #include <adjointforge/optimize.hpp>
 #include <adjointforge/second_order.hpp>
 #include <adjointforge/serialization.hpp>
+#include <adjointforge/sparse.hpp>
 #include <algorithm>
 #include <cmath>
 #include <random>
@@ -138,6 +139,62 @@ void reuse() {
     }
 }
 
+void inactiveBlocks() {
+    // The second output occupies 23 consecutive nodes, including a
+    // suffix of the first block. Count evaluations of the pure value.
+    unsigned calls = 0;
+    const af::CustomUnary step([&](double v) {
+        ++calls;
+        if (v < 0) throw std::domain_error("Negative step");
+        return v+1;
+    }, [](double) { return 1.0; }, [](double) { return 0.0; });
+    af::Recorder r;
+    const auto x = r.input(), y = r.input();
+    const auto twice = x+x;
+    const auto square = twice*twice;
+    auto q = y;
+    for (unsigned i = 0; i < 23; ++i) q = step(q);
+    const auto f = r.finalize({square, q});
+    for (Index width : {1u, 3u, 4u, 7u, 13u, 25u}) {
+        const af::CheckpointPlan plan(f, width);
+        auto w = plan.createWorkspace();
+        auto h = plan.createHvpWorkspace();
+        Data values(2), g(2), product(2);
+        calls = 0;
+        plan.evaluateBatch(w, {2,5}, 1, values, g);
+        check(calls == 23 && values == Data{16,28} && g == Data{16,0}, "Inactive gradient suffix");
+        calls = 0;
+        plan.evaluateBatchVjp(w, {-0.0,1}, 1, values, {-0.0,0.0}, g);
+        check(calls == 23 && same(g, Data{0,0}), "Inactive weighted pullback");
+        calls = 0;
+        plan.evaluateBatchVjp(w, {2,5}, 1, values, {2,-0.0}, g);
+        check(calls == 23 && g == Data{32,0}, "Weighted prefix");
+
+        // The intermediate has no first adjoint at x=0. Its directional
+        // adjoint still needs to reach x, even across a block boundary.
+        calls = 0;
+        const double value = plan.evaluateHvp(h, {0,2}, {3,7}, g, product);
+        check(calls == 23 && value == 0 && same(g, Data{0,0}) && product == Data{24,0},
+              "Lost curvature at a stationary point");
+        rejects<std::domain_error>([&] { plan.evaluateHvp(h, {2,-1}, {1,0}, g, product); });
+        check(plan.evaluateHvp(h, {3,2}, {5,-1}, g, product, 1) == 25 &&
+              g == Data{0,1} && product == Data{0,0}, "Changed active suffix");
+        Data matrix(4);
+        plan.jacobian(w, {3,6}, values, matrix);
+        check(values == Data{36,29} && matrix == Data{24,0,0,1}, "Reused truncated block");
+    }
+
+    // One color reaches q, while the other reaches a later node that
+    // uses only x. The second sweep must not reconstruct q.
+    const auto grouped = r.finalize({twice, q, twice*twice});
+    const af::SparseJacobian sparse(grouped);
+    auto w = af::CheckpointPlan(grouped, 1).createWorkspace();
+    Data yout(3), entries(sparse.nonzeros());
+    calls = 0;
+    sparse.evaluate(w, {2,5}, yout, entries);
+    check(calls == 46 && yout == Data{4,28,16} && entries == Data{2,1,16}, "Sparse block pruning");
+}
+
 void failures() {
     af::Recorder r;
     const auto x = r.input(), y = r.input();
@@ -197,5 +254,6 @@ int main() {
     randomized();
     limits();
     reuse();
+    inactiveBlocks();
     failures();
 }

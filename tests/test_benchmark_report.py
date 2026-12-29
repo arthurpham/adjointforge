@@ -133,6 +133,11 @@ Ordinary 1 2359568 8052.51
 Checkpoint 1 52856 27296.8
 Ordinary 4 5898920 6000.0
 Checkpoint 4 133280 12000.0"""
+MIDPOINT = """Intermediate projection, day 5475, output 3
+Ordinary Gradient 1800 us/scenario checksum 97
+Checkpoint Gradient 2000 us/scenario checksum 97
+Ordinary HVP 3200 us/scenario checksum 501
+Checkpoint HVP 4000 us/scenario checksum 501"""
 MATRICES = """Dense projection, inputs 4, outputs 5, Hessian output 2
 Ordinary Jacobian 5712 us/scenario checksum -28020
 Checkpoint Jacobian 9600 us/scenario checksum -28020
@@ -296,9 +301,10 @@ Interleaved 524294 2097432 5.603"""
         self.assertEqual(len(current["comparison"]["added"]), 2)
         self.assertEqual(current["speedups"]["transfer/ordered_ms"], 2)
         self.assertEqual(current["bytes"]["transfer/interleaved_peak"], 2097432)
-        complete = "\n".join((log, MATRICES, SPARSE_PROJECTION))
+        complete = "\n".join((log, MATRICES, SPARSE_PROJECTION, MIDPOINT))
         tracker.report(complete, PLATFORM, "current", require_extended=True)
         for incomplete in (complete.replace(block, ""), complete.replace(MATRICES, ""),
+                           complete.replace(MIDPOINT, ""),
                            complete.replace(SPARSE_PROJECTION, "")):
             with self.assertRaises(ValueError):
                 tracker.report(incomplete, PLATFORM, "current", require_extended=True)
@@ -309,6 +315,17 @@ Interleaved 524294 2097432 5.603"""
         del current["bytes"]["transfer/ordered_peak"]
         with self.assertRaises(ValueError):
             report(log, current)
+
+    def test_midpoint(self):
+        full = FULL + "\n" + MIDPOINT
+        current = report(full, report(FULL))
+        self.assertEqual(len(current["comparison"]["added"]), 4)
+        self.assertEqual(current["speedups"]["projection/midpoint_hvp/checkpoint_us"], 0.8)
+        self.assertEqual(current["bytes"]["projection/midpoint_gradient/checkpoint_scratch"], 20784)
+        for text in (full + "\n" + MIDPOINT, full.replace("day 5475", "day 365"),
+                     full.replace("checksum 501", "checksum 502", 1)):
+            with self.assertRaises(ValueError):
+                report(text)
 
     def test_projection_matrices(self):
         full = FULL + "\n" + MATRICES

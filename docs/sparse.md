@@ -98,7 +98,8 @@ workspace can use any block size, and can also serve the checkpointed
 dense Jacobian and gradient operations.
 
 Each evaluation saves the block boundaries once. All colors reuse these
-boundaries, reconstructing local primal values as needed. Budget
+boundaries, reconstructing local primal values as needed. A color can
+skip reconstructing blocks with no incoming adjoint. Budget
 `blocks.workspaceBytes()` for scratch and `blocks.mappingBytes()` for one
 shared slot map, in addition to the function, CSR plan and caller buffers.
 The [parallel pool](parallel.md#sparse-jacobians-at-one-point) can also

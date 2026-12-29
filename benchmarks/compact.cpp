@@ -239,7 +239,7 @@ void benchmark(bool smoke) {
     const std::size_t count = smoke ? 2 : 8;
     const std::size_t samples = smoke ? 1 : 7;
     const Buffer direction{0.5, -0.25, 0.125, -0.0625};
-    std::vector<Scenario> scenarios, directional, second, jacobians, hessians;
+    std::vector<Scenario> scenarios, directional, second, jacobians, hessians, midFirst, midSecond;
     for (std::size_t i = 0; i < count; ++i) {
         const double t = static_cast<double>(i) / static_cast<double>(count - 1);
         Buffer x{0.001 + 0.004 * t, 0.0001 + 0.0002 * t, -0.01 + 0.06 * t, 0.003 + 0.002 * t};
@@ -249,6 +249,14 @@ void benchmark(bool smoke) {
         directional.push_back({x, expected, tangent});
         gradient.insert(gradient.begin(), expected[2]);
         second.push_back({x, gradient, product});
+
+        // Output three is survival halfway through the term. It depends
+        // only on initial hazard and slope, with a linear log probability.
+        const auto half = static_cast<double>(days/2) / 365.0;
+        const double a = -half, b = -0.5*half*half;
+        midFirst.push_back({x, expected, {a*expected[3], b*expected[3], 0, 0}});
+        midSecond.push_back({x, {expected[3], a*expected[3], b*expected[3], 0, 0},
+                            {a*tangent[3], b*tangent[3], 0, 0}});
         // Assemble both dense references from analytical basis derivatives.
         const auto n = x.size();
         Buffer jacobian(expected.size()*n), hessian(n*n);
@@ -340,6 +348,21 @@ void benchmark(bool smoke) {
     });
     measure("Checkpoint Hessian", hessians, samples, true, [&](const Buffer& x, Buffer&, Buffer& h) {
         risk.hessian(blocks, x, h, 2);
+    });
+    std::cout << "Intermediate projection, day " << days/2 << ", output 3\n";
+    measure("Ordinary Gradient", midFirst, samples, true, [&](const Buffer& x, Buffer& y, Buffer& g) {
+        af::evaluateBatch(f, full, x, 1, y, &g, 3);
+    });
+    measure("Checkpoint Gradient", midFirst, samples, true, [&](const Buffer& x, Buffer& y, Buffer& g) {
+        risk.evaluateBatch(checkpoint, x, 1, y, g, 3);
+    });
+    measure("Ordinary HVP", midSecond, samples, true, [&](const Buffer& x, Buffer& y, Buffer& h) {
+        y[0] = model.evaluate(scratch, x, direction, gradient, h, 3);
+        std::copy(gradient.begin(), gradient.end(), y.begin()+1);
+    });
+    measure("Checkpoint HVP", midSecond, samples, true, [&](const Buffer& x, Buffer& y, Buffer& h) {
+        y[0] = risk.evaluateHvp(blocks, x, direction, gradient, h, 3);
+        std::copy(gradient.begin(), gradient.end(), y.begin()+1);
     });
 #ifdef AF_BENCH_PARALLEL
     parallel(risk, scenarios, directional, second, direction, samples);

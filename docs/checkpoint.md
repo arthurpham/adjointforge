@@ -123,9 +123,12 @@ or evaluate one direction at a time.
 ## Memory and time
 
 The [slot map](compact.md) records where each live value resides. A checkpoint
-saves those slots at each block boundary. The last block stays in memory and
-each earlier block runs a second time before its reverse pass. The original
-order of operations and reverse accumulation are preserved. Reverse replay
+saves those slots at each block boundary. The first reverse sweep starts
+with the last block still in memory. For one output the reverse sweep
+starts at that output. For weighted gradients it starts at the last
+recorded result with a nonzero weight. Later operations cannot feed an
+earlier output. Sparse sweeps can also skip inactive blocks between
+outputs. The original forward evaluation still checks every operation. Reverse replay preserves accumulation order and
 reuses forward slots for adjoints in the opposite lifetime order.
 
 For S live slots, K blocks and at most B computed nodes in a block,
