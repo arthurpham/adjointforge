@@ -1,0 +1,115 @@
+#include <adjointforge/optimize.hpp>
+#include <adjointforge/serialization.hpp>
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstddef>
+#include <cstdlib>
+#include <iomanip>
+#include <iostream>
+#include <limits>
+#include <new>
+#include <stdexcept>
+#include <string_view>
+#include <vector>
+
+// Measure additional live, ordinary C++ allocation requests in this
+// executable only. The graph uses default-aligned storage. Bookkeeping
+// headers, allocator overhead and any process-level caches are excluded.
+namespace heap {
+struct alignas(std::max_align_t) Header { std::size_t size; };
+std::atomic<std::size_t> current{0}, peak{0};
+
+void* allocate(std::size_t bytes) {
+    if (!bytes) bytes = 1;
+    if (bytes > (std::numeric_limits<std::size_t>::max)() - sizeof(Header)) throw std::bad_alloc();
+    auto* p = std::malloc(sizeof(Header) + bytes);
+    if (!p) throw std::bad_alloc();
+    const auto live = current.fetch_add(bytes, std::memory_order_relaxed) + bytes;
+    auto old = peak.load(std::memory_order_relaxed);
+    while (old < live && !peak.compare_exchange_weak(old, live, std::memory_order_relaxed)) {}
+    return ::new (p) Header{bytes} + 1;
+}
+
+void release(void* p) noexcept {
+    if (!p) return;
+    auto* header = static_cast<Header*>(p) - 1;
+    current.fetch_sub(header->size, std::memory_order_relaxed);
+    std::free(header);
+}
+} // namespace heap
+
+void* operator new(std::size_t bytes) { return heap::allocate(bytes); }
+void* operator new[](std::size_t bytes) { return heap::allocate(bytes); }
+void operator delete(void* p) noexcept { heap::release(p); }
+void operator delete[](void* p) noexcept { heap::release(p); }
+void operator delete(void* p, std::size_t) noexcept { heap::release(p); }
+void operator delete[](void* p, std::size_t) noexcept { heap::release(p); }
+
+namespace {
+namespace af = adjointforge;
+using Clock = std::chrono::steady_clock;
+
+template<class Make>
+void measure(const char* operation, std::size_t samples, double factor, std::size_t nodes,
+             std::size_t budget, Make make) {
+    std::vector<double> times(samples);
+    std::size_t peak = 0;
+    for (auto& time : times) {
+        const auto initial = heap::current.load();
+        heap::peak.store(initial);
+        const auto start = Clock::now();
+        const auto f = make();
+        const std::chrono::duration<double, std::milli> elapsed = Clock::now() - start;
+        time = elapsed.count();
+        peak = (std::max)(peak, heap::peak.load() - initial);
+        if (f.nodeCount() != nodes || f.inputCount() != 2 || f.outputCount() != 3)
+            throw std::runtime_error("Graph preparation shape mismatch");
+        auto w = f.createWorkspace();
+        w.setInputs({2, 5});
+        f.forward(w);
+        f.reverse(w);
+        if (w.value(0) != factor*2 || w.value(1) != 0 || !std::signbit(w.value(1)) ||
+            w.value(2) != factor*2 || w.gradient(0) != factor || w.gradient(1) != 0)
+            throw std::runtime_error("Graph preparation result mismatch");
+    }
+    std::sort(times.begin(), times.end());
+    std::cout << operation << ' ' << nodes << ' ' << peak << ' ' << std::fixed
+              << std::setprecision(3) << times[samples/2] << '\n';
+    // The smoke test checks storage only. Timing varies across machines.
+    if (samples == 1 && budget && peak > budget + 16384)
+        throw std::runtime_error("Graph preparation exceeded its heap budget");
+}
+
+void run(bool smoke) {
+    const std::size_t samples = smoke ? 1 : 5;
+    const std::size_t steps = smoke ? 8192 : 262144;
+    const double factor = static_cast<double>(steps + 1);
+    af::Recorder r;
+    const auto x = r.input();
+    const auto scale = r.constant(0.5) * r.constant(2.0);
+    auto y = x;
+    for (std::size_t i = 0; i < steps; ++i) y += x * scale;
+    (void)r.input(); // The second input stays in the signature even when unused.
+    const std::size_t nodes = 2*steps + 6;
+    std::cout << "Graph preparation, steps " << steps
+              << "\nOperation ResultNodes PeakAdditionalBytes MedianMs\n";
+    auto snapshot = [&] { return r.finalize({y, -0.0, y}); };
+    measure("Snapshot", samples, factor, nodes, 28*nodes, snapshot);
+    measure("Prefix", samples, 1, 3, 512, [&] { return r.finalize({x, -0.0, x}); });
+    const auto f = snapshot();
+    const auto archive = af::serialize(f);
+    measure("Load", samples, factor, nodes, 24*nodes, [&] { return af::deserialize(archive); });
+    measure("Optimize", samples, factor, steps + 5, 0, [&] { return af::optimize(f); });
+}
+} // namespace
+
+int main(int argc, char** argv) {
+    const bool smoke = argc == 2 && std::string_view(argv[1]) == "--smoke";
+    if (argc != 1 && !smoke) {
+        std::cerr << "Usage: adjointforge_preparation_benchmark [--smoke]\n";
+        return 2;
+    }
+    run(smoke);
+}

@@ -95,6 +95,41 @@ void allOperations() {
                                 std::numeric_limits<double>::denorm_min()}), {});
 }
 
+void literalOutputs() {
+    af::Recorder r;
+    auto c = r.constant(2.0);
+    auto x = r.input();
+    auto square = af::pow(x, c);
+    (void)af::log(-c); // Dead operation between selected outputs.
+    auto z = r.input();
+    auto total = square + z;
+    (void)r.input(); // Declared later, still part of the signature.
+    const std::vector<af::Scalar> outputs{-0.0, total, 0.0, x, -0.0, square, total};
+    const auto original = af::serialize(r.finalize(outputs));
+    const auto bound = af::serialize(r.finalize({
+        r.constant(-0.0), total, r.constant(0.0), x, r.constant(-0.0), square, total}));
+    require(original == bound && af::serialize(r.finalize(outputs)) == original);
+
+    const auto loaded = af::deserialize(original);
+    require(af::serialize(loaded) == original && loaded.inputCount() == 3 && loaded.nodeCount() == 9);
+    auto w = loaded.createWorkspace();
+    w.setInputs({-3, 5, 7});
+    loaded.forward(w);
+    require(std::signbit(w.value(0)) && !std::signbit(w.value(2)) && std::signbit(w.value(4)));
+    require(w.value(1) == 14 && w.value(3) == -3 && w.value(5) == 9 && w.value(6) == 14);
+    loaded.reverse(w, {0, 1, 0, 1, 0, 0, 2});
+    require(w.gradient(0) == -17 && w.gradient(1) == 3 && w.gradient(2) == 0);
+
+    const auto passive = af::deserialize(af::serialize(r.finalize({4.0, -0.0, 4.0})));
+    require(passive.inputCount() == 3 && passive.nodeCount() == 6);
+    auto p = passive.createWorkspace();
+    p.setInputs({-3, 5, 7});
+    passive.forward(p);
+    passive.reverse(p);
+    require(p.value() == 4 && std::signbit(p.value(1)) && p.value(2) == 4 &&
+            p.gradient(0) == 0 && p.gradient(1) == 0 && p.gradient(2) == 0);
+}
+
 void malformed() {
     af::Recorder r;
     const auto x = r.input();
@@ -165,11 +200,13 @@ void malformed() {
     reject(patch(output, 4));                 // predicate as output
     reject(patch(output, 6));                 // out of range
     reject(patch(output, 0));                 // unreachable non-inputs
+    reject(patch(choose + 8, 3));             // interior unary node is dead
 }
 } // namespace
 
 int main() {
     v1Fixture();
     allOperations();
+    literalOutputs();
     malformed();
 }

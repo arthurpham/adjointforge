@@ -46,6 +46,22 @@ workspaces are unaffected. Make a separate workspace for the new function.
   setup, especially on 32-bit systems. Two buffers of doubles per workspace
   cost approximately 16 bytes per retained node.
 
+## Snapshot memory
+
+`finalize` scans through the last selected recorded node and uses a 32-bit
+slot per node in that prefix for both reachability and remapping. Later
+inputs still appear in the signature. A passive output such as the zero
+in `r.finalize({price, 0.0})` is appended directly to the new snapshot
+without copying or changing the recording. Each occurrence gets its own
+literal node, including signed zeros.
+
+The [graph preparation benchmark](../benchmarks/preparation.md) reports
+additional heap use and time for full and partial snapshots, loading and
+optimization. For a graph with one million nodes and few outputs, a full
+snapshot needs about 28 MB beyond the existing recording, including the
+24 MB retained by the new function. Allow separate space for user-defined
+callbacks and output indices.
+
 ## Size limits
 
 The recorder and the finalized program each store nodes in a contiguous

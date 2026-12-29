@@ -117,50 +117,87 @@ struct Program {
     Index inputs;
     CustomRules rules;
 
-    Program(const Graph& graph, std::vector<Index> selected)
+    Program(const Graph& graph, std::vector<Index> selected,
+            const std::vector<double>& literals = {})
         : outputs(std::move(selected)), inputs(graph.inputs) {
         const auto& src = graph.nodes;
-        std::vector<unsigned char> used(src.size());
-        for (Index id : outputs) used[id] = 1;
-        Index count = inputs;
-        for (Index i = src.size(); i-- > 0;) {
+        // A slot is a reachability flag until the forward scan assigns
+        // its compact index. Operands always precede their users.
+        Index prefix = 0;
+        for (Index id : outputs)
+            if (id < src.size() && id >= prefix) prefix = id + 1;
+        std::vector<Slot> slot(prefix);
+        for (Index id : outputs)
+            if (id < prefix) slot[id] = 1;
+        Index count = inputs + literals.size();
+        for (Index i = prefix; i-- > 0;) {
             const auto& n = src[i];
-            if (!used[i] || n.op == Op::input) continue;
+            if (!slot[i] || n.op == Op::input) continue;
             ++count;
-            if (n.op == Op::constant) continue;
-            used[n.a] = 1;
-            if (n.op != Op::unary) used[n.b] = 1;
-            if (n.ternary()) used[n.c] = 1;
+            operands(n, [&](Index id) { slot[id] = 1; });
         }
 
         nodes.reserve(count);
-        nodes.resize(inputs, Node{Op::input});
-        std::vector<Slot> slot(src.size());
-        for (Index i = 0; i < src.size(); ++i) {
+        // Later declarations still occupy their original input positions,
+        // even when all selected outputs precede those declarations.
+        Node input{Op::input};
+        input.active = true;
+        nodes.resize(inputs, input);
+        for (Index i = 0; i < prefix; ++i) {
             auto n = src[i];
             if (n.op == Op::input) {
                 slot[i] = n.a;
-                nodes[n.a].active = true;
-            } else if (used[i]) {
+            } else if (slot[i]) {
                 // A snapshot keeps only callbacks reachable from its outputs.
                 if (n.op == Op::custom) rules.try_emplace(n.rule, graph.rules.at(n.rule));
-                if (n.op != Op::constant) {
-                    n.a = slot[n.a];
-                    n.active = nodes[n.a].active;
-                    if (n.op != Op::unary) {
-                        n.b = slot[n.b];
-                        n.active = n.active || nodes[n.b].active;
-                    }
-                    if (n.ternary()) {
-                        n.c = slot[n.c];
-                        n.active = n.active || nodes[n.c].active;
-                    }
-                }
+                n.active = false;
+                operands(n, [&](Slot& id) {
+                    id = slot[id];
+                    n.active = n.active || nodes[id].active;
+                });
                 slot[i] = nodes.size();
                 nodes.push_back(n);
             }
         }
-        for (Index& id : outputs) id = slot[id];
+        const Index firstLiteral = nodes.size();
+        for (double value : literals) nodes.emplace_back(Op::constant, 0, 0, value);
+        for (Index& id : outputs) {
+            if (id < src.size()) id = slot[id];
+            else id = firstLiteral + (id - src.size());
+        }
+    }
+
+    // An archive already has inputs first, checked backward references
+    // and no custom rules. Require every non-input to be reachable. Use
+    // the activity bit as a temporary mark, then rebuild it in place.
+    struct Ordered {};
+    Program(Ordered, Graph&& graph, std::vector<Index> selected)
+        : nodes(std::move(graph.nodes)), outputs(std::move(selected)), inputs(graph.inputs),
+          rules(std::move(graph.rules)) {
+        for (auto& n : nodes) n.active = false;
+        for (Index id : outputs) nodes[id].active = true;
+        for (Index i = nodes.size(); i-- > inputs;) {
+            if (!nodes[i].active) throw std::invalid_argument("Unreachable graph node");
+            operands(nodes[i], [&](Index id) { nodes[id].active = true; });
+        }
+        for (Index i = 0; i < inputs; ++i) {
+            nodes[i].a = 0;
+            nodes[i].active = true;
+        }
+        for (Index i = inputs; i < nodes.size(); ++i) {
+            auto& n = nodes[i];
+            n.active = false;
+            operands(n, [&](Index id) { n.active = n.active || nodes[id].active; });
+        }
+    }
+
+private:
+    template<class N, class Visit>
+    static void operands(N& n, Visit visit) {
+        if (n.op == Op::constant || n.op == Op::input) return;
+        visit(n.a);
+        if (n.op != Op::unary) visit(n.b);
+        if (n.ternary()) visit(n.c);
     }
 };
 

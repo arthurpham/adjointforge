@@ -40,10 +40,13 @@ together. Serialization of larger graphs is possible within the format and
 host container limits. Set larger decode limits explicitly when appropriate.
 
 Bound the size of the file or message **before** reading it into memory.
-The byte cap covers the supplied vector's length. Decoding also needs space
-for the rebuilt graph and temporary arrays proportional to node and output
-counts. The decoder checks counts, exact length and checksum before allocating
-graph storage. Choose limits that fit the process, especially on 32-bit hosts.
+The byte cap covers the supplied vector's length. The decoder checks counts,
+exact length and checksum before allocating graph storage. It then validates
+operands, verifies reachability and rebuilds activity flags in the final node
+array. Budget about 24 additional bytes per node and `sizeof(std::size_t)`
+per output, plus allocator and object overhead. Choose limits that fit the
+process, especially on 32-bit hosts. The [preparation benchmark](../benchmarks/preparation.md)
+measures additional storage during decoding.
 
 - `std::invalid_argument` indicates a malformed, corrupted or unsupported archive.
 - `std::length_error` indicates a count or size limit was exceeded.
