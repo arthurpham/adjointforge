@@ -9,6 +9,7 @@ the following workloads with independent checks.
 | [Log-return options](vector_math.md) | Nanoseconds per scenario for price or price plus gradient | Scalar replay of the same operation |
 | [Issuer curves](parallel_sparse.md) | Microseconds per portfolio for prices and the sparse Jacobian | Serial sparse replay |
 | [Insurance projection](compact.md) | Microseconds per scenario for values, JVP, gradient, HVP, Jacobian or Hessian | Ordinary replay of the same operation |
+| [Repeated payment block](../docs/repeated.md) | Milliseconds for eight scenarios of 262,144 steps | Interpreted block on the same backend |
 | [Custom calls](custom.md) | Microseconds per scenario for value, gradient and HVP | Expanded formula on the same backend |
 | [JIT compilation](jit_compile.md) | Microseconds per fresh plan, by graph, sweep and SIMD width | Compare latency directly across builds |
 | [Graph preparation](preparation.md) | Milliseconds per operation | Reserved direct recording for recording methods, new byte vector for saving |
@@ -110,7 +111,10 @@ preparation table declares seven samples and identifies a run with the
 additional tables. The reporter still accepts earlier schema 2 logs and
 compares matching metrics in their JSON. Use `--require-extended`, as CI
 does, to require the measurement environment and all current tables. Explicit skip lines account for
-unavailable backends or JIT plans. The budget table requires the SSE2
+unavailable backends or JIT plans. The repeated projection also reports
+the requested mode and whether the transition actually compiled. When
+JIT falls back, only the interpreted time enters the table.
+The budget table requires the SSE2
 JIT. Smoke runs, incomplete tables, mismatched checksums and nonfinite
 measurements are rejected. Schema 1 baselines are incompatible.
 

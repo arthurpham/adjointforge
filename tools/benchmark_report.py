@@ -140,6 +140,49 @@ def custom_calls(lines, times, sizes, target):
             "Call strip checksum mismatch")
 
 
+def repeated_projection(lines, times, sizes, target):
+    prefix = "Repeated projection, requested "
+    require(sum(s.startswith("Repeated projection,") for s in lines) == 2,
+            "Expected both repeated projection runs")
+    key = f"repeated/{target}/"
+    count = 262145
+    factor = 1 - 1/1048576
+    slope = -math.expm1(count*math.log(factor))/(count*(1-factor))
+    for mode in ("interpreted", "JIT"):
+        label = prefix + mode
+        rows = table(lines, label)
+        compiled, = row(rows, label + rf", steps 262144, rows 8, block 64, backend {target}, "
+                                    r"block HVP JIT (yes|no)")
+        code, workspace = map(int, row(rows, r"Recorded nodes 134, code bytes (\d+), "
+                                            r"workspace bytes (\d+), batch bytes 704"))
+        setup, seconds = numbers(row(rows, rf"Plan setup us (\S+), samples {SAMPLES}, "
+                                           r"median replay seconds (\S+)"))
+        require(setup >= 0 and seconds > 0, "Invalid repeated projection timing")
+        active = compiled == "yes"
+        require(not active or (mode == "JIT" and target != "scalar"), "Unexpected compiled block")
+        require((code > 0) == active, "Inconsistent repeated projection code size")
+        row(rows, "Payment Direction Loss Gradient HVP")
+        for i in range(8):
+            x, v = 0.875 + i/8, i/4 - 0.75
+            residual = slope*x - 0.125
+            expected = (x, v, 0.5*residual*residual, slope*residual, slope*slope*v)
+            actual = numbers(next(rows, "").split())
+            require(len(actual) == 5 and all(math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-9)
+                                             for a, b in zip(actual, expected)),
+                    "Incorrect repeated projection scenario")
+        following = next(rows, "").split()
+        require(len(following) != 5 or not re.fullmatch(r"[0-9.]+", following[0]),
+                "Unexpected repeated projection scenario")
+        if mode == "JIT" and not active:
+            require(workspace == sizes[key+"interpreted_scratch"], "Inconsistent fallback size")
+            continue
+        times[key+mode+"_ms"] = 1000*seconds
+        sizes[key+mode+"_scratch"] = workspace
+        if active:
+            sizes[key+"JIT_code"] = code
+    sizes["repeated/batch"] = 704
+
+
 def compilation(lines, times, sizes, backends):
     rows = table(lines, "JIT construction,", rf"JIT construction, steps 8192, samples {SAMPLES}",
                  "Model Backend Sweep Nodes CodeBytes MedianUs NsPerNode")
@@ -339,7 +382,22 @@ def simd_backends(times):
 
 
 def validate_sizes(times, sizes):
+    require(isinstance(sizes, dict), "Missing benchmark byte counts")
     expected = {"projection/slot_map"}
+    if any(key.startswith("repeated/") for key in times):
+        expected.add("repeated/batch")
+        require(sizes.get("repeated/batch") == 704, "Incorrect recurrence batch size")
+        for key in times:
+            if key.startswith("repeated/"):
+                scratch = key[:-3] + "_scratch"
+                expected.add(scratch)
+                target = key.split("/")[1]
+                width = LANES[target] if target != "scalar" else 0
+                workspace = 134*32*(1+width)
+                if key.endswith("/JIT_ms"):
+                    expected.add(key[:-3] + "_code")
+                    workspace += 16*width
+                require(sizes.get(scratch) == workspace, "Incorrect recurrence workspace size")
     for key in times:
         if key.startswith(("projection/", "calls/", "sparse_projection/")):
             expected.add(key[:-3] + "_scratch")
@@ -356,7 +414,7 @@ def validate_sizes(times, sizes):
             expected.add("sparse_projection/slot_map")
         if "transfer/ordered_ms" in times:
             expected.update(f"transfer/{name.lower()}_peak" for name in TRANSFER)
-    require(isinstance(sizes, dict) and expected == sizes.keys(), "Missing or unexpected byte counts")
+    require(expected == sizes.keys(), "Missing or unexpected byte counts")
     for key, value in sizes.items():
         optional = ((key.startswith("calls/") and key.endswith("_code")) or
                     key in ("preparation/saveinto_peak", BUDGET + "product_code"))
@@ -380,6 +438,8 @@ def reference_key(key):
         return SCALAR + key.split("/")[-1]
     if key.startswith(("projection/", "sparse_projection/")):
         return key.rsplit("/", 1)[0] + "/ordinary_us"
+    if key.startswith("repeated/"):
+        return key.rsplit("/", 1)[0] + "/interpreted_ms"
     if key.startswith("calls/"):
         return key.rsplit("/", 1)[0] + "/expanded_us"
     if key.startswith("projection_pool/"):
@@ -452,6 +512,8 @@ def parse_log(text, require_extended=False):
     projection(lines, times, sizes)
     custom_calls(lines, times, sizes, backends[-1] if backends else "scalar")
     compilation(lines, times, sizes, backends)
+    if require_extended or any(s.startswith("Repeated projection,") for s in lines):
+        repeated_projection(lines, times, sizes, backends[-1] if backends else "scalar")
     if require_extended or any(s.startswith("Graph preparation,") and ", samples " in s for s in lines):
         extended(lines, times, sizes, backends)
     if require_extended:
@@ -486,7 +548,12 @@ def speedups(times):
         if f"projection/{operations[0][0]}/ordinary_us" in times:
             expected.update(f"projection/{op}/{mode}_us" for op, _, _ in operations
                             for mode in ("ordinary", "checkpoint"))
-    packed = "packed-" + (backends[-1] if backends else "scalar")
+    target = backends[-1] if backends else "scalar"
+    if any(key.startswith("repeated/") for key in times):
+        expected.add(f"repeated/{target}/interpreted_ms")
+        if backends and f"repeated/{target}/JIT_ms" in times:
+            expected.add(f"repeated/{target}/JIT_ms")
+    packed = "packed-" + target
     expected.update(f"calls/{target}/{case}_us" for target in ("scalar", packed)
                     for case in ("expanded", "custom"))
     candidates = {f"jit/{model.lower()}/{backend}/{sweep.lower()}_us"

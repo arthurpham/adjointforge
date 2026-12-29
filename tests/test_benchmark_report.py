@@ -152,6 +152,23 @@ Ordinary Jacobian 5712 us/scenario checksum -28020
 Checkpoint Jacobian 9600 us/scenario checksum -28020
 Ordinary Hessian 16100 us/scenario checksum 8226252
 Checkpoint Hessian 32200 us/scenario checksum 8226252"""
+REPEATED_ROWS = """Payment Direction Loss Gradient HVP
+0.875 -0.75 0.210728521974 0.574407654567 -0.587149079065
+1 -0.5 0.288645615035 0.672265834412 -0.391432719377
+1.125 -0.25 0.378794980576 0.770124014256 -0.195716359688
+1.25 0 0.481176618599 0.867982194100 0
+1.375 0.25 0.595790529101 0.965840373944 0.195716359688
+1.5 0.5 0.722636712084 1.063698553788 0.391432719377
+1.625 0.75 0.861715167548 1.161556733632 0.587149079065
+1.75 1 1.013025895492 1.259414913476 0.782865438754"""
+REPEATED = f"""Repeated projection, requested interpreted, steps 262144, rows 8, block 64, backend SSE2, block HVP JIT no
+Recorded nodes 134, code bytes 0, workspace bytes 12864, batch bytes 704
+Plan setup us 0.1, samples 7, median replay seconds 0.08
+{REPEATED_ROWS}
+Repeated projection, requested JIT, steps 262144, rows 8, block 64, backend SSE2, block HVP JIT yes
+Recorded nodes 134, code bytes 1024, workspace bytes 12896, batch bytes 704
+Plan setup us 80, samples 7, median replay seconds 0.02
+{REPEATED_ROWS}"""
 GRADIENT = "vector_math/SSE2/JIT/vectorMath/price_gradient_ns"
 POOL = "parallel_sparse/pool_4/portfolio_us"
 PLATFORM = "Windows-Win32"
@@ -322,9 +339,9 @@ Interleaved 524294 2097432 5.603"""
         self.assertEqual(current["speedups"]["transfer/ordered_ms"], 2)
         self.assertEqual(current["bytes"]["transfer/interleaved_peak"], 2097432)
         complete = "\n".join((ENVIRONMENT, log, MATRICES, SPARSE_PROJECTION, MIDPOINT, MID_HESSIAN,
-                              SPARSE_PLANNING))
+                              SPARSE_PLANNING, REPEATED))
         tracker.report(complete, PLATFORM, "current", require_extended=True)
-        for incomplete in (complete.replace(ENVIRONMENT, ""),
+        for incomplete in (complete.replace(ENVIRONMENT, ""), complete.replace(REPEATED, ""),
                            complete.replace(block, ""), complete.replace(MATRICES, ""),
                            complete.replace(MIDPOINT, ""), complete.replace(SPARSE_PLANNING, ""),
                            complete.replace(SPARSE_PROJECTION, ""), complete.replace(MID_HESSIAN, "")):
@@ -337,6 +354,43 @@ Interleaved 524294 2097432 5.603"""
         del current["bytes"]["transfer/ordered_peak"]
         with self.assertRaises(ValueError):
             report(log, current)
+
+    def test_repeated_projection(self):
+        log = LOG + REPEATED
+        current = report(log, report())
+        self.assertEqual(len(current["comparison"]["added"]), 2)
+        self.assertEqual(current["times"]["repeated/SSE2/JIT_ms"], 20)
+        self.assertEqual(current["speedups"]["repeated/SSE2/JIT_ms"], 4)
+        self.assertEqual(current["bytes"]["repeated/SSE2/JIT_code"], 1024)
+        self.assertEqual(current["bytes"]["repeated/batch"], 704)
+        self.assertEqual(report("  " + log.replace("\n", "\r\n  "))["times"], current["times"])
+        fallback = log.replace("JIT yes", "JIT no").replace("1024,", "0,").replace("12896", "12864")
+        result = report(fallback, current)
+        self.assertEqual(result["comparison"]["dropped"], ["repeated/SSE2/JIT_ms"])
+        self.assertNotIn("repeated/SSE2/JIT_code", result["bytes"])
+        incomplete = report(log)
+        del incomplete["bytes"]
+        with self.assertRaises(ValueError):
+            report(log, incomplete)
+        for key in ("repeated/SSE2/JIT_scratch", "repeated/SSE2/JIT_code", "repeated/batch"):
+            broken = report(log)
+            broken["bytes"][key] = 0
+            with self.assertRaises(ValueError):
+                report(log, broken)
+
+    def test_invalid_repeated_projection(self):
+        for old, new in (("12864", "12863"), ("requested JIT", "requested interpreted"),
+                         ("262144", "4099"), ("JIT no", "JIT yes"), ("1024,", "0,"),
+                         ("12896", "12864"), ("samples 7", "samples 1"), ("704", "700"),
+                         ("backend SSE2", "backend AVX2"), ("1.25 0", "1.25 0.5"),
+                         ("0.867982194100", "nan"), ("0.782865438754", "4"),
+                         ("seconds 0.08", "seconds 0"), ("setup us 80", "setup us inf")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                report(LOG + REPEATED.replace(old, new, 1))
+        for fragment in (REPEATED + "\n" + REPEATED, REPEATED.rsplit("\n", 1)[0],
+                         REPEATED + "\n1.75 1 1 2 3"):
+            with self.assertRaises(ValueError):
+                report(LOG + fragment)
 
     def test_midpoint(self):
         full = FULL + "\n" + MIDPOINT

@@ -141,6 +141,8 @@ if(BUILD_TESTING)
         target_link_libraries(tiles PRIVATE AdjointForge::Acceleration)
         adjointforge_add_test(plan_cache tests/cache.cpp)
         target_link_libraries(plan_cache PRIVATE AdjointForge::Acceleration)
+        adjointforge_add_test(repeated_state tests/repeated.cpp)
+        target_link_libraries(repeated_state PRIVATE AdjointForge::Acceleration)
         adjointforge_add_test(shared_sweeps tests/shared_sweeps.cpp)
         target_link_libraries(shared_sweeps PRIVATE AdjointForge::Acceleration)
         adjointforge_add_test(hvp_cache tests/hvp_cache.cpp)
@@ -167,6 +169,7 @@ if(BUILD_TESTING)
         option(ADJOINTFORGE_REQUIRE_JIT_TEST "Require native code generation on this runner" OFF)
         if(ADJOINTFORGE_REQUIRE_JIT_TEST)
             target_compile_definitions(jit PRIVATE AF_EXPECT_JIT=1)
+            target_compile_definitions(repeated_state PRIVATE AF_EXPECT_JIT=1)
         elseif(ADJOINTFORGE_ENABLE_JIT)
             target_compile_definitions(jit PRIVATE AF_ALLOW_JIT=1)
         endif()
@@ -205,6 +208,12 @@ if(BUILD_TESTING)
 endif()
 
 option(ADJOINTFORGE_BUILD_EXAMPLES "Build pricing examples" OFF)
+option(ADJOINTFORGE_BUILD_BENCHMARKS "Build performance benchmarks" OFF)
+if(ADJOINTFORGE_BUILD_ACCELERATION AND (ADJOINTFORGE_BUILD_EXAMPLES OR ADJOINTFORGE_BUILD_BENCHMARKS))
+    add_executable(adjointforge_repeated examples/repeated.cpp)
+    target_link_libraries(adjointforge_repeated PRIVATE AdjointForge::Acceleration)
+endif()
+
 if(ADJOINTFORGE_BUILD_EXAMPLES)
     add_executable(adjointforge_options examples/black_scholes.cpp)
     target_link_libraries(adjointforge_options PRIVATE AdjointForge::AdjointForge)
@@ -223,10 +232,17 @@ if(ADJOINTFORGE_BUILD_EXAMPLES)
     endif()
     if(ADJOINTFORGE_BUILD_ACCELERATION)
         add_subdirectory(examples/portfolio)
+        if(BUILD_TESTING)
+            add_test(NAME repeated_projection COMMAND adjointforge_repeated --smoke)
+            add_test(NAME repeated_interpreted COMMAND adjointforge_repeated --smoke --interpret)
+            if(ADJOINTFORGE_EXTENDED_TESTS)
+                add_test(NAME repeated_large COMMAND adjointforge_repeated --large)
+                set_tests_properties(repeated_large PROPERTIES LABELS stress TIMEOUT 240)
+            endif()
+        endif()
     endif()
 endif()
 
-option(ADJOINTFORGE_BUILD_BENCHMARKS "Build performance benchmarks" OFF)
 if(ADJOINTFORGE_BUILD_BENCHMARKS)
     if(ADJOINTFORGE_BUILD_ACCELERATION)
         add_executable(adjointforge_jit_compile_benchmark benchmarks/jit_compile.cpp)
@@ -325,6 +341,8 @@ if(ADJOINTFORGE_BUILD_BENCHMARKS)
             COMMAND adjointforge_parallel_sparse_benchmark
             COMMAND adjointforge_preparation_benchmark
             COMMAND adjointforge_compact_benchmark
+            COMMAND adjointforge_repeated --benchmark --interpret
+            COMMAND adjointforge_repeated --benchmark
             COMMAND adjointforge_custom_benchmark
             COMMAND adjointforge_cache_benchmark
             COMMAND adjointforge_jit_compile_benchmark
@@ -334,7 +352,7 @@ if(ADJOINTFORGE_BUILD_BENCHMARKS)
                     adjointforge_hvp_benchmark adjointforge_dense_benchmark
                     adjointforge_sparse_benchmark adjointforge_parallel_sparse_benchmark
                     adjointforge_preparation_benchmark adjointforge_compact_benchmark
-                    adjointforge_custom_benchmark
+                    adjointforge_repeated adjointforge_custom_benchmark
                     adjointforge_cache_benchmark adjointforge_jit_compile_benchmark
             USES_TERMINAL VERBATIM)
     endif()

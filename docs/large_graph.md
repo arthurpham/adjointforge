@@ -4,7 +4,9 @@ The [projection example](../examples/large_graph.cpp) records a stream of
 level payments, applies an application-defined loss and computes its
 gradient and a Hessian-vector product. It uses only the header-only core.
 The largest case has 10,000,003 nodes. Use a Release build when measuring
-memory or comparing run times.
+memory or comparing run times. For this particular recurrence you can also
+[reuse one compiled block](repeated.md) and keep the loop in the application.
+That example carries the balance and its derivatives between blocks.
 
 ```sh
 cmake -S . -B build -DADJOINTFORGE_BUILD_EXAMPLES=ON -DCMAKE_BUILD_TYPE=Release
