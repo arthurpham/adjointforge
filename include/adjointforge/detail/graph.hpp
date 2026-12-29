@@ -167,8 +167,8 @@ struct Program {
         }
     }
 
-    // An archive already has inputs first, checked backward references
-    // and no custom rules. Require every non-input to be reachable. Use
+    // A decoded or optimized graph has inputs first and checked backward
+    // references. Require every non-input to be reachable. Use
     // the activity bit as a temporary mark, then rebuild it in place.
     struct Ordered {};
     Program(Ordered, Graph&& graph, std::vector<Index> selected)
@@ -191,7 +191,6 @@ struct Program {
         }
     }
 
-private:
     template<class N, class Visit>
     static void operands(N& n, Visit visit) {
         if (n.op == Op::constant || n.op == Op::input) return;

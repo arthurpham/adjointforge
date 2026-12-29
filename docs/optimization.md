@@ -46,6 +46,29 @@ workspaces are unaffected. Make a separate workspace for the new function.
   setup, especially on 32-bit systems. Two buffers of doubles per workspace
   cost approximately 16 bytes per retained node.
 
+## Optimization memory
+
+The optimizer identifies repeated expressions by their first occurrence
+in the source. It stores indices in a lookup table and releases the table
+before allocating the exact size of the result. Folding computes each
+constant operation once, including callbacks. Literal leaves use their
+source storage. Other constant values use pages of 256 doubles, allocated
+only for pages containing those operations.
+
+For a large model with no constant computations, estimate temporary
+memory using the following quantities.
+
+- Let `N` be the original node count and `R` the reduced node count.
+- Both passes retain `4 × N` bytes of indices and `N` bits for reachability.
+- The first pass adds about six bytes per non-input node for the table.
+- The second pass adds `24 × R` bytes for the result.
+
+Budget for the larger pass, the original function, outputs, any constant
+pages, callback ownership and allocator overhead. For example, optimizing
+a million distinct active nodes needs about 28.1 MB beyond the original
+function, including the 24 MB result. See the [preparation benchmark](../benchmarks/preparation.md)
+for workloads with different amounts of repetition and folding.
+
 ## Snapshot memory
 
 `finalize` scans through the last selected recorded node and uses a 32-bit
