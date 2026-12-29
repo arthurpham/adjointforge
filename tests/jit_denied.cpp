@@ -2,14 +2,19 @@
 #include <adjointforge/cache.hpp>
 #include <adjointforge/hvp.hpp>
 #include <adjointforge/jvp.hpp>
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <future>
 #include <iostream>
+#include <new>
 
 namespace {
 std::atomic<std::size_t> requests{0}, releases{0}, requestedBytes{0};
 std::atomic<bool> pauseNext{false};
+enum class Denial { allocation, growth, publication };
+Denial denial = Denial::allocation;
+unsigned publications = 0, expansions = 0;
 std::promise<void> blocked;
 std::shared_future<void> resume;
 
@@ -59,18 +64,33 @@ bool cacheProgress(const adjointforge::Function& f) {
 }
 } // namespace
 
-// This executable links the real compiler and dispatcher with this test double
-// in place of the OS allocator. The default null address signals denial.
+// No executable memory here. Fail independently at reservation, extension
+// and publication. The two late failures run on the caller alone.
 namespace adjointforge::detail {
-CodeMemory::CodeMemory(const std::vector<std::uint8_t>& bytes) noexcept : size_(bytes.size()) {
+std::uint8_t* CodeMemory::grow(std::size_t required, std::size_t hint) noexcept {
+    if (address_) {
+        ++expansions;
+        return nullptr;
+    }
     ++requests;
-    requestedBytes = size_;
+    requestedBytes = required;
     if (pauseNext.exchange(false)) {
         blocked.set_value();
         resume.wait();
     }
+    if (denial == Denial::allocation) return nullptr;
+    writable_ = denial == Denial::growth ? required : (std::max)(std::size_t{4096}, hint);
+    address_ = new(std::nothrow) std::uint8_t[writable_]{};
+    return address_;
 }
-CodeMemory::~CodeMemory() noexcept { ++releases; }
+bool CodeMemory::publish(std::size_t) noexcept {
+    ++publications;
+    return false;
+}
+CodeMemory::~CodeMemory() noexcept {
+    delete[] address_;
+    ++releases;
+}
 } // namespace adjointforge::detail
 
 int main() {
@@ -94,6 +114,17 @@ int main() {
     }
 
     if (!cacheProgress(f) || requests != releases) return 7;
+    for (auto reason : {Denial::growth, Denial::publication}) {
+        denial = reason;
+        af::Accelerator fallback(f, af::Backend::sse2, af::Compilation::jit);
+        if (fallback.compiled() || fallback.codeBytes() || requests != releases) return 10;
+        auto w = fallback.createWorkspace();
+        std::vector<double> points{2, -3}, y(2), g(2);
+        fallback.evaluate(w, points, 2, y, &g);
+        if (y[0] != 5 || y[1] != 10 || g[0] != 4 || g[1] != -6) return 11;
+    }
+    if (expansions != 1 || publications != 1) return 12;
+    denial = Denial::allocation;
     // The slot schedule survives a denied native allocation. Its checked
     // interpreter needs neither the native unit vector nor its zero vector.
     auto z = x;

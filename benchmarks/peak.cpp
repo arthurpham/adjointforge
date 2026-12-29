@@ -1,4 +1,4 @@
-// Run exactly one plan and pool per process. A process high-water mark
+// Run exactly one configuration per process. A process high-water mark
 // would otherwise include larger configurations from earlier samples.
 #include <adjointforge/parallel.hpp>
 #include <algorithm>
@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstdint>
 #include <fstream>
+#include <future>
 #include <iomanip>
 #include <iostream>
 #include <stdexcept>
@@ -51,6 +52,54 @@ af::Function projection(Size steps) {
     auto balance = r.input(), growth = r.input(), payment = r.input();
     for (Size i = 0; i < steps; ++i) balance = balance*growth + payment;
     return r.finalizeAndReset(balance);
+}
+
+// Start several independent cold builds at the same time. Keep all plans
+// alive for the process reading. Replay workspaces are created afterwards.
+void compile(const af::Function& f, Size workers, double n) {
+    std::array<std::promise<void>, 4> ready;
+    std::array<std::future<af::Accelerator>, 4> pending;
+    std::vector<af::Accelerator> plans;
+    plans.reserve(workers);
+    // If thread creation fails, destroying the promise wakes waiting tasks
+    // before the futures join them. Each task owns its copy of the gate.
+    std::promise<void> start;
+    const auto gate = start.get_future().share();
+    for (Size i = 0; i < workers; ++i) {
+        pending[i] = std::async(std::launch::async, [gate, &f, &ready, i] {
+            ready[i].set_value();
+            gate.wait();
+            return af::Accelerator(f, af::Backend::automatic, af::Compilation::jit);
+        });
+    }
+    for (Size i = 0; i < workers; ++i) ready[i].get_future().get();
+    const auto begin = Clock::now();
+    start.set_value();
+    for (Size i = 0; i < workers; ++i) plans.push_back(pending[i].get());
+    const auto elapsed = std::chrono::duration<double, std::milli>(Clock::now()-begin).count();
+    const auto peak = peakBytes();
+    std::uint64_t code = 0, maps = 0;
+    for (const auto& plan : plans) {
+        if (!plan.compiled()) {
+            std::cout << "Native compilation unavailable\n";
+            return;
+        }
+        code += plan.codeBytes();
+        maps += plan.mappingBytes();
+        auto w = plan.createWorkspace();
+        const auto rows = plan.width();
+        Buffer x(rows*3, 1.0), y(rows), g(x.size());
+        plan.evaluate(w, x, rows, y, &g);
+        for (Size k = 0; k < rows; ++k)
+            if (y[k] != 1+n || g[3*k] != 1 || g[3*k+1] != n*(n+1)/2 || g[3*k+2] != n)
+                throw std::runtime_error("Incorrect newly compiled projection");
+    }
+    std::cout << "Operation Backend Workers Nodes Code_bytes Map_bytes Peak_process_bytes Build_ms\n"
+              << "compile " << af::backendName(plans.front().backend()) << ' ' << workers << ' '
+              << f.nodeCount() << ' ' << code << ' ' << maps << ' ';
+    if (peak) std::cout << peak;
+    else std::cout << "unavailable";
+    std::cout << ' ' << std::fixed << std::setprecision(6) << elapsed << '\n';
 }
 
 struct Scenarios {
@@ -129,9 +178,11 @@ int main(int argc, char** argv) {
     const bool smoke = argc == 4 && std::string_view(argv[3]) == "--smoke";
     if (argc != 3 && !smoke) return 2;
     const std::string_view operation(argv[1]), workers(argv[2]);
-    if ((operation != "values" && operation != "reverse" && operation != "jvp" && operation != "hvp") ||
+    if ((operation != "values" && operation != "reverse" && operation != "jvp" &&
+         operation != "hvp" && operation != "compile") ||
         (workers != "1" && workers != "4")) return 2;
     const Size steps = smoke ? 257 : 65536;
-    Scenarios data(operation, steps);
-    data.evaluate(projection(steps), workers == "1" ? 1 : 4);
+    const Size count = workers == "1" ? 1 : 4;
+    if (operation == "compile") compile(projection(steps), count, static_cast<double>(steps));
+    else Scenarios(operation, steps).evaluate(projection(steps), count);
 }

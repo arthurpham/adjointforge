@@ -261,11 +261,19 @@ end compilation early. The exact limit still applies during encoding.
 For graphs containing just these operations and constants, the compiler
 can reuse the same region boundaries across sweeps.
 
-The encoder estimates staging space from the supported operations and the
-requested sweeps. It initializes this buffer in chunks and checks each
-instruction against the space remaining. The estimate can grow up to the
-code budget. The [JIT construction benchmark](../benchmarks/jit_compile.md)
-measures the cost of preparing each kind of plan separately from replay.
+The encoder writes directly into a private, non-executable mapping.
+It checks each instruction against the available space. The initial
+reservation depends on the operations and requested sweeps. If the
+estimate is too small, a larger mapping briefly coexists with the old
+one while copying the prefix. A plan that fits needs one mapping
+throughout construction. See the [JIT construction benchmark](../benchmarks/jit_compile.md)
+for timings and the [peak memory benchmark](../benchmarks/peak.md#concurrent-jit-construction)
+for simultaneous builds.
+
+Linux releases unused whole pages before publication. Windows commits
+pages in chunks of up to 64 KiB during normal emission and decommits any
+unused whole pages at publication. The remaining address reservation is
+released with the plan. Account for it on Win32 when caching many plans.
 
 Native code is supported on Windows x86 and x64 and Linux x64. Code pages
 are written first and switched to read/execute before use. The generator
