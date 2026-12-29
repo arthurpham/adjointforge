@@ -18,19 +18,35 @@ endif()
 if(ADJOINTFORGE_ENABLE_SIMD)
     include(CheckCXXSourceCompiles)
 
-    # Probe the target compiler, never the build host CPU. Checking the
-    # predefined macro also catches compilers that silently ignore a flag.
+    # Compile a representative instruction without running it. A driver
+    # can define the feature macro but still reject the intrinsic or ABI.
     function(adjointforge_add_kernel name flag enabled)
         string(TOUPPER "${name}" upper)
+        if(name STREQUAL "sse2")
+            set(probe "const __m128d v = _mm_loadu_pd(p);
+                _mm_storeu_pd(p, _mm_add_pd(v, v));")
+        elseif(name STREQUAL "avx2")
+            # Check the AVX2 integer addition used by vector logarithms.
+            set(probe "const __m256i v = _mm256_castpd_si256(_mm256_loadu_pd(p));
+                _mm256_storeu_pd(p, _mm256_castsi256_pd(_mm256_add_epi64(v, v)));")
+        elseif(name STREQUAL "avx512")
+            set(probe "const __m512d v = _mm512_loadu_pd(p);
+                _mm512_storeu_pd(p, _mm512_add_pd(v, v));")
+        else()
+            message(FATAL_ERROR "Missing SIMD probe for ${name}")
+        endif()
+        set(result ADJOINTFORGE_COMPILES_${upper}_INTRINSICS)
         set(CMAKE_REQUIRED_FLAGS "${flag}")
         check_cxx_source_compiles("
             #include <immintrin.h>
             #if defined(_M_ARM64EC) || !(${enabled})
             #error Unsupported SIMD target
             #endif
+            void add_lanes(double* p) { ${probe} }
             int main() { return 0; }
-        " ADJOINTFORGE_CAN_BUILD_${upper})
-        if(ADJOINTFORGE_CAN_BUILD_${upper})
+        " ${result})
+        set(ADJOINTFORGE_CAN_BUILD_${upper} "${${result}}" PARENT_SCOPE)
+        if(${result})
             target_sources(adjointforge_acceleration PRIVATE src/${name}.cpp)
             if(flag)
                 set_property(SOURCE src/${name}.cpp APPEND PROPERTY COMPILE_OPTIONS "${flag}")

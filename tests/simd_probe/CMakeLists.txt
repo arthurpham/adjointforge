@@ -1,0 +1,16 @@
+cmake_minimum_required(VERSION 3.16)
+project(AdjointForgeProbeTest LANGUAGES CXX)
+
+set(CMAKE_REQUIRED_INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}")
+set(ADJOINTFORGE_BUILD_ACCELERATION ON)
+set(ADJOINTFORGE_ENABLE_SIMD ON)
+foreach(width IN ITEMS SSE2 AVX2 AVX512)
+    unset(ADJOINTFORGE_COMPILES_${width}_INTRINSICS CACHE)
+endforeach()
+add_subdirectory(../.. library)
+
+get_target_property(sources adjointforge_acceleration SOURCES)
+get_target_property(macros adjointforge_acceleration COMPILE_DEFINITIONS)
+if(sources MATCHES "src/(sse2|avx2|avx512)\\.cpp" OR macros MATCHES "AF_HAVE_(SSE2|AVX2|AVX512)")
+    message(FATAL_ERROR "Enabled a kernel without its required intrinsics")
+endif()

@@ -84,6 +84,14 @@ or inspect the resolved backend. Configure with `-DADJOINTFORGE_ENABLE_SIMD=OFF`
 for a scalar-only build of the extension. Avoid global architecture flags such
 as `-march=native` on a build intended for older processors.
 
+CMake checks the target flags, feature macros and a sample of the
+intrinsics used by each kernel. The configure step compiles the samples
+without running them, so the build machine can have a different CPU.
+A failed probe omits that kernel. Start in a fresh build directory after
+changing the compiler, its flags or its SDK so cached probe results match
+the toolchain. The installed package records its
+[compiled variants](package-compatibility.md).
+
 Each lane holds one scenario. Input rows, output weights, results and
 gradients use the same row-major order as scalar replay. Full blocks
 transpose square groups of doubles in registers (2×2, 4×4 or 8×8).
