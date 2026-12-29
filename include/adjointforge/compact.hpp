@@ -12,6 +12,7 @@ namespace detail {
 struct ValueSchedule {
     Function function;
     Index slots = 0;
+    bool needsPaths = false;
     using Map = std::variant<std::vector<std::uint8_t>, std::vector<std::uint16_t>,
                              std::vector<std::uint32_t>>;
     Map mapping;
@@ -20,7 +21,7 @@ struct ValueSchedule {
         const Index count = p.nodes.size();
         // Program slot IDs are checked 32-bit quantities. A last use of
         // count pins an output until all reported values have been copied.
-        std::vector<std::uint32_t> last(count), slot(count), free;
+        std::vector<std::uint32_t> last(count);
         auto operands = [](const Node& n, auto visit) {
             if (n.op == Op::constant) return;
             visit(n.a);
@@ -28,40 +29,61 @@ struct ValueSchedule {
             if (n.ternary()) visit(n.c);
         };
         for (Index i = p.inputs; i < count; ++i) {
-            operands(p.nodes[i], [&](Index id) { last[id] = static_cast<std::uint32_t>(i); });
+            const auto& n = p.nodes[i];
+            if (routesTangent(n) || cancelsTangent(n) || n.op == Op::compare) needsPaths = true;
+            operands(n, [&](Index id) { last[id] = static_cast<std::uint32_t>(i); });
         }
         for (auto id : p.outputs) last[id] = static_cast<std::uint32_t>(count);
+
+        // At most three operands die at each node. A one-byte histogram
+        // gives the exact peak before allocating the final map. Release it
+        // first so we never need a second, full-width copy of the slot IDs.
         slots = p.inputs;
-        for (Index i = 0; i < p.inputs; ++i) {
-            slot[i] = static_cast<std::uint32_t>(i);
-            if (!last[i]) free.push_back(slot[i]);
-        }
-        for (Index i = p.inputs; i < count; ++i) {
-            // Operands are read before the result is written, so a last
-            // use can donate its slot to the result of this operation.
-            operands(p.nodes[i], [&](Index id) {
-                if (last[id] == i) {
-                    free.push_back(slot[id]);
-                    last[id] = 0; // release a repeated operand only once
-                }
-            });
-            if (free.empty()) {
-                slot[i] = static_cast<std::uint32_t>(slots++);
-            } else {
-                slot[i] = free.back();
-                free.pop_back();
+        {
+            std::vector<std::uint8_t> deaths(count);
+            Index live = 0;
+            for (Index i = 0; i < count; ++i) {
+                if (i < p.inputs && last[i]) ++live;
+                if (last[i] && last[i] < count) ++deaths[last[i]];
+            }
+            for (Index i = p.inputs; i < count; ++i) {
+                live = live - deaths[i] + 1;
+                slots = (std::max)(slots, live);
             }
         }
-        // Each slot ID is strictly below slots. Narrow only after the
-        // live-slot count proves the selected representation can hold it.
-        const auto pack = [&](auto& entries) {
-            using Slot = typename std::decay_t<decltype(entries)>::value_type;
-            entries.reserve(count);
-            for (auto id : slot) entries.push_back(static_cast<Slot>(id));
+        const auto pack = [&](auto& slot) {
+            using Id = typename std::decay_t<decltype(slot)>::value_type;
+            slot.resize(count);
+            std::vector<Id> free;
+            Index next = p.inputs;
+            for (Index i = 0; i < p.inputs; ++i) {
+                slot[i] = static_cast<Id>(i);
+                if (!last[i]) free.push_back(slot[i]);
+            }
+            for (Index i = p.inputs; i < count; ++i) {
+                // All operands are read before the result is written.
+                operands(p.nodes[i], [&](Index id) {
+                    if (last[id] == i) {
+                        free.push_back(slot[id]);
+                        last[id] = 0; // release a repeated operand only once
+                    }
+                });
+                if (free.empty()) slot[i] = static_cast<Id>(next++);
+                else {
+                    slot[i] = free.back();
+                    free.pop_back();
+                }
+            }
         };
         if (slots <= 256) pack(mapping.emplace<0>());
         else if (slots <= 65536) pack(mapping.emplace<1>());
-        else mapping.emplace<2>(std::move(slot));
+        else pack(mapping.emplace<2>());
+    }
+
+    Index pathBytes(bool selected = false) const noexcept {
+        if (!needsPaths && !(selected && function.outputCount() > 1)) return 0;
+        const auto n = function.nodeCount();
+        return n / 4 + (n % 4 != 0);
     }
 
     std::uint64_t mappingBytes() const noexcept {
@@ -83,7 +105,63 @@ inline double scheduledValue(const Program& p, Index i, const Read& read) {
     return checked(compute(n, a, b, c, activeExponent));
 }
 
+template<class Slots>
+struct LiveValues {
+    const Slots& slot;
+    const double* data;
+    double operator[](Index i) const { return data[slot[i]]; }
+};
+
+// Each byte holds four pairs of bits. The low bit marks a derivative
+// path and the high bit selects a branch. Straight-line JVPs need neither.
+class CompactPaths {
+    std::vector<std::uint8_t> bits_;
+    static unsigned shift(Index i) noexcept { return 2u * static_cast<unsigned>(i % 4); }
+    void mark(Index i) noexcept {
+        bits_[i/4] |= static_cast<std::uint8_t>(1u << shift(i));
+    }
+public:
+    explicit CompactPaths(Index bytes) : bits_(bytes) {}
+    bool needed(Index i) const noexcept {
+        return bits_.empty() || (bits_[i/4] & (1u << shift(i))) != 0;
+    }
+
+    template<class Slots>
+    void prepare(const Program& p, const Slots& slot, double* v, const Index* selected = nullptr) {
+        if (bits_.empty()) return;
+        std::fill(bits_.begin(), bits_.end(), 0);
+        const LiveValues<Slots> read{slot, v};
+        for (Index i = p.inputs; i < p.nodes.size(); ++i) {
+            const auto& n = p.nodes[i];
+            if (routesTangent(n) && firstBranch(n, read))
+                bits_[i/4] |= static_cast<std::uint8_t>(2u << shift(i));
+            v[slot[i]] = scheduledValue(p, i, read);
+        }
+        if (selected) mark(*selected);
+        else for (Index output : p.outputs) mark(output);
+        for (Index i = p.nodes.size(); i-- > p.inputs;) {
+            if (!needed(i)) continue;
+            tangentParents(p.nodes[i], [&] { return (bits_[i/4] & (2u << shift(i))) != 0; },
+                           [&](Index id) { mark(id); });
+        }
+    }
+};
+
 } // namespace detail
+
+class CompactJvpWorkspace {
+    friend class ValuePlan;
+    std::shared_ptr<const detail::ValueSchedule> schedule_;
+    std::vector<double> values_, tangents_;
+    detail::CompactPaths paths_;
+
+    explicit CompactJvpWorkspace(std::shared_ptr<const detail::ValueSchedule> schedule)
+        : schedule_(std::move(schedule)), values_(schedule_->slots), tangents_(schedule_->slots),
+          paths_(schedule_->pathBytes()) {}
+public:
+    CompactJvpWorkspace(CompactJvpWorkspace&&) noexcept = default;
+    CompactJvpWorkspace& operator=(CompactJvpWorkspace&&) noexcept = default;
+};
 
 class ValueWorkspace {
     friend class ValuePlan;
@@ -97,7 +175,7 @@ public:
     ValueWorkspace& operator=(ValueWorkspace&&) noexcept = default;
 };
 
-// Value-only replay with last-use slot reuse. The mapping is shared across
+// Primal and directional replay with last-use slot reuse. The mapping is shared across
 // copies of the plan. Each evaluation stream needs a distinct workspace.
 class ValuePlan {
     using Index = detail::Index;
@@ -107,15 +185,44 @@ class ValuePlan {
     static void replay(const detail::Program& p, double* v, const Slots& slot,
                        const double* inputs, double* outputs) {
         for (Index j = 0; j < p.inputs; ++j) v[j] = detail::inputValue(inputs[j]);
-        struct Read {
-            const Slots& indices;
-            const double* data;
-            double operator[](Index i) const { return data[indices[i]]; }
-        };
-        const Read read{slot, v};
+        const detail::LiveValues<Slots> read{slot, v};
         for (Index i = p.inputs; i < p.nodes.size(); ++i)
             v[slot[i]] = detail::scheduledValue(p, i, read);
         for (Index k = 0; k < p.outputs.size(); ++k) outputs[k] = v[slot[p.outputs[k]]];
+    }
+
+    template<class Slots>
+    static void directional(const detail::Program& p, CompactJvpWorkspace& w, const Slots& slot,
+                            const double* inputs, const double* directions,
+                            double* outputs, double* tangents) {
+        auto& v = w.values_;
+        auto& d = w.tangents_;
+        for (Index j = 0; j < p.inputs; ++j) v[j] = detail::inputValue(inputs[j]);
+        const detail::LiveValues<Slots> values{slot, v.data()}, deltas{slot, d.data()};
+        w.paths_.prepare(p, slot, v.data());
+        try {
+            for (Index j = 0; j < p.inputs; ++j) {
+                v[j] = inputs[j]; // the optional path sweep can recycle input slots
+                d[j] = detail::inputValue(directions[j]);
+            }
+            for (Index i = p.inputs; i < p.nodes.size(); ++i) {
+                const double value = detail::scheduledValue(p, i, values);
+                // The result slot may still hold any one of the operands.
+                const double delta = p.nodes[i].active && w.paths_.needed(i)
+                    ? detail::checked(detail::tangentNode(p, i, values, deltas, value)) : 0.0;
+                v[slot[i]] = value;
+                d[slot[i]] = delta;
+            }
+        } catch (...) {
+            // Ordinary replay validates the complete primal before the
+            // direction. Preserve this failure order on the rare error path.
+            if (!w.schedule_->needsPaths) replay(p, v.data(), slot, inputs, outputs);
+            throw;
+        }
+        for (Index k = 0; k < p.outputs.size(); ++k) {
+            outputs[k] = values[p.outputs[k]];
+            tangents[k] = deltas[p.outputs[k]];
+        }
     }
 
 public:
@@ -129,6 +236,46 @@ public:
         return static_cast<std::uint64_t>(schedule_->slots) * sizeof(double);
     }
     std::uint64_t mappingBytes() const noexcept { return schedule_->mappingBytes(); }
+
+    CompactJvpWorkspace createJvpWorkspace() const { return CompactJvpWorkspace(schedule_); }
+    std::uint64_t jvpWorkspaceBytes() const noexcept {
+        return 2 * workspaceBytes() + schedule_->pathBytes();
+    }
+
+    void evaluateJvp(CompactJvpWorkspace& w, const std::vector<double>& inputs,
+                     const std::vector<double>& directions, std::vector<double>& values,
+                     std::vector<double>& tangents) const {
+        evaluateBatchJvp(w, inputs, directions, 1, values, tangents);
+    }
+    void evaluateBatchJvp(CompactJvpWorkspace& w, const std::vector<double>& inputs,
+                          const std::vector<double>& directions, Index rows,
+                          std::vector<double>& values, std::vector<double>& tangents) const {
+        evaluateBatchJvp(w, detail::directionalBatch(inputs, directions, rows, values, tangents),
+                         {directions.data(), directions.size()}, {tangents.data(), tangents.size()});
+    }
+    void evaluateBatchJvp(CompactJvpWorkspace& w, BatchView batch,
+                          ConstBufferView directions, BufferView tangents) const {
+        if (w.schedule_ != schedule_) throw std::invalid_argument("Incompatible compact JVP workspace");
+        const auto& f = schedule_->function;
+        detail::validateDirectional(f, batch, directions, tangents);
+        const auto n = f.inputCount(), m = f.outputCount();
+        Index row = 0;
+        try {
+            std::visit([&](const auto& slot) {
+                for (; row < batch.rows; ++row)
+                    directional(*f.program_, w, slot,
+                                n ? batch.inputs.data + row*n : nullptr,
+                                n ? directions.data + row*n : nullptr,
+                                batch.values.data + row*m, tangents.data + row*m);
+            }, schedule_->mapping);
+        } catch (...) {
+            const double missing = std::numeric_limits<double>::quiet_NaN();
+            const auto remaining = (batch.rows - row) * m;
+            std::fill_n(batch.values.data + row*m, remaining, missing);
+            std::fill_n(tangents.data + row*m, remaining, missing);
+            throw;
+        }
+    }
 
     void evaluate(ValueWorkspace& w, const std::vector<double>& inputs,
                   std::vector<double>& outputs) const {

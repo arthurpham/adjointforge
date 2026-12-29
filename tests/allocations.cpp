@@ -97,6 +97,7 @@ int main() {
     std::vector<double> point{1, 3}, product(2);
     const adjointforge::ValuePlan compact(f);
     auto minimal = compact.createWorkspace();
+    auto dual = compact.createJvpWorkspace();
     const adjointforge::CheckpointPlan checkpoint(f, 1);
     auto blocks = checkpoint.createWorkspace();
     const adjointforge::SparseJacobian sparse(f);
@@ -117,6 +118,9 @@ int main() {
         f.forward(w);
         if (w.value() != i * 3.0) return 1;
         f.jvp(w, direction, derivative);
+        if (derivative[0] != 6 - i || derivative[1] != 1) return 1;
+        compact.evaluateJvp(dual, point, direction, totals, derivative);
+        if (totals[0] != i*3.0 || totals[1] != i+3.0) return 1;
         if (derivative[0] != 6 - i || derivative[1] != 1) return 1;
         f.jacobian(w, matrix);
         sparse.evaluate(sparseScratch, point, totals, entries);

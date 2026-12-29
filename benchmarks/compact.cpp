@@ -43,7 +43,10 @@ af::Function policy(std::size_t days) {
 }
 
 // Integrate the hazard directly, then discount each end-of-day cash flow.
-Buffer reference(const Buffer& x, std::size_t days, Buffer& gradient) {
+Buffer reference(const Buffer& x, std::size_t days, const Buffer& d,
+                 Buffer& gradient, Buffer& tangent) {
+    double previousChange = 0.0;
+    tangent.assign(5, 0.0);
     double previousInitial = 0.0, previousSlope = 0.0;
     gradient.assign(4, 0.0);
     double previous = 1.0, premiums = 0.0, claims = 0.0, halfway = 0.0;
@@ -58,6 +61,12 @@ Buffer reference(const Buffer& x, std::size_t days, Buffer& gradient) {
         // survival. Both current and previous survival affect daily deaths.
         const double initial = -t * survival, slope = -0.5 * t * t * survival;
         const double premium = x[3] / 365.0;
+        const double change = initial*d[0] + slope*d[1];
+        const double shift = -t*discount*d[2];
+        tangent[0] += (shift*survival + discount*change)*premium + discount*survival*d[3]/365.0;
+        tangent[1] += shift*(previous-survival) + discount*(previousChange-change);
+        if (day == days / 2) tangent[3] = change;
+        previousChange = change;
         gradient[0] += discount * (premium * initial + initial - previousInitial);
         gradient[1] += discount * (premium * slope + slope - previousSlope);
         gradient[2] -= t * discount * (premium * survival - (previous - survival));
@@ -66,6 +75,8 @@ Buffer reference(const Buffer& x, std::size_t days, Buffer& gradient) {
         previousSlope = slope;
         previous = survival;
     }
+    tangent[2] = tangent[0] - tangent[1];
+    tangent[4] = previousChange;
     return {premiums, claims, premiums - claims, halfway, previous};
 }
 
@@ -86,20 +97,20 @@ void storage(const af::Function& f, const af::ValuePlan& plan) {
 }
 
 struct Scenario {
-    Buffer input, expected, gradient;
+    Buffer input, expected, derivative;
 };
 
 template<class Evaluate>
 void measure(const std::string& name, const std::vector<Scenario>& scenarios,
              std::size_t samples, bool risk, Evaluate evaluate) {
     Buffer output(scenarios.front().expected.size()), times(samples);
-    Buffer gradient(risk ? scenarios.front().input.size() : 0);
+    Buffer derivative(risk ? scenarios.front().derivative.size() : 0);
     for (const auto& s : scenarios) {
-        std::fill(gradient.begin(), gradient.end(), std::numeric_limits<double>::quiet_NaN());
+        std::fill(derivative.begin(), derivative.end(), std::numeric_limits<double>::quiet_NaN());
         std::fill(output.begin(), output.end(), std::numeric_limits<double>::quiet_NaN());
-        evaluate(s.input, output, gradient);
-        for (std::size_t i = 0; i < gradient.size(); ++i)
-            if (!(std::abs(gradient[i] - s.gradient[i]) <= 1e-10 * (1.0 + std::abs(s.gradient[i]))))
+        evaluate(s.input, output, derivative);
+        for (std::size_t i = 0; i < derivative.size(); ++i)
+            if (!(std::abs(derivative[i] - s.derivative[i]) <= 1e-10 * (1.0 + std::abs(s.derivative[i]))))
                 throw std::runtime_error(name + " mismatch at derivative " + std::to_string(i));
         for (std::size_t i = 0; i < output.size(); ++i)
             if (!(std::abs(output[i] - s.expected[i]) <= 1e-11 * (1.0 + std::abs(s.expected[i]))))
@@ -110,13 +121,14 @@ void measure(const std::string& name, const std::vector<Scenario>& scenarios,
     for (auto& time : times) {
         const auto start = Clock::now();
         for (const auto& s : scenarios) {
-            evaluate(s.input, output, gradient);
+            evaluate(s.input, output, derivative);
             for (double value : output) checksum += value;
-            for (double value : gradient) checksum += value;
+            for (double value : derivative) checksum += value;
         }
         const std::chrono::duration<double, std::micro> elapsed = Clock::now() - start;
         time = elapsed.count() / static_cast<double>(scenarios.size());
     }
+    if (!std::isfinite(checksum)) throw std::runtime_error(name + " invalid checksum");
     std::sort(times.begin(), times.end());
     std::cout << name << "   " << std::fixed << std::setprecision(2) << times[samples / 2]
               << " us/scenario   checksum " << std::setprecision(10) << checksum << '\n';
@@ -126,13 +138,15 @@ void benchmark(bool smoke) {
     const std::size_t days = smoke ? 365 : 30 * 365;
     const std::size_t count = smoke ? 2 : 8;
     const std::size_t samples = smoke ? 1 : 7;
-    std::vector<Scenario> scenarios;
+    const Buffer direction{0.5, -0.25, 0.125, -0.0625};
+    std::vector<Scenario> scenarios, directional;
     for (std::size_t i = 0; i < count; ++i) {
         const double t = static_cast<double>(i) / static_cast<double>(count - 1);
         Buffer x{0.001 + 0.004 * t, 0.0001 + 0.0002 * t, -0.01 + 0.06 * t, 0.003 + 0.002 * t};
-        Buffer gradient;
-        const auto expected = reference(x, days, gradient);
+        Buffer gradient, tangent;
+        const auto expected = reference(x, days, direction, gradient, tangent);
         scenarios.push_back({x, expected, gradient});
+        directional.push_back({x, expected, tangent});
     }
     const auto f = policy(days);
     const auto start = Clock::now();
@@ -153,6 +167,20 @@ void benchmark(bool smoke) {
         plan.evaluate(compact, x, y);
     });
 
+    auto full = f.createWorkspace();
+    auto dual = plan.createJvpWorkspace();
+    std::cout << "JVP scratch bytes per worker, ordinary " << f.workspaceBytes()
+              << ", compact " << plan.jvpWorkspaceBytes() << ", shared map " << plan.mappingBytes() << '\n';
+    measure("Ordinary JVP", directional, samples, true, [&](const Buffer& x, Buffer& y, Buffer& t) {
+        full.setInputs(x);
+        f.forward(full);
+        f.jvp(full, direction, t);
+        for (std::size_t i = 0; i < y.size(); ++i) y[i] = full.value(i);
+    });
+    measure("Compact JVP ", directional, samples, true, [&](const Buffer& x, Buffer& y, Buffer& t) {
+        plan.evaluateJvp(dual, x, direction, y, t);
+    });
+
     const auto setupStart = Clock::now();
     const af::CheckpointPlan risk(f);
     const std::chrono::duration<double, std::milli> elapsed = Clock::now() - setupStart;
@@ -161,7 +189,6 @@ void benchmark(bool smoke) {
               << "Reverse scratch bytes per worker, ordinary " << f.workspaceBytes()
               << ", checkpoint " << risk.workspaceBytes()
               << ", shared map " << risk.mappingBytes() << '\n';
-    auto full = f.createWorkspace();
     auto checkpoint = risk.createWorkspace();
     measure("Full reverse", scenarios, samples, true, [&](const Buffer& x, Buffer& y, Buffer& g) {
         af::evaluateBatch(f, full, x, 1, y, &g, 2);

@@ -1,4 +1,4 @@
-# Compact value-only replay
+# Compact projection replay
 
 Build the header-only benchmark in Release mode.
 
@@ -42,6 +42,18 @@ loading, replay, output collection and a checksum. The program times plan
 construction separately and excludes recording, workspace allocation and
 validation. Compare both time and memory since slot lookups add work and
 the smaller scratch buffer can improve cache locality.
+
+## Jacobian-vector products
+
+Both JVP runs return five values and the five changes along the same direction
+`(0.5, -0.25, 0.125, -0.0625)` in initial hazard, slope, rate and premium.
+The independent check differentiates the integrated survival and discount
+formulas and accumulates the directional changes in all daily cash flows.
+The compact plan shares the original slot map with value-only replay.
+For the 153,316-node projection the two arrays of 11 doubles take 176 bytes
+per worker. The shared map takes 153,316 bytes. Ordinary replay uses
+2,453,056 bytes per worker. Wider models or conditional logic change these
+numbers.
 
 ## Checkpointed gradients
 

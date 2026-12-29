@@ -35,20 +35,29 @@ void exercise(const af::Function& f, const Buffer& inputs, Index rows, Index exa
         throw std::runtime_error("Incorrect compact storage size");
     }
 
-    auto ref = f.createWorkspace(af::WorkspaceMode::valuesOnly);
+    auto ref = f.createWorkspace();
     auto w = p.createWorkspace();
     Buffer batch(rows*m, missing), one(n), result(m);
     p.evaluateBatch(w, inputs, rows, batch);
+    auto j = p.createJvpWorkspace();
+    Buffer directions(rows*n), step(n), expected(m), values(rows*m, missing), changes(rows*m, missing);
+    for (Index i = 0; i < directions.size(); ++i)
+        directions[i] = static_cast<double>(i%11)/8.0 - 0.5;
+    p.evaluateBatchJvp(j, inputs, directions, rows, values, changes);
     // Reverse the row order to expose stale values from the previous call.
     for (Index row = rows; row-- > 0;) {
         for (Index j = 0; j < n; ++j) one[j] = inputs[row*n+j];
         ref.setInputs(one);
         f.forward(ref);
+        for (Index k = 0; k < n; ++k) step[k] = directions[row*n+k];
+        f.jvp(ref, step, expected);
         std::fill(result.begin(), result.end(), missing);
         p.evaluate(w, one, result);
         for (Index k = 0; k < m; ++k) {
             compare(result[k], ref.value(k), row, k, "single");
             compare(batch[row*m+k], ref.value(k), row, k, "batch");
+            compare(values[row*m+k], ref.value(k), row, k, "JVP value");
+            compare(changes[row*m+k], expected[k], row, k, "JVP tangent");
         }
     }
 }

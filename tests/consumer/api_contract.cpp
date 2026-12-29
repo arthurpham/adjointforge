@@ -1,5 +1,6 @@
 #include <adjointforge/adjointforge.hpp>
 #include <adjointforge/batch.hpp>
+#include <adjointforge/compact.hpp>
 #include <adjointforge/second_order.hpp>
 #include <adjointforge/serialization.hpp>
 #if defined(EXPECT_ACCELERATION) && EXPECT_ACCELERATION
@@ -57,6 +58,12 @@ void replay(const af::Function& f) {
     Data changes(2);
     f.jvp(w, {1, 2}, changes);
     check(changes == Data{8, -1}, "Directional derivative");
+
+    const af::ValuePlan compact(f);
+    auto dual = compact.createJvpWorkspace();
+    Data outputs(2);
+    compact.evaluateJvp(dual, {3, 2}, {2, -1}, outputs, changes);
+    check(outputs == Data{6, 1} && changes == Data{1, 3}, "Compact JVP");
 
     const af::SecondOrder model(f);
     af::SecondOrderWorkspace scratch = model.createWorkspace();

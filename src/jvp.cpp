@@ -5,17 +5,7 @@ namespace adjointforge {
 
 void JvpAccelerator::validate(const JvpWorkspace& w, const detail::JvpRequest& job) const {
     if (w.plan_ != plan_) throw std::invalid_argument("Incompatible JVP workspace");
-    const auto& f = plan_->function;
-    const auto& [batch, directions, tangents] = job;
-    detail::validateBuffers(f, {batch, std::nullopt, 0});
-    if (directions.size != batch.inputs.size || tangents.size != batch.values.size)
-        throw std::invalid_argument("Wrong JVP buffer size");
-    const auto x = detail::bufferRange(batch.inputs.data, batch.inputs.size);
-    const auto y = detail::bufferRange(batch.values.data, batch.values.size);
-    const auto d = detail::bufferRange(directions.data, directions.size);
-    const auto t = detail::bufferRange(tangents.data, tangents.size);
-    if (d.overlaps(y) || t.overlaps(x) || t.overlaps(y) || t.overlaps(d))
-        throw std::invalid_argument("Overlapping JVP destinations");
+    detail::validateDirectional(plan_->function, job.batch, job.directions, job.tangents);
 }
 
 JvpWorkspace::JvpWorkspace(std::shared_ptr<const detail::Execution> plan)
