@@ -18,6 +18,101 @@ namespace detail {
 struct FullSparseState;
 struct CheckpointSparseState;
 
+// Temporary dependency storage shared by all rows during planning.
+struct SparseDependencies {
+    using Stamp = std::uint16_t;
+    const Program& p;
+    std::vector<Stamp> marks;
+    std::vector<Slot> pending, guards;
+    Stamp epoch = 0;
+    bool masks;
+
+    explicit SparseDependencies(const Program& program)
+        : p(program), marks(p.nodes.size()), masks(buildMasks()) {}
+
+    // For narrow inputs, propagate the entire pattern in one forward
+    // pass. Passive choices can require extra control conflicts, so use
+    // the general traversal in that case.
+    bool buildMasks() {
+        if (p.inputs > std::numeric_limits<Stamp>::digits || p.outputs.size() < 2) return false;
+        for (Index i = 0; i < p.inputs; ++i) marks[i] = static_cast<Stamp>(1u << i);
+        for (Index i = p.inputs; i < p.nodes.size(); ++i) {
+            const auto& n = p.nodes[i];
+            if (!n.active || n.op == Op::compare) continue;
+            if (n.op == Op::choose) {
+                if (!p.nodes[n.b].active && !p.nodes[n.c].active) {
+                    std::fill(marks.begin(), marks.end(), 0);
+                    return false;
+                }
+                marks[i] = static_cast<Stamp>(marks[n.b] | marks[n.c]);
+            } else {
+                Stamp mask = marks[n.a];
+                if (n.op != Op::unary) mask |= marks[n.b];
+                if (n.op == Op::fused) mask |= marks[n.c];
+                marks[i] = mask;
+            }
+        }
+        return true;
+    }
+
+    template<class Emit>
+    void collect(Index output, Emit emit) {
+        if (masks) {
+            for (Index i = 0; i < p.inputs; ++i)
+                if (marks[output] & (1u << i)) emit(i);
+            return;
+        }
+
+        // Reuse the two-byte table for row stamps. Reserve zero for
+        // unseen nodes and clear the table only when the stamp wraps.
+        if (++epoch == 0) {
+            std::fill(marks.begin(), marks.end(), 0);
+            ++epoch;
+        }
+        guards.clear();
+        // Emit inputs immediately. Follow one computed parent directly
+        // and put only its siblings on the work stack.
+        const Index none = p.nodes.size();
+        Index current = none, remaining = p.inputs;
+        const auto visit = [&](Index id) {
+            if (!p.nodes[id].active || marks[id] == epoch) return;
+            marks[id] = epoch;
+            if (id < p.inputs) {
+                emit(id);
+                --remaining;
+            } else {
+                if (current != none) pending.push_back(current);
+                current = id;
+            }
+        };
+        visit(output);
+        while (current != none || !pending.empty()) {
+            if (current == none) {
+                current = pending.back();
+                pending.pop_back();
+            }
+            const Index id = current;
+            current = none;
+            const auto& n = p.nodes[id];
+            if (n.op == Op::choose) {
+                // The predicate selects an arm but has no derivative.
+                visit(n.b);
+                visit(n.c);
+                // Even with no input columns, a shared choice can feed
+                // a singular derivative. Keep such seeds separate.
+                if (id != output && !p.nodes[n.b].active && !p.nodes[n.c].active)
+                    guards.push_back(id);
+            } else if (n.op != Op::compare && n.op != Op::constant) {
+                visit(n.a);
+                if (n.op != Op::unary) visit(n.b);
+                if (n.op == Op::fused) visit(n.c);
+            }
+            // Only a lone output is free from inter-row conflicts.
+            if (p.outputs.size() == 1 && remaining == 0) break;
+        }
+    }
+};
+
 struct SparseSchedule {
     Function function;
     std::vector<Index> offsets, columns;
@@ -55,49 +150,22 @@ struct SparseSchedule {
         offsets.push_back(0);
         next.assign(rows, rows);
 
-        // Visit only ancestors of each output. A row stamp avoids clearing
-        // a graph-sized visited array for every output of a diagonal model.
-        std::vector<Index> visited(p.nodes.size(), rows), pending, blocked(rows, rows);
+        SparseDependencies dependencies(p);
+        std::vector<Index> blocked(rows, rows);
         std::vector<Used> used(p.inputs);
         std::unordered_map<Index, Used> control;
-        std::vector<Index> guards;
+        const auto& guards = dependencies.guards;
         for (Index row = 0; row < rows; ++row) {
-            const auto visit = [&](Index id) {
-                if (p.nodes[id].active && visited[id] != row) {
-                    visited[id] = row;
-                    pending.push_back(id);
-                }
-            };
-            guards.clear();
-            visit(p.outputs[row]);
-            while (!pending.empty()) {
-                const Index id = pending.back();
-                pending.pop_back();
-                const auto& node = p.nodes[id];
-                if (node.op == Op::input) {
-                    if (columns.size() >= capacity || columns.size() == columns.max_size())
-                        throw std::length_error("Sparse Jacobian entries exceed capacity");
-                    columns.push_back(id);
-                } else if (node.op == Op::choose) {
-                    // The predicate selects an arm but has no derivative.
-                    visit(node.b);
-                    visit(node.c);
-                    // A choice of two passive arms can still be active due
-                    // to the predicate. Downstream derivatives (e.g. sqrt)
-                    // can be singular even with no input columns. Keep such
-                    // paths separate so their seeds cannot cancel or combine.
-                    if (id != p.outputs[row] && !p.nodes[node.b].active && !p.nodes[node.c].active)
-                        guards.push_back(id);
-                } else if (node.op != Op::compare && node.op != Op::constant) {
-                    visit(node.a);
-                    if (node.op != Op::unary) visit(node.b);
-                    if (node.op == Op::fused) visit(node.c);
-                }
-            }
-            const Index begin = offsets.back();
+            const Index begin = columns.size();
+            dependencies.collect(p.outputs[row], [&](Index id) {
+                if (columns.size() >= capacity || columns.size() == columns.max_size())
+                    throw std::length_error("Sparse Jacobian entries exceed capacity");
+                columns.push_back(id);
+            });
             offsets.push_back(columns.size());
             if (begin == columns.size() && guards.empty()) continue;
-            std::sort(columns.begin() + static_cast<std::ptrdiff_t>(begin), columns.end());
+            if (!dependencies.masks)
+                std::sort(columns.begin() + static_cast<std::ptrdiff_t>(begin), columns.end());
 
             // First-fit coloring in declaration order. The extra control
             // conflict never creates a numerical entry in the CSR pattern.

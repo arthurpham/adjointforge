@@ -125,6 +125,10 @@ Operation CodeBytes MedianUs
 Product 0 312
 Difference 4320029 7000"""
 FULL = "\n".join((LOG, PREP, POOLS, ARCHIVE, CACHE, GROUPS, BUDGET))
+SPARSE_PLANNING = """Sparse planning, steps 262144, samples 7
+Layout Nodes PeakAdditionalBytes MedianUs
+Complete 524290 1049352 352.41
+Unused 524291 1049386 8723.21"""
 SPARSE_PROJECTION = """Sparse projection, accounts 8, observations 9, days per period 1024, samples 7
 Nodes 147473, entries 144, sweeps 9, shared map 147473
 Slots 74, blocks 45, block size 3277
@@ -275,6 +279,17 @@ class ReportTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 report(threshold=threshold)
 
+    def test_sparse_planning(self):
+        full = FULL + "\n" + SPARSE_PLANNING
+        current = report(full, report(FULL))
+        self.assertEqual(len(current["comparison"]["added"]), 2)
+        self.assertEqual(current["times"]["sparse_planning/unused_us"], 8723.21)
+        self.assertEqual(current["bytes"]["sparse_planning/complete_peak"], 1049352)
+        for text in (full + "\n" + SPARSE_PLANNING, full.replace("524291", "524290"),
+                     full.replace("8723.21", "0")):
+            with self.assertRaises(ValueError):
+                report(text)
+
     def test_sparse_projection(self):
         full = FULL + "\n" + SPARSE_PROJECTION
         current = report(full, report(FULL))
@@ -301,10 +316,10 @@ Interleaved 524294 2097432 5.603"""
         self.assertEqual(len(current["comparison"]["added"]), 2)
         self.assertEqual(current["speedups"]["transfer/ordered_ms"], 2)
         self.assertEqual(current["bytes"]["transfer/interleaved_peak"], 2097432)
-        complete = "\n".join((log, MATRICES, SPARSE_PROJECTION, MIDPOINT))
+        complete = "\n".join((log, MATRICES, SPARSE_PROJECTION, MIDPOINT, SPARSE_PLANNING))
         tracker.report(complete, PLATFORM, "current", require_extended=True)
         for incomplete in (complete.replace(block, ""), complete.replace(MATRICES, ""),
-                           complete.replace(MIDPOINT, ""),
+                           complete.replace(MIDPOINT, ""), complete.replace(SPARSE_PLANNING, ""),
                            complete.replace(SPARSE_PROJECTION, "")):
             with self.assertRaises(ValueError):
                 tracker.report(incomplete, PLATFORM, "current", require_extended=True)

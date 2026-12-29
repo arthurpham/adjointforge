@@ -1,4 +1,5 @@
 #include <adjointforge/compact.hpp>
+#include <adjointforge/sparse.hpp>
 #include <adjointforge/optimize.hpp>
 #include <adjointforge/serialization.hpp>
 #include <algorithm>
@@ -270,6 +271,51 @@ void transfer(std::size_t steps, std::size_t samples, const af::Function& block)
     }
 }
 
+// Compare identical cash flows with and without an unused parameter.
+// Every observed balance depends on the opening value and the rate.
+void sparsePlanning(std::size_t steps, std::size_t samples, bool unused) {
+    af::Recorder r;
+    r.reserveNodes(2*steps + 3);
+    const auto x = r.input(), rate = r.input();
+    if (unused) (void)r.input();
+    auto balance = x;
+    std::vector<af::Scalar> outputs;
+    constexpr std::size_t rows = 8;
+    for (std::size_t i = 1; i <= steps; ++i) {
+        balance += x*rate;
+        if (i%(steps/rows) == 0) outputs.push_back(balance);
+    }
+    const auto f = r.finalizeAndReset(outputs);
+    std::vector<double> times(samples), prices(rows), entries(2*rows), point{2,0.5};
+    if (unused) point.push_back(1);
+    std::size_t peak = 0;
+    for (auto& time : times) {
+        const auto initial = heap::current.load();
+        heap::peak.store(initial);
+        const auto start = Clock::now();
+        const af::SparseJacobian sparse(f);
+        const std::chrono::duration<double, std::micro> elapsed = Clock::now() - start;
+        time = elapsed.count();
+        peak = (std::max)(peak, heap::peak.load() - initial);
+        if (sparse.sweeps() != rows || sparse.nonzeros() != entries.size())
+            throw std::runtime_error("Incorrect sparse plan shape");
+        auto w = sparse.createWorkspace();
+        sparse.evaluate(w, point, prices, entries);
+        for (std::size_t i = 0; i < rows; ++i) {
+            const auto t = static_cast<double>((i+1)*(steps/rows));
+            if (sparse.rowOffsets()[i] != 2*i || sparse.columnIndices()[2*i] != 0 ||
+                sparse.columnIndices()[2*i+1] != 1 || prices[i] != 2+t ||
+                entries[2*i] != 1+0.5*t || entries[2*i+1] != 2*t)
+                throw std::runtime_error("Incorrect sparse plan replay");
+        }
+    }
+    std::sort(times.begin(), times.end());
+    std::cout << (unused ? "Unused " : "Complete ") << f.nodeCount() << ' ' << peak << ' '
+              << std::fixed << std::setprecision(2) << times[samples/2] << '\n';
+    if (samples == 1 && peak > 2*f.nodeCount() + 16384)
+        throw std::runtime_error("Sparse planning exceeded its heap budget");
+}
+
 void run(bool smoke) {
     const std::size_t samples = smoke ? 1 : 7;
     const std::size_t steps = smoke ? 8192 : 262144;
@@ -283,6 +329,10 @@ void run(bool smoke) {
     unique(steps, samples);
     constants(steps, samples);
     transfer(steps, samples, block);
+    std::cout << "Sparse planning, steps " << steps << ", samples " << samples
+              << "\nLayout Nodes PeakAdditionalBytes MedianUs\n";
+    sparsePlanning(steps, samples, false);
+    sparsePlanning(steps, samples, true);
 }
 } // namespace
 
