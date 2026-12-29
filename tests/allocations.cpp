@@ -64,6 +64,65 @@ void operator delete[](void* p, std::align_val_t align) noexcept { ::operator de
 void operator delete(void* p, std::size_t, std::align_val_t align) noexcept { ::operator delete(p, align); }
 void operator delete[](void* p, std::size_t, std::align_val_t align) noexcept { ::operator delete(p, align); }
 
+// An operation can append passive operands before its own node. Fill the
+// recording to make the growth allocation fail after each possible prefix.
+bool literalRollback(std::size_t spare) {
+    namespace af = adjointforge;
+    af::Recorder r;
+    r.reserveNodes(8);
+    const auto x = r.input();
+    while (r.nodeCapacity() - r.nodeCount() > spare) r.constant(0.0);
+    const auto before = r.nodeCount();
+    try {
+        failOn = 1;
+        (void)af::fma(2.0, x, 1.0);
+        failOn = 0;
+        return false;
+    } catch (const std::bad_alloc&) {
+        failOn = 0;
+    }
+    if (r.nodeCount() != before) return false;
+    const auto result = r.evaluate(af::fma(2.0, x, 1.0), {3});
+    return result.value == 7 && result.gradient[0] == 2;
+}
+
+// Fail every allocation, including registration and the node after the
+// literal. Preserve any previous use of the same captured rule.
+bool ruleRollback(bool prior) {
+    namespace af = adjointforge;
+    for (unsigned attempt = 1; attempt <= 64; ++attempt) {
+        af::Recorder r;
+        r.reserveNodes(8);
+        const auto x = r.input();
+        auto saved = x;
+        std::weak_ptr<const double> capture;
+        {
+            auto k = std::make_shared<const double>(3.0);
+            capture = k;
+            const af::CustomBinary rule([k](double a, double b) { return *k*a+b; },
+                [k](double, double) { return af::CustomBinary::Gradient{*k, 1.0}; });
+            if (prior) saved = rule(x,x);
+            while (r.nodeCapacity() - r.nodeCount() > 1) r.constant(0.0);
+            const auto before = r.nodeCount();
+            try {
+                failOn = attempt;
+                const auto y = rule(x, 1.0);
+                failOn = 0;
+                const auto result = r.evaluate(y, {2.0});
+                return attempt > 1 && result.value == 7 && result.gradient[0] == 3;
+            } catch (const std::bad_alloc&) {
+                failOn = 0;
+            }
+            if (r.nodeCount() != before) return false;
+        }
+        if (capture.expired() == prior) return false;
+        const auto result = r.evaluate(saved, {2.0});
+        if (result.value != (prior ? 8 : 2) || result.gradient[0] != (prior ? 4 : 1))
+            return false;
+    }
+    return false;
+}
+
 // Fail each ordinary allocation in a call. A failed import must neither
 // retain a new rule nor remove one already used by the target recording.
 bool callRollback() {
@@ -128,6 +187,9 @@ bool finishRollback(std::size_t capacity) {
 }
 
 int main() {
+    for (std::size_t spare = 0; spare <= 2; ++spare)
+        if (!literalRollback(spare)) return 1;
+    if (!ruleRollback(false) || !ruleRollback(true)) return 1;
     if (!callRollback() || !finishRollback(6) || !finishRollback(64)) return 1;
     adjointforge::Recorder recorder;
     auto x = recorder.input();
