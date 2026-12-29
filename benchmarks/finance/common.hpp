@@ -106,7 +106,7 @@ struct Report {
     template<class Run>
     void measure(Clock::time_point start, Run run) {
         setup = elapsed(start);
-        samples.resize(config.smoke || config.audit ? 1 : 5);
+        samples.resize(config.smoke || config.audit ? 1 : 7);
         for (Size i = 0; i <= samples.size(); ++i) {
             const double unset = std::numeric_limits<double>::quiet_NaN();
             std::fill(values.begin(), values.end(), unset);

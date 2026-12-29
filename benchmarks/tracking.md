@@ -6,6 +6,7 @@ the following workloads with independent checks.
 
 | Workload | Median | Speedup reference |
 | --- | --- | --- |
+| [Financial workloads](finance/README.md) | Milliseconds per complete case, from a single surface fit to 65,536 CVA paths | Central differences for the same risk report. Price alone has no speedup reference |
 | [Log-return options](vector_math.md) | Nanoseconds per scenario for price or price plus gradient | Scalar replay of the same operation |
 | [Issuer curves](parallel_sparse.md) | Microseconds per portfolio for prices and the sparse Jacobian | Serial sparse replay |
 | [Insurance projection](compact.md) | Microseconds per scenario for values, JVP, gradient, HVP, Jacobian or Hessian | Ordinary replay of the same operation |
@@ -114,6 +115,24 @@ These timings use a different sample count and stay outside the
 seven-sample latency comparison. Repeat on the same host to assess
 variation, especially for concurrent compilation.
 
+Each `finance/` case uses six sequential fresh processes. The serial
+controls are `bumps` and either `price` or `analytic`. The other four
+runs use standard or vector math with one or four workers. For example,
+`finance/cva/AVX2/JIT/standard/pool_4_ms` covers the simulation, exposure
+profile and CVA sensitivities. Its speedup is the same host's
+`finance/cva/double/bumps_ms` divided by that median. To measure scaling
+alone, divide the matching `pool_1_ms` by `pool_4_ms`. The backend and
+compilation mode in the keys are the ones that ran. A scalar fallback
+uses standard math even when `vectorMath` was requested.
+
+The reporter checks all seven warm samples, the median, problem sizes,
+validation counts, plan sizes and agreement of value and risk checksums
+across methods. It stores each process peak and each reverse run's total
+scratch, shared map and generated code bytes. A zero code size denotes
+interpretation. The log retains setup, the first call, individual samples
+and error measurements. Earlier schema 2 logs can be used as baselines
+without the financial workloads.
+
 The prefix benchmark can round to zero milliseconds, so only its peak
 allocation is compared. Compare the same backend and operation. Byte changes
 are signed integer differences. They do not trigger the latency threshold.
@@ -131,7 +150,7 @@ baseline exits 2 in either mode.
 
 ## JSON format
 
-The original schema 2 logs cover the first five workloads. The current
+The original schema 2 logs cover a subset of the current workloads. The current
 preparation table declares seven samples and identifies a run with the
 additional tables. The reporter still accepts earlier schema 2 logs and
 compares matching metrics in their JSON. Use `--require-extended`, as CI

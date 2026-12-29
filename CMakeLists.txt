@@ -290,7 +290,7 @@ if(ADJOINTFORGE_BUILD_BENCHMARKS)
         if(ADJOINTFORGE_REQUIRE_JIT_TEST)
             target_compile_definitions(adjointforge_finance_benchmark PRIVATE AF_EXPECT_JIT=1)
         endif()
-        set(finance_commands)
+        set(finance_commands COMMAND ${CMAKE_COMMAND} -E echo "Financial workloads, fresh processes")
         foreach(scenario IN ITEMS curves calibration cva bermudan portfolio)
             if(scenario STREQUAL "calibration")
                 set(control analytic)
@@ -316,6 +316,7 @@ if(ADJOINTFORGE_BUILD_BENCHMARKS)
                     COMMAND adjointforge_finance_benchmark ${scenario} vector 4 --smoke --audit)
             endif()
         endforeach()
+        list(APPEND finance_commands COMMAND ${CMAKE_COMMAND} -E echo "End financial workloads")
         add_custom_target(adjointforge_measure_finance ${finance_commands}
             DEPENDS adjointforge_finance_benchmark USES_TERMINAL VERBATIM)
         add_executable(adjointforge_peak_benchmark benchmarks/peak.cpp)
@@ -438,6 +439,7 @@ if(ADJOINTFORGE_BUILD_BENCHMARKS)
             COMMAND adjointforge_custom_benchmark
             COMMAND adjointforge_cache_benchmark
             COMMAND adjointforge_jit_compile_benchmark
+            ${finance_commands}
             DEPENDS adjointforge_benchmark_environment adjointforge_vector_math_benchmark
                     adjointforge_fused_benchmark adjointforge_vector_exp_benchmark
                     adjointforge_tuning_benchmark adjointforge_jvp_benchmark
@@ -445,7 +447,7 @@ if(ADJOINTFORGE_BUILD_BENCHMARKS)
                     adjointforge_sparse_benchmark adjointforge_parallel_sparse_benchmark
                     adjointforge_preparation_benchmark adjointforge_compact_benchmark
                     adjointforge_workers_benchmark adjointforge_packed_reverse_benchmark
-                    adjointforge_peak_benchmark
+                    adjointforge_peak_benchmark adjointforge_finance_benchmark
                     adjointforge_aggregation_benchmark adjointforge_reduction_benchmark
                     adjointforge_repeated adjointforge_custom_benchmark
                     adjointforge_cache_benchmark adjointforge_jit_compile_benchmark

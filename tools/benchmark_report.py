@@ -166,6 +166,100 @@ def worker_dispatch(lines, times, target):
     times.update(zip(worker_times(target, mode), observed))
 
 
+FINANCE_TITLE = "Financial workloads, fresh processes"
+# Full rows, values, sensitivities and checked sensitivities per report.
+FINANCE_CASES = {"curves": (4097, 4097, 147492, 144), "calibration": (567, 567, 3402, 3402),
+                 "cva": (65536, 21, 10, 10), "bermudan": (513, 513, 11286, 88),
+                 "portfolio": (129, 129, 2064, 64)}
+
+
+def finance_runs():
+    for case in FINANCE_CASES:
+        yield case, "analytic" if case == "calibration" else "price", 1
+        yield case, "bumps", 1
+        for method in ("jit", "vector"):
+            for workers in (1, 4):
+                yield case, method, workers
+
+
+def finance_key(case, method, workers, target, compiled):
+    if method in ("jit", "vector"):
+        mode = "JIT" if compiled else "interpreted"
+        math_mode = "standard" if method == "jit" else "vectorMath"
+        return f"finance/{case}/{target}/{mode}/{math_mode}/pool_{workers}_ms"
+    return f"finance/{case}/double/{method}_ms"
+
+
+def finance(lines, times, sizes, target):
+    rows = table(lines, "Financial workloads,", FINANCE_TITLE)
+    peaks = set()
+    for case, method, workers in finance_runs():
+        item = json.loads(next(rows, ""))
+        require(isinstance(item, dict), "Expected a financial benchmark record")
+        count, values, risks, checks = FINANCE_CASES[case]
+        if method == "price":
+            risks = checks = 0
+        reverse = method in ("jit", "vector")
+        backend = target if reverse else "double"
+        expected = dict(suite="finance", case=case, method=method, backend=backend,
+                        width=LANES.get(backend, 1), workers=workers, rows=count, smoke=False,
+                        values_count=values, risks_count=risks, value_checks=values, risk_checks=checks)
+        for field, value in expected.items():
+            require(type(item.get(field)) is type(value) and item[field] == value,
+                    f"Invalid {field} for {case} {method} {workers}")
+        compiled = item.get("compiled")
+        require(type(compiled) is bool and (not compiled or (reverse and target != "scalar")),
+                f"Invalid compilation mode for {case}")
+        key = finance_key(case, method, workers, target, compiled)
+        samples = item.get("samples_ms")
+        require(isinstance(samples, list) and len(samples) == SAMPLES, f"Invalid sample count for {key}")
+        for value in samples + [item.get(field) for field in ("first_ms", "median_ms")]:
+            require(type(value) in (float, int) and math.isfinite(value) and value > 0,
+                    f"Invalid financial duration for {key}")
+        require(item["median_ms"] == sorted(samples)[SAMPLES//2], f"Wrong median for {key}")
+        for field in ("setup_ms", "max_value_error", "max_risk_error", "value_sum", "risk_sum"):
+            value = item.get(field)
+            require(type(value) in (float, int) and math.isfinite(value)
+                    and (field.endswith("_sum") or value >= 0), f"Invalid {field} for {key}")
+        if method in ("price", "analytic"):
+            value_sum = item["value_sum"]
+            risk_sum = item["risk_sum"]
+        if method == "price":
+            require(risk_sum == item["max_risk_error"] == 0, f"Unexpected price-only risk for {key}")
+        if method == "bumps":
+            if case == "calibration":
+                require(math.isclose(item["risk_sum"], risk_sum, rel_tol=1e-7, abs_tol=1e-5),
+                        "Inconsistent analytic calibration sensitivity checksum")
+            risk_sum = item["risk_sum"]
+        require(math.isclose(item["value_sum"], value_sum, rel_tol=1e-10, abs_tol=1e-9),
+                f"Inconsistent value checksum for {key}")
+        if reverse:
+            require(math.isclose(item["risk_sum"], risk_sum, rel_tol=1e-7, abs_tol=1e-5),
+                    f"Inconsistent sensitivity checksum for {key}")
+        for field in ("nodes", "workspace_bytes", "code_bytes", "map_bytes", "peak_bytes"):
+            require(type(item.get(field)) is int and item[field] >= 0, f"Invalid {field} for {key}")
+        mapping = 4*item["nodes"] if reverse and target != "scalar" else 0
+        require((item["nodes"] > 0) == reverse and (item["workspace_bytes"] > 0) == reverse
+                and (item["code_bytes"] > 0) == compiled
+                and item["map_bytes"] in (0, mapping),
+                f"Inconsistent plan storage for {key}")
+        times[key] = item["median_ms"]
+        peaks.add(bool(item["peak_bytes"]))
+        if item["peak_bytes"]:
+            sizes[key[:-3] + "_peak"] = item["peak_bytes"]
+        if reverse:
+            for field, suffix in (("workspace", "scratch"), ("code", "code"), ("map", "map")):
+                sizes[key[:-3] + "_" + suffix] = item[field + "_bytes"]
+    row(rows, "End financial workloads")
+    require(len(peaks) == 1, "Incomplete financial process peaks")
+
+
+def finance_times(times, target):
+    for case, method, workers in finance_runs():
+        native = finance_key(case, method, 1, target, True)
+        yield finance_key(case, method, workers, target, target != "scalar" and native in times)
+
+
 PROCESS_CASES = ("values", "reverse", "jvp", "hvp")
 PROCESS_TITLE = "Process peaks, nodes 131075, fresh processes"
 
@@ -595,6 +689,16 @@ def validate_sizes(times, sizes):
         require(valid, f"Incorrect or inconsistent workspace size for {key}")
         layouts.intersection_update(valid)
 
+    peaks = any(key.startswith("finance/") and key.endswith("_peak") for key in sizes)
+    for key in times:
+        if not key.startswith("finance/"):
+            continue
+        if peaks:
+            expected.add(key[:-3] + "_peak")
+        if "/double/" not in key:
+            expected.update(key[:-3] + tag for tag in ("_scratch", "_code", "_map"))
+            require(bool(sizes.get(key[:-3] + "_code")) == ("/JIT/" in key),
+                    f"Inconsistent financial code size for {key}")
     if any(key.startswith("process/") for key in sizes):
         backends = simd_backends(times)
         target = backends[-1] if backends else "scalar"
@@ -648,7 +752,8 @@ def validate_sizes(times, sizes):
             expected.update(f"transfer/{name.lower()}_peak" for name in TRANSFER)
     require(expected == sizes.keys(), "Missing or unexpected byte counts")
     for key, value in sizes.items():
-        optional = ((key.startswith("reverse/") and key.endswith(("_code", "/map"))) or
+        optional = ((key.startswith("finance/") and key.endswith(("_map", "_code"))) or
+                    (key.startswith("reverse/") and key.endswith(("_code", "/map"))) or
                     (key.startswith(("calls/", "aggregation/")) and key.endswith("_code")) or
                     key in ("preparation/saveinto_peak", BUDGET + "product_code"))
         require(type(value) is int and value >= (0 if optional else 1), f"Invalid byte count for {key}")
@@ -667,6 +772,10 @@ def validate_sizes(times, sizes):
 
 
 def reference_key(key):
+    if key.startswith("finance/"):
+        if key.endswith("/price_ms"):
+            return None
+        return "/".join(key.split("/")[:2]) + "/double/bumps_ms"
     if key.startswith("vector_math/"):
         return SCALAR + key.split("/")[-1]
     if key.startswith(("projection/", "sparse_projection/")):
@@ -755,6 +864,8 @@ def parse_log(text, require_extended=False):
     compilation(lines, times, sizes, backends)
     if require_extended or any(s.startswith("Worker dispatch,") for s in lines):
         worker_dispatch(lines, times, backends[-1] if backends else "scalar")
+    if require_extended or any(s.startswith("Financial workloads,") for s in lines):
+        finance(lines, times, sizes, backends[-1] if backends else "scalar")
     if require_extended or any(s.startswith("Process peaks,") for s in lines):
         process_peaks(lines, sizes, backends[-1] if backends else "scalar")
     if require_extended or any(s.startswith("Packed reverse,") for s in lines):
@@ -800,6 +911,8 @@ def speedups(times):
             expected.update(f"projection/{op}/{mode}_us" for op, _, _ in operations
                             for mode in ("ordinary", "checkpoint"))
     target = backends[-1] if backends else "scalar"
+    if any(key.startswith("finance/") for key in times):
+        expected.update(finance_times(times, target))
     if any(key.startswith("workers/") for key in times):
         mode = "JIT" if backends and f"workers/{target}/JIT/groups/pool_1_us" in times else "interpreted"
         expected.update(worker_times(target, mode))
@@ -886,6 +999,8 @@ def report(text, platform, revision, baseline=None, threshold=20.0, require_exte
     times, sizes = parse_log(text, require_extended)
     if require_extended and platform in ("Linux-x64", "Windows-x64", "Windows-Win32"):
         require(any(k.startswith("process/") for k in sizes), "Missing platform memory counters")
+        require(any(k.startswith("finance/") and k.endswith("_peak") for k in sizes),
+                "Missing financial memory counters")
     result = {"schema": SCHEMA, "platform": label(platform), "revision": label(revision),
               "samples": SAMPLES, "times": times, "speedups": speedups(times), "bytes": sizes}
     host = environment(text, require_extended)
@@ -969,7 +1084,7 @@ def summary(data):
             lines.append(f"| `{key}` | - | - | {ratio(comparison['baseline_speedups'], key)} | Dropped |")
     lines.extend(["", "<details><summary>Workspace, shared map, generated code and memory peaks</summary>", "",
                   "Scratch is per worker except for pool totals. Entries under `process/` measure "
-                  "resident high-water marks for the entire executable. Preparation peaks count "
+                  "resident high-water marks for the entire executable, as do finance peaks. Preparation peaks count "
                   "additional heap. Archives, shared maps and native code are separate.", "",
                   "| Metric | Bytes | Change in bytes |", "| --- | ---: | ---: |"])
     for key, size in data["bytes"].items():
