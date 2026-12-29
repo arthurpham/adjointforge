@@ -111,6 +111,28 @@ void replay(const af::Function& f, af::Backend target, unsigned seed) {
     }
 }
 
+void frequentUpdates(af::Backend target) {
+    // Exercise both operand positions for a cached destination. Reuse
+    // contributions to the same parent with and without intervening
+    // register evictions and interpreter boundaries.
+    af::Recorder r;
+    std::vector<af::Scalar> args;
+    for (Index i = 0; i < cols; ++i) args.push_back(r.input());
+    const auto x = args[0], y = args[1];
+    auto p = x*y;
+    for (Index i = 0; i < 128; ++i) {
+        const auto z = args[2 + i%(cols-2)];
+        const auto mixed = af::fma(x,y,x) - af::fma(y,x,y);
+        const auto repeated = af::fma(x,x,x);
+        p = (0.25*p + x - x) + (y*z - x*z);
+        p = af::fma(p,z,y) + (mixed + repeated) - y;
+        if (i%16 == 15) p = af::sin(p);
+    }
+    const auto f = r.finalize({p, x*p - y, p*p, p-p, x-y});
+    replay(f, target, 300);
+    replay(af::optimize(f), target, 301);
+}
+
 void overflow(af::Backend target) {
     af::Recorder r;
     const auto x = r.input(), y = r.input();
@@ -161,6 +183,7 @@ int main() {
             throw std::runtime_error("Expected a native forward sweep only");
         ran = true;
         overflow(target);
+        frequentUpdates(target);
         for (unsigned seed = 1; seed <= 12; ++seed) {
             const auto f = model(seed);
             replay(f, target, seed);

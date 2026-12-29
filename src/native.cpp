@@ -54,10 +54,10 @@ namespace {
 // The generated leaf functions use only volatile vector registers 0 to 5.
 // Inputs, literals and signs stay in data buffers. Only checked slot offsets
 // enter instructions. No external code, labels, relocations or calls.
+template<Index lanes_>
 class Encoder {
     using Byte = std::uint8_t;
     static constexpr Index maxBytes = 16u * 1024u * 1024u;
-    const Index lanes_;
     const bool fused_;
     const Program& p_;
     std::vector<Byte> code_;
@@ -125,21 +125,24 @@ class Encoder {
 
     // Cache the slot and the ABI base register in a single key. A zero
     // key denotes a free register or an unnamed temporary. The signed
-    // displacement check below bounds slots even on a 32-bit host.
-    static Index key(Byte base, Index slot) noexcept {
-        return (slot << 3) | base;
+    // displacement check limits each slot to 27 bits even on a
+    // 64-bit host. Ages reset in each region and a plan is bounded
+    // to 16 MiB, with at most a few touches per instruction.
+    using Stamp = std::uint32_t;
+    static Stamp key(Byte base, Index slot) noexcept {
+        return static_cast<Stamp>((slot << 3) | base);
     }
 
     struct Resident {
-        Index key = 0;
-        Index age = 0;
+        Stamp key = 0;
+        Stamp age = 0;
     };
     static constexpr Byte count = 6;
     std::array<Resident, count> cache_{};
-    Index tick_ = 0;
+    Stamp tick_ = 0;
 
     Byte find(Byte base, Index slot) {
-        const Index wanted = key(base, slot);
+        const Stamp wanted = key(base, slot);
         for (Byte r = 0; r < count; ++r) {
             if (cache_[r].key == wanted) {
                 cache_[r].age = ++tick_;
@@ -151,7 +154,7 @@ class Encoder {
 
     Byte victim(Byte pinned = count, Byte keep = count) const {
         Byte oldest = count;
-        Index age = (std::numeric_limits<Index>::max)();
+        Stamp age = (std::numeric_limits<Stamp>::max)();
         for (Byte r = 0; r < count; ++r) {
             if (r != pinned && r != keep && cache_[r].age < age) {
                 age = cache_[r].age;
@@ -173,11 +176,6 @@ class Encoder {
     }
 
     void store(Byte reg, Byte base, Index slot) {
-        // An adjoint can be updated repeatedly. The old copy is now stale.
-        if (base == adjoints) {
-            const auto prior = find(base, slot);
-            if (prior != count) cache_[prior] = {};
-        }
         memory(0x11, reg, base, slot);
         cache_[reg] = {key(base, slot), ++tick_};
     }
@@ -186,6 +184,7 @@ class Encoder {
         instruction(opcode, left, 0xc0 | (dest << 3) | rhs);
     }
 
+    template<bool consumeRight = false>
     Byte apply(Byte opcode, Byte left, Byte base, Index slot, Byte keep = count) {
         // Legacy SSE2 arithmetic requires aligned memory and overwrites
         // the left input. Load a missing right input with MOVUPD and never
@@ -194,8 +193,24 @@ class Encoder {
         const auto dest = lanes_ == 2 || !cache_[left].key ? left : victim(keep);
         if (right == count) memory(opcode, dest, base, slot, left);
         else registers(opcode, dest, right, left);
+        if constexpr (consumeRight) {
+            if (right != count) cache_[right] = {};
+        }
         cache_[dest] = {};
         return dest;
+    }
+
+    // Updating an adjoint invalidates its previous register. We already
+    // located it as either the right or left operand of the arithmetic.
+    void accumulate(Index dest, Byte term) {
+        store(apply<true>(plus, term, adjoints, dest), adjoints, dest);
+    }
+
+    void increment(Index dest, Index source, Byte opcode) {
+        const auto old = read(adjoints, dest);
+        const auto result = apply(opcode, old, adjoints, source);
+        cache_[old] = {};
+        store(result, adjoints, dest);
     }
 
     // VFMADD231PD encodes accumulator += x * y with one rounding.
@@ -323,11 +338,11 @@ class Encoder {
         if (!n.active || ((n.op == Op::sub || n.op == Op::div) && n.a == n.b)) return;
         auto scaled = [&](Index dest, Byte opcode, Index factor) {
             const auto term = apply(opcode, read(adjoints, offset + i), values, factor);
-            store(apply(plus, term, adjoints, offset + dest), adjoints, offset + dest);
+            accumulate(offset + dest, term);
         };
         if (n.op == Op::unary && n.unary != Unary::neg) {
             const auto term = unaryDerivative(i, adjoints, offset + i);
-            store(apply(plus, term, adjoints, offset + n.a), adjoints, offset + n.a);
+            accumulate(offset + n.a, term);
             return;
         }
         if (n.op == Op::div) {
@@ -343,28 +358,24 @@ class Encoder {
                 if (dest != n.c) return scaled(dest, times, factor);
                 const auto seed = read(adjoints, offset + i);
                 const auto term = fused(seed, seed, read(values, factor, seed));
-                store(apply(plus, term, adjoints, offset + dest), adjoints, offset + dest);
+                accumulate(offset + dest, term);
             };
             if (n.a == n.c && n.b == n.c) {
                 const auto term = apply(times, triplePartial(n.a), adjoints, offset + i);
-                store(apply(plus, term, adjoints, offset + n.a), adjoints, offset + n.a);
+                accumulate(offset + n.a, term);
                 return;
             }
             updateFactor(n.a, n.b);
             updateFactor(n.b, n.a);
             if (n.a != n.c && n.b != n.c && p_.nodes[n.c].active) {
-                const auto old = read(adjoints, offset + n.c);
-                store(apply(plus, old, adjoints, offset + i), adjoints, offset + n.c);
+                increment(offset + n.c, offset + i, plus);
             }
             return;
         }
         auto update = [&](Index dest, Index factor, bool subtract) {
             if (!p_.nodes[dest].active) return;
             if (n.op == Op::mul) scaled(dest, times, factor);
-            else {
-                const auto old = read(adjoints, offset + dest);
-                store(apply(subtract ? minus : plus, old, adjoints, offset + i), adjoints, offset + dest);
-            }
+            else increment(offset + dest, offset + i, subtract ? minus : plus);
         };
         update(n.a, n.b, n.op == Op::unary);
         if (n.op != Op::unary) update(n.b, n.a, n.op == Op::sub);
@@ -428,7 +439,7 @@ class Encoder {
             !p_.nodes[n.a].active || !p_.nodes[n.b].active) return;
         auto update = [&](Index dest, Index factor) {
             const auto term = apply(times, read(adjoints, i), values, offset + factor);
-            store(apply(plus, term, adjoints, offset + dest), adjoints, offset + dest);
+            accumulate(offset + dest, term);
         };
         update(n.a, n.b);
         update(n.b, n.a);
@@ -475,13 +486,11 @@ class Encoder {
     }
 
 public:
-    Encoder(const Program& program, Index lanes)
-        : lanes_(lanes), fused_(lanes == 8 || (lanes == 4 && cpuFeatures().avx2Fma)),
-          p_(program) {}
+    explicit Encoder(const Program& program)
+        : fused_(lanes_ == 8 || (lanes_ == 4 && cpuFeatures().avx2Fma)), p_(program) {}
 
     std::shared_ptr<const NativePlan> build(Sweeps sweeps) {
         const bool tangents = sweeps != Sweeps::firstOrder;
-        if (lanes_ != 2 && lanes_ != 4 && lanes_ != 8) return {};
         // The last addressable slot is N for ordinary plans, 2*N for tangent code.
         // Divide before multiplying so the bound is also safe on Win32.
         if (p_.nodes.size() > (std::numeric_limits<std::int32_t>::max)() /
@@ -538,7 +547,14 @@ public:
 
 std::shared_ptr<const NativePlan> compileNative(const Program& program, Index lanes, Sweeps sweeps) {
     try {
-        return Encoder(program, lanes).build(sweeps);
+        // Select the instruction format once per plan, outside the hot
+        // emission path. The AVX2 FMA capability stays a runtime check.
+        switch (lanes) {
+        case 2: return Encoder<2>(program).build(sweeps);
+        case 4: return Encoder<4>(program).build(sweeps);
+        case 8: return Encoder<8>(program).build(sweeps);
+        default: return {};
+        }
     } catch (const std::bad_alloc&) {
         return {}; // Optional temporary storage, especially on 32-bit hosts.
     } catch (const std::length_error&) {
