@@ -63,6 +63,42 @@ math. Configuring with `ADJOINTFORGE_REQUIRE_JIT_TEST=ON` requires both
 native methods to compile. The curve model uses arithmetic and square
 roots, so enabling vector transcendental functions has no direct benefit.
 
+## Repeat on a deployment host
+
+The optional [sweep runner](../../tools/finance_sweep.py) uses the Python
+3.9+ standard library. Run it on a quiet machine with the Release executable.
+This example runs all five workloads ten times in separate processes.
+
+```sh
+python3 tools/finance_sweep.py ./build-finance/adjointforge_finance_benchmark --rounds 10 --output measurements
+```
+
+```powershell
+python tools/finance_sweep.py .\build-finance\Release\adjointforge_finance_benchmark.exe --rounds 10 --output measurements
+```
+
+Each round runs both serial controls plus `scalar`, `simd`, `jit` and
+`vector` with 1, 2 and 4 workers. That makes 14 configurations per case.
+The runner shuffles each pair of rounds with a reproducible seed (default
+1729), then reverses the order in the second round. The default is six
+rounds. An odd count leaves the final round unpaired. Use `--cases curves
+bermudan` to select workloads or `--smoke --rounds 1` to test the setup.
+
+Choose an output directory without previous sweep files. `run.json` records
+the executable digest, operating system, available CPU affinity and options.
+`raw.jsonl` stores each measured process with its round and position.
+`summary.csv` gives equal weight to each process and reports the median and
+inclusive quartiles of the per-process warm medians. `cold_ms` is the median
+of paired setup and first-call sums. `peak_bytes` and `max_peak_bytes` are
+the median and maximum measured process peaks across runs. Unavailable peaks
+are blank.
+
+`vs_bumps` divides the median time for the matching serial risk calculation by
+the current median. `vs_one_worker` uses the same method at one worker as
+its reference. The runner checks for missing rounds, changing plans and
+numerical disagreement. See [CI tracking](../tracking.md) for historical
+comparisons using the smaller 30-process suite.
+
 ## Read the measurements
 
 * `setup_ms` includes preparing the market buffers, recording and finalizing
@@ -156,7 +192,9 @@ volatility, interest rate, dividend yield, recovery and five annual
 hazards. `values` gives CVA followed by the 20 discounted exposure means.
 `extra` contains the same 21 means per group in group order. Pathwise
 derivatives use zero at the positive-part kink. Bumps share the same draws
-and use `1e-5` for spot and `1e-7` for the other inputs.
+and use `1e-6` for spot, `1e-8` for the rate and dividend yield, and `1e-7`
+elsewhere. Outside the timer, the central-difference driver checks every
+path and date for a change in the sign of exposure between the two shifts.
 
 An independent discounted cash-flow calculation checks the same paths and
 their derivatives. A separate Black expectation check allows eight standard
