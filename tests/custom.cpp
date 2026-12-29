@@ -152,6 +152,26 @@ void contracts() {
     rejects<std::overflow_error>([&] { broken.evaluate(scratch, {2}, {1}, g, h); });
 }
 
+void repeated() {
+    for (const auto& test : repeatedCases()) {
+        const auto f = af::optimize(repeatedModel(test));
+        const af::SecondOrder second(f);
+        const af::CheckpointPlan plan(f, 1);
+        auto w = second.createWorkspace();
+        auto h = plan.createHvpWorkspace();
+        const Data x{0}, d{test.direction};
+        Data g(1), p(1);
+        check(second.evaluate(w, x, d, g, p) == 0 && g[0] == 0 && p[0] == test.expected,
+              "Repeated custom curvature");
+        check(plan.evaluateHvp(h, x, d, g, p) == 0 && g[0] == 0 && p[0] == test.expected,
+              "Repeated checkpointed curvature");
+        if (test.direction == 1) {
+            second.hessian(w, x, p);
+            check(p[0] == test.expected, "Repeated dense curvature");
+        }
+    }
+}
+
 void extremes() {
     af::Recorder r;
     const auto x = r.input();
@@ -186,5 +206,6 @@ int main() {
     ownership();
     passive();
     contracts();
+    repeated();
     extremes();
 }

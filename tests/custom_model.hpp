@@ -1,6 +1,8 @@
 #pragma once
 
 #include <adjointforge/custom.hpp>
+#include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <vector>
 
@@ -31,6 +33,44 @@ inline Binary quadratic() {
     return {[](double x, double y) { return x*x + 3*x*y + 4*y*y; },
             [](double x, double y) { return Binary::Gradient{2*x+3*y, 3*x+8*y}; },
             [](double, double) { return Binary::Hessian{2, 3, 8}; }};
+}
+
+struct RepeatedCase {
+    Binary::Hessian partials;
+    double seed, direction, expected;
+};
+
+inline std::vector<RepeatedCase> repeatedCases() {
+    const auto large = std::ldexp(1.0, 1000);
+    const auto tiny = (std::numeric_limits<double>::denorm_min)();
+    const auto limit = (std::numeric_limits<double>::max)();
+    return {
+        {{large, -0.5*large, 1}, 1, 1, 1},
+        {{1, -0.5*large, large}, 2, -3, -6},
+        {{-large, 0.5*large, -1}, -2, -4, -8},
+        {{large, -0.5*large, tiny}, large, std::ldexp(1.0, 74), 1},
+        {{limit, -limit, limit}, 1, 1, 0},
+        {{limit, limit, limit}, 0.25, 1, limit},
+        {{-0.5*limit, limit, -limit}, 0.25, 2, 0.25*limit},
+        {{large, tiny, -large}, large, std::ldexp(1.0, 73), 1}
+    };
+}
+
+inline af::Function repeatedModel(const RepeatedCase& test) {
+    // At the origin the value and both partials are zero. Along (x,x)
+    // the curvature is the sum of all four Hessian entries.
+    const auto h = test.partials;
+    const Binary quadraticForm(
+        [h](double x, double y) {
+            return 0.5*((h.dxx*x+h.dxy*y)*x + (h.dxy*x+h.dyy*y)*y);
+        },
+        [h](double x, double y) {
+            return Binary::Gradient{h.dxx*x+h.dxy*y, h.dxy*x+h.dyy*y};
+        },
+        [h](double, double) { return h; });
+    af::Recorder r;
+    auto x = r.input();
+    return r.finalize(test.seed*quadraticForm(x,x));
 }
 
 inline af::Function model() {

@@ -125,6 +125,22 @@ void errors(af::Backend target) {
     check(matrix[0] == 2, "Unselected Hessian");
 }
 
+void repeated(af::Backend target) {
+    for (const auto& test : repeatedCases()) {
+        const auto f = repeatedModel(test);
+        const af::HvpAccelerator h(f, target, jit);
+        auto w = h.createWorkspace();
+        Data x(rows,0), d(rows,test.direction), v(rows), g(rows), p(rows);
+        h.evaluate(w, x, d, rows, v, g, p);
+        check(v == x && g == x && p == Data(rows,test.expected), "Repeated packed curvature");
+        if (test.direction == 1) {
+            Data matrix(1);
+            h.hessian(w, {0}, matrix);
+            check(matrix[0] == test.expected, "Repeated packed Hessian");
+        }
+    }
+}
+
 void sparse() {
     const af::SparseJacobian plan(model());
     af::ParallelSparseJacobian pool(plan, 3);
@@ -140,6 +156,7 @@ int main() {
         if (!af::isAvailable(target)) continue;
         checkRows(f, target, af::Compilation::interpret);
         checkRows(f, target, jit);
+        repeated(target);
         errors(target);
     }
     sparse();

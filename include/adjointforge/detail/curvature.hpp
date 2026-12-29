@@ -76,6 +76,29 @@ inline std::pair<double, double> powerCurvature(double x, double y, double z, do
             s.weight({dx, mixed}, {x}) + s.weight({dy, logx, logx})};
 }
 
+// The restricted function f(x,x) has curvature fxx + 2*fxy + fyy.
+// Recover the rounding error in both additions before weighting. Otherwise
+// cancellation of the two largest terms can erase the entire derivative.
+inline double repeatedCurvature(const CustomRule::Hessian& h, double seed, double dx) {
+    if (!h.dxy && !h.dyy) return CurvatureScale{}.weight({seed, dx, h.dxx});
+    const auto sum = [](double a, double b, double c) {
+        const auto residual = [](double x, double y, double s) {
+            // FastTwoSum with the larger magnitude first.
+            return std::abs(x) >= std::abs(y) ? y - (s-x) : x - (s-y);
+        };
+        const double ab = a + b;
+        if (!std::isfinite(ab)) return ab;
+        const double total = ab + c;
+        if (!std::isfinite(total)) return total;
+        return total + (residual(a, b, ab) + residual(ab, c, total));
+    };
+    const double value = sum(h.dxx, h.dyy, 2*h.dxy);
+    if (std::isfinite(value)) return CurvatureScale{}.weight({seed, dx, value});
+    // Four finite terms fit after scaling by a quarter. Restore the
+    // exponent together with the seed and direction to avoid overflow.
+    return CurvatureScale{}.weight({seed, dx, 4.0, sum(0.25*h.dxx, 0.25*h.dyy, 0.5*h.dxy)});
+}
+
 // Directional derivative of the local pullback with the incoming seed
 // held fixed. Linear operations and selected branches have no such term.
 template<class Values, class Add>
@@ -90,19 +113,7 @@ inline void addCurvature(const std::vector<Node>& nodes, Index i,
         checked(h.dxy);
         checked(h.dyy);
         if (a == b) {
-            // Combine coincident arguments before updating any existing
-            // adjoint. The unary case only has a first diagonal entry.
-            if (!h.dxy && !h.dyy) {
-                add(a, CurvatureScale{}.weight({seed, d[a], h.dxx}));
-            } else {
-                const double diagonal = h.dxx + h.dyy;
-                CurvatureScale scale;
-                if (std::isfinite(diagonal))
-                    scale.determinant(h.dxy, d[a], -diagonal, d[a], 1);
-                else
-                    scale.multiply(2.0).determinant(h.dxy, d[a], -(0.5*h.dxx + 0.5*h.dyy), d[a]);
-                add(a, scale.weight({seed}));
-            }
+            add(a, repeatedCurvature(h, seed, d[a]));
         } else {
             add(a, CurvatureScale{}.determinant(h.dxx, d[a], -h.dxy, d[b]).weight({seed}));
             add(b, CurvatureScale{}.determinant(h.dxy, d[a], -h.dyy, d[b]).weight({seed}));

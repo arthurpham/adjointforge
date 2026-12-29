@@ -51,7 +51,10 @@ const Rule cost(
 The gradient fields are `dx, dy`. The Hessian fields are `dxx, dxy, dyy`.
 Either argument can be a passive number. Supplying the same variable twice
 combines both partials. For example, `cost(x,x)` has derivative `16*x` and
-second derivative `16`. See the [Black option example](../examples/custom_option.hpp)
+second derivative `16`. The library combines `dxx + 2*dxy + dyy` with
+compensated addition and applies the direction and incoming weight using
+scaled products. Callbacks still need to supply finite partials of their
+own. See the [Black option example](../examples/custom_option.hpp)
 for a rule with a captured strike.
 
 ## Callback contract
