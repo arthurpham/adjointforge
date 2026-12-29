@@ -74,8 +74,9 @@ and deserialized functions.
 - `workspaceBytes()` counts eight bytes per peak live slot per worker.
   A normal `WorkspaceMode::valuesOnly` workspace stores eight bytes per node.
 - `jvpWorkspaceBytes()` counts two doubles per live slot and, when needed,
-  two bits per node rounded up to whole bytes. Ordinary JVP replay uses
-  two doubles per node.
+  one path bit per node plus one decision bit per selection, minimum and
+  maximum. Round the two bit arrays separately to whole bytes. Ordinary
+  JVP replay uses two doubles per node.
 - `mappingBytes()` reports the shared slot map. Each node uses one byte for
   up to 256 slots, two through 65,536 slots and four beyond that.
 - For W callers, compare `mappingBytes() + W * workspaceBytes()` with the
@@ -90,5 +91,6 @@ This plan runs scalar value and JVP evaluations. The extra slot lookups can
 cost time. Graphs with many simultaneous outputs can save little memory.
 Measure both footprint and replay cost with the
 [long projection benchmark](../benchmarks/compact.md) and your own models.
-Use the ordinary function for later reverse sweeps, or the compiled
+Use [checkpointing](checkpoint.md) for gradients and Hessian-vector
+products, the ordinary function for repeated reverse sweeps, or the compiled
 [accelerator](acceleration.md) for SIMD batches.

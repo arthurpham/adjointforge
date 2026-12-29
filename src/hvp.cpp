@@ -35,27 +35,6 @@ void laneCurvature(const Block& block, Index i, Index width, const double* d, do
     }
 }
 
-static void validateHvp(const Function& f, BatchView batch, ConstBufferView directions,
-                        BufferView gradients, BufferView products, Index output) {
-    if (output >= f.outputCount()) throw std::out_of_range("HVP output index");
-    const auto n = f.inputCount();
-    constexpr auto capacity = static_cast<Index>((std::numeric_limits<std::ptrdiff_t>::max)()) /
-                              sizeof(double);
-    if (batch.rows > capacity || (n && batch.rows > capacity / n))
-        throw std::length_error("HVP dimensions exceed addressable storage");
-    const auto size = batch.rows * n;
-    if (batch.values.size != batch.rows || batch.inputs.size != size ||
-        directions.size != size || gradients.size != size || products.size != size)
-        throw std::invalid_argument("Wrong HVP buffer size");
-    const auto x = bufferRange(batch.inputs.data, size), d = bufferRange(directions.data, size);
-    const auto y = bufferRange(batch.values.data, batch.rows);
-    const auto g = bufferRange(gradients.data, size), h = bufferRange(products.data, size);
-    if (y.overlaps(x) || g.overlaps(x) || h.overlaps(x) ||
-        y.overlaps(d) || g.overlaps(d) || h.overlaps(d) ||
-        y.overlaps(g) || y.overlaps(h) || g.overlaps(h))
-        throw std::invalid_argument("Overlapping HVP destinations");
-}
-
 } // namespace detail
 
 HvpWorkspace::HvpWorkspace(std::shared_ptr<const detail::Execution> plan)
@@ -169,12 +148,7 @@ void HvpAccelerator::evaluateRange(HvpWorkspace& w, const detail::HvpRequest& jo
             ++row;
         }
     } catch (...) {
-        const auto missing = std::numeric_limits<double>::quiet_NaN();
-        std::fill_n(batch.values.data + row, end - row, missing);
-        if (n) {
-            std::fill_n(gradients.data + row * n, (end - row) * n, missing);
-            std::fill_n(products.data + row * n, (end - row) * n, missing);
-        }
+        detail::invalidateHvp(n, job, row, end);
         throw;
     }
 }

@@ -1,7 +1,7 @@
-# Checkpointed reverse mode
+# Checkpointed gradients and Hessian-vector products
 
-Use the header-only C++17 `CheckpointPlan` when you need first derivatives
-on a long graph with relatively few values live at any one time. It returns
+Use the header-only C++17 `CheckpointPlan` for a long graph with relatively
+few values live at any one time. First-order evaluation returns
 every output and either one selected gradient or one weighted combination of
 output gradients per row. It recomputes intermediate values to save memory.
 
@@ -36,6 +36,41 @@ Validation errors leave destinations untouched. Numerical failures keep
 the completed prefix, fill both destinations with quiet NaNs from the
 failed row onward and leave the workspace reusable.
 
+## Hessian-vector products
+
+For one selected output, `evaluateHvp` returns its value and writes the
+gradient and the product of its Hessian with an input direction. For example,
+use the same plan as above and evaluate the second output at `x = 2`.
+
+```cpp
+auto h = plan.createHvpWorkspace();
+std::vector<double> g(1), product(1);
+double value = plan.evaluateHvp(h, {2}, {3}, g, product, 1);
+// value == 40004, g[0] == 40004, product[0] == 60006
+```
+
+The single-point call follows [SecondOrder](second_order.md). Invalid inputs,
+nonfinite directions and buffer errors leave both destinations unchanged.
+If differentiation fails, both receive quiet NaNs.
+
+Use `evaluateBatchHvp(h, inputs, directions, rows, values, gradients, products, output)`
+for multiple points. The raw overload takes `h, batch, directions, gradients,
+products, output`. Both use the [packed HVP layout](hvp.md). The values array
+has **one scalar per row**. The other arrays have one entry per input per row.
+Read-only arrays may overlap. All destinations must be disjoint. A numerical
+error invalidates the failing row and all subsequent rows in all three
+destinations. An unselected output must have a valid primal, but its
+derivatives can be singular.
+
+The HVP workspace checkpoints both values and directional derivatives.
+Each reverse block reconstructs the local data, then propagates both
+adjoints and their directional derivatives. `hvpWorkspaceBytes()` counts
+twice the first-order scratch plus any derivative path bits. Selecting one
+of several outputs uses one bit per node. A single-output straight-line
+graph without comparisons or cancellations needs no path bits. Each
+selection, minimum or maximum adds one branch bit. Round each bit array
+up to a whole byte.
+
 ## Memory and time
 
 The [slot map](compact.md) records where each live value resides. A checkpoint
@@ -47,8 +82,11 @@ reuses forward slots for adjoints in the opposite lifetime order.
 For S live slots, K blocks and at most B computed nodes in a block,
 `workspaceBytes()` counts `8 × (K × S + B)` bytes per caller. This covers
 K−1 checkpoints, the working slots and one local block. `mappingBytes()`
-reports the additional shared map. Neither count includes the common graph,
-caller buffers, allocator overhead or temporary schedule construction.
+reports the additional shared map. Call `plan.valuePlan()` to share that
+same map with [compact value and JVP replay](compact.md). The returned plan
+remains usable after the original plan goes out of scope.
+The byte counts exclude the common graph, caller buffers, allocator overhead
+and temporary schedule construction.
 
 The optional second constructor argument limits computed nodes per block.
 Zero selects an automatic size near the square root of the product of live

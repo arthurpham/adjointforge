@@ -1,6 +1,7 @@
 #include <adjointforge/adjointforge.hpp>
 #include <adjointforge/compact.hpp>
 #include <adjointforge/checkpoint.hpp>
+#include <adjointforge/second_order.hpp>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -44,8 +45,9 @@ af::Function policy(std::size_t days) {
 
 // Integrate the hazard directly, then discount each end-of-day cash flow.
 Buffer reference(const Buffer& x, std::size_t days, const Buffer& d,
-                 Buffer& gradient, Buffer& tangent) {
-    double previousChange = 0.0;
+                 Buffer& gradient, Buffer& tangent, Buffer& product) {
+    double previousChange = 0.0, previousInitialChange = 0.0, previousSlopeChange = 0.0;
+    product.assign(4, 0.0);
     tangent.assign(5, 0.0);
     double previousInitial = 0.0, previousSlope = 0.0;
     gradient.assign(4, 0.0);
@@ -66,6 +68,18 @@ Buffer reference(const Buffer& x, std::size_t days, const Buffer& d,
         tangent[0] += (shift*survival + discount*change)*premium + discount*survival*d[3]/365.0;
         tangent[1] += shift*(previous-survival) + discount*(previousChange-change);
         if (day == days / 2) tangent[3] = change;
+        // Directionally differentiate each integrated gradient component.
+        const double initialChange = -t*change, slopeChange = -0.5*t*t*change;
+        const double dp = d[3]/365.0;
+        product[0] += shift*(premium*initial + initial - previousInitial) +
+            discount*(dp*initial + (premium+1.0)*initialChange - previousInitialChange);
+        product[1] += shift*(premium*slope + slope - previousSlope) +
+            discount*(dp*slope + (premium+1.0)*slopeChange - previousSlopeChange);
+        product[2] -= t*(shift*(premium*survival - (previous-survival)) +
+            discount*(dp*survival + (premium+1.0)*change - previousChange));
+        product[3] += (shift*survival + discount*change)/365.0;
+        previousInitialChange = initialChange;
+        previousSlopeChange = slopeChange;
         previousChange = change;
         gradient[0] += discount * (premium * initial + initial - previousInitial);
         gradient[1] += discount * (premium * slope + slope - previousSlope);
@@ -139,14 +153,16 @@ void benchmark(bool smoke) {
     const std::size_t count = smoke ? 2 : 8;
     const std::size_t samples = smoke ? 1 : 7;
     const Buffer direction{0.5, -0.25, 0.125, -0.0625};
-    std::vector<Scenario> scenarios, directional;
+    std::vector<Scenario> scenarios, directional, second;
     for (std::size_t i = 0; i < count; ++i) {
         const double t = static_cast<double>(i) / static_cast<double>(count - 1);
         Buffer x{0.001 + 0.004 * t, 0.0001 + 0.0002 * t, -0.01 + 0.06 * t, 0.003 + 0.002 * t};
-        Buffer gradient, tangent;
-        const auto expected = reference(x, days, direction, gradient, tangent);
+        Buffer gradient, tangent, product;
+        const auto expected = reference(x, days, direction, gradient, tangent, product);
         scenarios.push_back({x, expected, gradient});
         directional.push_back({x, expected, tangent});
+        gradient.insert(gradient.begin(), expected[2]);
+        second.push_back({x, gradient, product});
     }
     const auto f = policy(days);
     const auto start = Clock::now();
@@ -195,6 +211,21 @@ void benchmark(bool smoke) {
     });
     measure("Checkpoint  ", scenarios, samples, true, [&](const Buffer& x, Buffer& y, Buffer& g) {
         risk.evaluateBatch(checkpoint, x, 1, y, g, 2);
+    });
+
+    const af::SecondOrder model(f);
+    auto scratch = model.createWorkspace();
+    auto blocks = risk.createHvpWorkspace();
+    Buffer gradient(f.inputCount());
+    std::cout << "HVP scratch bytes per worker, ordinary " << model.workspaceBytes()
+              << ", checkpoint " << risk.hvpWorkspaceBytes() << ", shared map " << risk.mappingBytes() << '\n';
+    measure("Ordinary HVP  ", second, samples, true, [&](const Buffer& x, Buffer& y, Buffer& h) {
+        y[0] = model.evaluate(scratch, x, direction, gradient, h, 2);
+        std::copy(gradient.begin(), gradient.end(), y.begin()+1);
+    });
+    measure("Checkpoint HVP", second, samples, true, [&](const Buffer& x, Buffer& y, Buffer& h) {
+        y[0] = risk.evaluateHvp(blocks, x, direction, gradient, h, 2);
+        std::copy(gradient.begin(), gradient.end(), y.begin()+1);
     });
 }
 } // namespace

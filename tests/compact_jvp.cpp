@@ -43,7 +43,7 @@ void paths() {
     const auto f = r.finalize({af::select(y > root, y*y, root),
         (af::min)(y, z), (af::max)(y, root), z-z, z/z, af::atan2(z,z)});
     const af::ValuePlan p(f);
-    check(p.jvpWorkspaceBytes() == 2*p.workspaceBytes() + (f.nodeCount()+3)/4, "Path storage");
+    check(p.jvpWorkspaceBytes() == 2*p.workspaceBytes() + (f.nodeCount()+7)/8 + 1, "Path storage");
     auto run = [p](double d) {
         auto w = p.createJvpWorkspace();
         Buffer out(6), changes(6);

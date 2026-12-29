@@ -100,6 +100,7 @@ int main() {
     auto dual = compact.createJvpWorkspace();
     const adjointforge::CheckpointPlan checkpoint(f, 1);
     auto blocks = checkpoint.createWorkspace();
+    auto checkpointSecond = checkpoint.createHvpWorkspace();
     const adjointforge::SparseJacobian sparse(f);
     auto sparseScratch = sparse.createWorkspace();
     std::vector<double> entries(sparse.nonzeros()), totals(f.outputCount());
@@ -111,6 +112,9 @@ int main() {
     for (int i = 1; i <= 1000; ++i) {
         point[0] = i;
         model.evaluate(second, point, direction, derivative, product);
+        if (product[0] != -1 || product[1] != 2) return 1;
+        const double value = checkpoint.evaluateHvp(checkpointSecond, point, direction, derivative, product);
+        if (value != 3*i || derivative[0] != 3 || derivative[1] != i) return 1;
         if (product[0] != -1 || product[1] != 2) return 1;
         model.hessian(second, point, matrix);
         if (matrix[0] != 0 || matrix[1] != 1 || matrix[2] != 1 || matrix[3] != 0) return 1;

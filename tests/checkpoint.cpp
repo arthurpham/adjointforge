@@ -1,4 +1,5 @@
 #include <adjointforge/checkpoint.hpp>
+#include <adjointforge/second_order.hpp>
 #include <adjointforge/optimize.hpp>
 #include <adjointforge/serialization.hpp>
 #include <algorithm>
@@ -40,12 +41,32 @@ void compare(const af::Function& f, const Buffer& x, Index rows) {
     for (Index i = 0; i < seeds.size(); ++i)
         seeds[i] = (static_cast<double>((i*17)%11) - 5.0) / 4.0;
 
+    const af::SecondOrder second(f);
+    auto scratch = second.createWorkspace();
+    const auto n = f.inputCount();
+    Buffer directions(x.size()), point(n), step(n), gradient(n), product(n);
+    for (Index i = 0; i < directions.size(); ++i)
+        directions[i] = static_cast<double>(i%7)*0.25 - 0.5;
+    std::vector<Buffer> reference(f.outputCount(), Buffer(x.size()));
+    for (Index k = 0; k < f.outputCount(); ++k) {
+        for (Index r = 0; r < rows; ++r) {
+            for (Index j = 0; j < n; ++j) {
+                point[j] = x[r*n+j];
+                step[j] = directions[r*n+j];
+            }
+            second.evaluate(scratch, point, step, gradient, product, k);
+            for (Index j = 0; j < n; ++j) reference[k][r*n+j] = product[j];
+        }
+    }
+
     // Include a checkpoint at every operation, partial final blocks and one
     // block covering the entire graph, even with a maximal caller limit.
     const Index blocks[]{0, 1, 2, 7, 31, f.nodeCount(), (std::numeric_limits<Index>::max)()};
     for (Index size : blocks) {
         const af::CheckpointPlan plan(f, size);
         auto w = plan.createWorkspace();
+        auto h = plan.createHvpWorkspace();
+        Buffer selected(rows), products(x.size());
         const af::BatchView batch{rows, {x.data(), x.size()}, {values.data(), values.size()}};
         const af::BufferView grad{gradients.data(), gradients.size()};
         for (Index k = 0; k <= f.outputCount(); ++k) {
@@ -62,6 +83,22 @@ void compare(const af::Function& f, const Buffer& x, Index rows) {
             }
             same(values, y, "Checkpoint changed a forward value");
             same(gradients, g, "Checkpoint changed a gradient");
+            if (k == f.outputCount()) continue;
+            std::fill(gradients.begin(), gradients.end(), missing);
+            std::fill(products.begin(), products.end(), missing);
+            if (k % 2) {
+                plan.evaluateBatchHvp(h, {rows, batch.inputs, {selected.data(), rows}},
+                    {directions.data(), directions.size()}, grad, {products.data(), products.size()}, k);
+            } else {
+                plan.evaluateBatchHvp(h, x, directions, rows, selected, gradients, products, k);
+            }
+            for (Index j = 0; j < rows; ++j) {
+                const double expected = y[j*f.outputCount()+k];
+                check(selected[j] == expected && std::signbit(selected[j]) == std::signbit(expected),
+                      "Checkpoint HVP changed a selected value");
+            }
+            same(gradients, g, "Checkpoint HVP changed a gradient");
+            same(products, reference[k], "Checkpoint changed a Hessian-vector product");
         }
     }
 }
@@ -136,6 +173,12 @@ void wideAndShared() {
             check(values[0] == 3*(x+3) && gradient.front() == 3 && gradient.back() == x+6,
                   "Wide checkpoint result");
             for (Index i = 1; i + 1 < count; ++i) check(gradient[i] == 0, "Unused input");
+            auto h = plan.createHvpWorkspace();
+            Buffer products(count, missing);
+            const auto v = plan.evaluateHvp(h, inputs, inputs, gradient, products);
+            check(v == values[0] && products.front() == 3 && products.back() == x+6,
+                  "Wide HVP result");
+            same(products, gradient, "Homogeneous quadratic HVP");
         };
         auto other = std::async(std::launch::async, run, 2.0);
         run(-5.0);
