@@ -156,6 +156,7 @@ PREPARATION = {"Record": 524293, "Reserved": 524293, "Composed": 524293,
                "Snapshot": 524294, "Prefix": 3, "Schedule": 524294, "Save": 524294,
                "SaveInto": 524294, "Load": 524294, "Optimize": 262149,
                "Unique": 262147, "Constants": 5}
+TRANSFER = ("Ordered", "Interleaved")
 POOLS = ("Values", "JVP", "Gradient", "HVP")
 COLD = ((4, 1), (4, 4), (1, 4))
 BUDGET = "jit_budget/SSE2/"
@@ -173,6 +174,16 @@ def extended(lines, times, sizes, backends):
         if name != "Prefix":  # Can round to zero at millisecond precision.
             times[key + "_ms"] = latency
     require(next(rows, "").partition(" ")[0] not in PREPARATION, "Unexpected preparation row")
+
+    if any(line.startswith("Recording transfer,") for line in lines):
+        rows = table(lines, "Recording transfer,", rf"Recording transfer, steps 262144, samples {SAMPLES}",
+                     "Operation ResultNodes PeakAdditionalBytes MedianMs")
+        for layout in TRANSFER:
+            peak, duration = row(rows, rf"{layout} 524294 (\d+) (\S+)")
+            key = "transfer/" + layout.lower()
+            sizes[key + "_peak"] = int(peak)
+            times[key + "_ms"], = numbers([duration])
+        require(next(rows, "").partition(" ")[0] not in TRANSFER, "Unexpected transfer row")
 
     rows = table(lines, "Parallel projection,",
                  f"Parallel projection, shared map bytes {sizes['projection/slot_map']}",
@@ -230,6 +241,8 @@ def extended(lines, times, sizes, backends):
 
 def extended_times(times, backends):
     expected = {f"preparation/{name.lower()}_ms" for name in PREPARATION if name != "Prefix"}
+    if "transfer/ordered_ms" in times:
+        expected.update(f"transfer/{name.lower()}_ms" for name in TRANSFER)
     expected.update(f"projection_pool/{op.lower()}/pool_{n}_us" for op in POOLS for n in (1, 4))
     expected.update(f"archive/{case}/{op}_us" for case in ("expanded", "custom") for op in ("save", "load"))
     backend = backends[-1] if backends else "scalar"
@@ -282,6 +295,8 @@ def validate_sizes(times, sizes):
     if "preparation/record_ms" in times:
         expected.update(f"preparation/{name.lower()}_peak" for name in PREPARATION)
         expected.update({"archive/expanded", "archive/custom"})
+        if "transfer/ordered_ms" in times:
+            expected.update(f"transfer/{name.lower()}_peak" for name in TRANSFER)
     require(isinstance(sizes, dict) and expected == sizes.keys(), "Missing or unexpected byte counts")
     for key, value in sizes.items():
         optional = ((key.startswith("calls/") and key.endswith("_code")) or
@@ -311,6 +326,8 @@ def reference_key(key):
         return key.rsplit("/", 1)[0] + "/pool_1_us"
     if key.startswith("archive/"):
         return "archive/expanded/" + key.split("/")[-1]
+    if key.startswith("transfer/"):
+        return "preparation/snapshot_ms"
     if key.startswith("preparation/"):
         if key in ("preparation/record_ms", "preparation/reserved_ms", "preparation/composed_ms"):
             return "preparation/reserved_ms"
@@ -377,6 +394,9 @@ def parse_log(text, require_extended=False):
     compilation(lines, times, sizes, backends)
     if require_extended or any(s.startswith("Graph preparation,") and ", samples " in s for s in lines):
         extended(lines, times, sizes, backends)
+    if require_extended:
+        require("projection/jacobian/ordinary_us" in times, "Missing projection matrices")
+        require("transfer/ordered_ms" in times, "Missing recording transfer")
     validate_sizes(times, sizes)
     return times, sizes
 

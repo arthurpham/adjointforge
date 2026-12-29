@@ -97,8 +97,38 @@ bool callRollback() {
     return false;
 }
 
+// Fail every preflight allocation in turn. Both the transferred and
+// replacement buffers must leave the original graph usable on failure.
+bool finishRollback(std::size_t capacity) {
+    namespace af = adjointforge;
+    const af::CustomUnary sq([](double x) { return x*x; }, [](double x) { return 2*x; });
+    for (unsigned attempt = 1; attempt <= 64; ++attempt) {
+        af::Recorder r;
+        r.reserveNodes(capacity);
+        const auto x = r.input(), p = sq(x);
+        const auto y = r.input();
+        const auto price = p+y;
+        try {
+            failOn = attempt;
+            const auto model = r.finalizeAndReset({price, -0.0, x});
+            failOn = 0;
+            auto w = model.createWorkspace();
+            w.setInputs({2,3});
+            model.forward(w);
+            return attempt > 1 && !r.nodeCount() && w.value() == 7;
+        } catch (const std::bad_alloc&) {
+            failOn = 0;
+        }
+        if (r.nodeCount() != 4 || r.evaluate(price, {2,3}).value != 7) return false;
+        // A different output must clear any reachability marks from the retry.
+        const auto model = r.finalizeAndReset(x+y);
+        if (model.nodeCount() != 3 || model.customFunctionCount() != 0) return false;
+    }
+    return false;
+}
+
 int main() {
-    if (!callRollback()) return 1;
+    if (!callRollback() || !finishRollback(6) || !finishRollback(64)) return 1;
     adjointforge::Recorder recorder;
     auto x = recorder.input();
     auto y = recorder.input();

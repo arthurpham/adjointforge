@@ -101,7 +101,9 @@ target_link_libraries(pricing PRIVATE AdjointForge::AdjointForge)
 - **Finalize** a nonempty output list. The resulting `Function` owns an immutable
   snapshot. It remains valid when the recorder is extended or destroyed. Unused
   operations are discarded. All inputs retain declaration order, including
-  unused inputs whose gradients are zero.
+  unused inputs whose gradients are zero. For the last snapshot of a large
+  recording, [transfer its storage](docs/optimization.md#transfer-a-recording)
+  with `finalizeAndReset`. This retires its previous scalar handles.
 - **Replay** on one `Workspace` per worker. Copies of the function share the
   program. Never mutate a workspace concurrently. Each workspace reserves two
   buffers of `nodeCount()` doubles. Successful prepared passes use no heap

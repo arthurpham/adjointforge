@@ -262,6 +262,28 @@ class ReportTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 report(threshold=threshold)
 
+    def test_recording_transfer(self):
+        block = """Recording transfer, steps 262144, samples 7
+Operation ResultNodes PeakAdditionalBytes MedianMs
+Ordered 524294 264 4.782
+Interleaved 524294 2097432 5.603"""
+        log = FULL + "\n" + block
+        current = report(log, report(FULL))
+        self.assertEqual(len(current["comparison"]["added"]), 2)
+        self.assertEqual(current["speedups"]["transfer/ordered_ms"], 2)
+        self.assertEqual(current["bytes"]["transfer/interleaved_peak"], 2097432)
+        tracker.report(log + "\n" + MATRICES, PLATFORM, "current", require_extended=True)
+        for incomplete in (log, FULL + "\n" + MATRICES):
+            with self.assertRaises(ValueError):
+                tracker.report(incomplete, PLATFORM, "current", require_extended=True)
+        for invalid in (log + "\n" + block, log.replace("Ordered 524294", "Ordered 2"),
+                        log.replace("4.782", "0"), log.replace("Interleaved", "Ordered")):
+            with self.assertRaises(ValueError):
+                report(invalid)
+        del current["bytes"]["transfer/ordered_peak"]
+        with self.assertRaises(ValueError):
+            report(log, current)
+
     def test_projection_matrices(self):
         full = FULL + "\n" + MATRICES
         current = report(full, report(FULL))

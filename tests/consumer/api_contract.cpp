@@ -43,7 +43,10 @@ af::Function record() {
     af::Recorder recorder;
     const af::Scalar x = recorder.input();
     const af::Scalar y = recorder.input();
-    return recorder.finalize({x * y, x - y});
+    const auto model = recorder.finalizeAndReset({x * y, x - y});
+    check(recorder.nodeCount() == 0, "Recorder reset");
+    rejects<std::logic_error>([&] { (void)(x + y); });
+    return model;
 }
 
 void replay(const af::Function& f) {

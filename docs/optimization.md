@@ -112,6 +112,48 @@ snapshot needs about 28 MB beyond the existing recording, including the
 24 MB retained by the new function. Allow separate space for user-defined
 callbacks and output indices.
 
+## Transfer a recording
+
+Use `finalizeAndReset` when you have chosen the last outputs of a
+recording. It accepts a scalar, an initializer list or a vector just like
+`finalize`. It returns an independent function with the same nodes, input
+order, output order, callbacks and derivatives as that snapshot.
+
+```cpp
+adjointforge::Recorder r;
+constexpr std::size_t steps = 100000;
+r.reserveNodes(2 + steps);
+const auto rate = r.input();
+auto total = rate;
+for (std::size_t i = 0; i < steps; ++i) total += rate;
+const auto model = r.finalizeAndReset({total, -0.0});
+const auto fresh = r.input(); // Starts a separate recording
+const auto square = r.finalize(fresh*fresh);
+```
+
+On success the recorder is empty. Earlier snapshots and passive scalar
+literals remain valid. Recorded handles from the old graph are retired.
+Trying to record a new operation with them throws `std::logic_error`.
+Mixing recordings, including passing a retired handle back to the recorder,
+throws `std::invalid_argument`. Validation and allocation failures leave
+the recording available for further use or retry. Give the recorder and
+its handles exclusive access during transfer.
+
+The result can take ownership of the existing node allocation when it
+fits, including one extra node per passive output. Reserve that space
+before recording. For a live sequence with all inputs declared first,
+the transfer needs no temporary array indexed by node. Pruning interior
+operations or moving later inputs to the front can require four bytes
+per node through the last selected result. Transfer still allocates
+output indices, callback ownership and a fresh recorder.
+
+If the buffer is too small or holds more than about twice the number of
+required nodes, the function allocates a suitably sized buffer and returns
+the old one to the allocator. This avoids keeping an oversized recording
+for a small result. For several snapshots of one recording, use `finalize`
+until the last one. Compare the [two layouts](../benchmarks/preparation.md#recording-transfer)
+under representative memory pressure.
+
 ## Size limits
 
 The recorder and the finalized program each store nodes in a contiguous

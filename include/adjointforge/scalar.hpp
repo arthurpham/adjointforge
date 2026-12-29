@@ -33,6 +33,9 @@ class Scalar {
         }
         if ((y.graph_ && owner != y.graph_) || (z.graph_ && owner != z.graph_))
             throw std::invalid_argument("Different recordings");
+        // Every live recorded handle has at least one node. An explicit
+        // finalizeAndReset detaches that buffer from all existing handles.
+        if (owner->nodes.empty()) throw std::logic_error("Recording is closed");
         n.a = x.slot(*owner);
         if (n.op != detail::Op::unary) n.b = y.slot(*owner);
         if (n.ternary()) n.c = z.slot(*owner);

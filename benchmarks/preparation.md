@@ -38,6 +38,19 @@ sign of zero, values and gradient. The first output has derivative
 262,145 with respect to the first input, or one for the prefix.
 Both derivatives with respect to the unused input are zero.
 
+## Recording transfer
+
+The second table measures [finalizeAndReset](../docs/optimization.md#transfer-a-recording)
+for the same 524,294-node result as `Snapshot`. Both variants record the
+256-step blocks into a fresh buffer with room for the passive output.
+Recording and reservation occur before each timed transfer. `Ordered`
+declares both inputs up front. `Interleaved` declares the unused input at
+the end, which requires moving it to the front of the finished function.
+The smoke test checks that ordered transfer uses only bookkeeping storage,
+while interleaved transfer has space for one extra 32-bit slot per node.
+The original recording storage is already live at the start of the
+measurement. The returned function takes ownership of that allocation.
+
 ## Measurements
 
 Time is the median of seven passes in milliseconds. Recording time
