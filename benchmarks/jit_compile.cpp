@@ -188,6 +188,50 @@ void group(const af::Function& f, af::Backend backend, bool mixed, const Cases& 
               << us[0][samples/2] << ' ' << us[1][samples/2] << '\n';
 }
 
+void budget(Index samples) {
+    constexpr auto target = af::Backend::sse2;
+    constexpr auto jit = af::Compilation::jit;
+    if (!af::isAvailable(target)) return;
+    if (!af::HvpAccelerator(model(8,false), target, jit).compiled()) return;
+    // At the same length one graph exceeds the code limit and the other
+    // fits. Validate both execution paths with a full group and a tail.
+    constexpr Index count = 180001;
+    std::cout << "SSE2 HVP budget, nodes " << count
+              << "\nOperation CodeBytes MedianUs\n";
+    for (bool product : {true,false}) {
+        af::Recorder r;
+        r.reserveNodes(count);
+        const auto x = r.input();
+        auto y = x;
+        for (Index i = 1; i < count; ++i) y = product ? y*x : y-y;
+        const auto f = r.finalize(y);
+        Index bytes = 0;
+        Data times(samples);
+        for (Index i = 0; i < samples; ++i) {
+            const auto start = Clock::now();
+            const af::HvpAccelerator plan(f, target, jit);
+            const auto stop = Clock::now();
+            times[i] = std::chrono::duration<double, std::micro>(stop-start).count();
+            if (product && plan.compiled()) throw std::runtime_error("Exceeded native code budget");
+#ifdef AF_EXPECT_JIT
+            if (!product && !plan.compiled()) throw std::runtime_error("Premature JIT fallback");
+#endif
+            if (i && plan.codeBytes() != bytes) throw std::runtime_error("Inconsistent budget decision");
+            bytes = plan.codeBytes();
+            if (i + 1 == samples) {
+                auto w = plan.createWorkspace();
+                Data ones(3,1), values(3), gradient(3), h(3);
+                plan.evaluate(w, ones, ones, 3, values, gradient, h);
+                const double n = product ? static_cast<double>(count) : 0;
+                if (values != Data(3, product ? 1 : 0) || gradient != Data(3,n) || h != Data(3,n*(n-1)))
+                    throw std::runtime_error("Large graph HVP mismatch");
+            }
+        }
+        std::sort(times.begin(), times.end());
+        std::cout << (product ? "Product " : "Difference ") << bytes << ' ' << times[samples/2] << '\n';
+    }
+}
+
 void run(bool smoke) {
     const Index steps = smoke ? 129 : 8192, samples = smoke ? 1 : 7;
     std::cout << "JIT construction, steps " << steps << ", samples " << samples
@@ -210,6 +254,7 @@ void run(bool smoke) {
         for (auto target : {af::Backend::sse2, af::Backend::avx2, af::Backend::avx512})
             if (af::isAvailable(target)) group(f, target, mixed, cases, samples);
     }
+    budget(samples);
 }
 } // namespace
 
