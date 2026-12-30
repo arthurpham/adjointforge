@@ -110,6 +110,8 @@ class Encoder {
         // tuple, so their signed disp8 counts 64-byte slots instead of bytes.
         // Cache keys remain logical node IDs. Translate only the memory
         // access so a later occupant never hits the previous register.
+        if (slots_ && base == values && !slots_->values.empty())
+            slot = slot == p_.nodes.size() ? slots_->valueCount : slots_->primal(slot);
         if (slots_ && base == adjoints) {
             const Index n = p_.nodes.size();
             slot = slot < n ? (*slots_)[slot] : slots_->count + (slot - n);
@@ -455,11 +457,17 @@ class Encoder {
         const bool backwards = sweep == Sweep::reverse || sweep == Sweep::curvature;
         for (Index i = p_.inputs; i < p_.nodes.size();) {
             const Index first = i;
+            Index limit = p_.nodes.size();
+            if (sweep == Sweep::forward && slots_ && !slots_->values.empty()) {
+                // Check all temporary results before the next region reuses them.
+                const Index left = ReverseSlots::region - (i - p_.inputs) % ReverseSlots::region;
+                limit = (std::min)(limit, i + left);
+            }
             if (arithmeticOnly) {
-                i = p_.nodes.size(); // One region in every requested sweep.
+                i = limit;
             } else {
                 if (!supported(p_.nodes[i], sweep)) { ++i; continue; }
-                do { ++i; } while (i < p_.nodes.size() && supported(p_.nodes[i], sweep));
+                do { ++i; } while (i < limit && supported(p_.nodes[i], sweep));
             }
             const Index start = used_;
             prologue();

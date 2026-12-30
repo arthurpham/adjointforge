@@ -61,8 +61,15 @@ slots, so returned gradients stay in declaration order. The interpreter
 and generated code share the schedule. A guarded block can still switch
 to checked reverse rules or retry individual rows.
 
-The plan keeps a four-byte map per node only when it saves more space
-than it costs for one derivative workspace. Small graphs, scalar replay
+For at least 4,096 non-input nodes on AVX2 or AVX-512, plans with
+a reverse map can also reuse forward storage. Each region of 256 nodes
+has distinct temporary slots. Outputs, literals, values needed by the
+reverse sweep and dependencies crossing a region boundary stay live.
+Native regions finish their finiteness checks before reusing storage.
+The value buffer always leaves room for scalar recovery.
+
+Each optional map uses four bytes per node. The planner keeps a map
+only when it saves more than that in one derivative workspace. Small graphs, scalar replay
 and first-order views of an HVP plan retain direct addressing. The latter
 need the full gradient history for second derivatives. An allocation
 failure during optional planning also leaves the direct layout available.

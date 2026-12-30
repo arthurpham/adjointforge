@@ -302,7 +302,7 @@ struct ReductionModel {
                         scalar(scratch, varying ? batch + j * varying : nullptr, total);
                 } else if (aggregation) {
                     const auto source = [&](Index k) {
-                        return w.values_.get() + exec.program.outputs[k] * lanes;
+                        return w.values_.get() + exec.layout.primal(exec.program.outputs[k]) * lanes;
                     };
                     switch (lanes) {
                     case 2: aggregate<2>(total, source); break;

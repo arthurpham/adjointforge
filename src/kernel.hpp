@@ -13,7 +13,7 @@ inline void packedPullback(const Block& block, double* adj, Index i, bool native
     const auto& p = block.program;
     const auto* nodes = p.nodes.data();
     double* v = block.values;
-    auto read = [&](Index slot) { return Ops::load(v + width * slot); };
+    auto read = [&](Index slot) { return Ops::load(v + width * block.primal(slot)); };
     auto store = [](double* dest, Vec x) {
         if (!Ops::finite(x)) throw std::overflow_error("Nonfinite SIMD result");
         Ops::store(dest, x);
@@ -137,7 +137,7 @@ inline bool runPacked(const Block& block) {
     const auto& p = block.program;
     const auto* nodes = p.nodes.data();
     double* v = block.values;
-    auto read = [&](Index slot) { return Ops::load(v + width * slot); };
+    auto read = [&](Index slot) { return Ops::load(v + width * block.primal(slot)); };
     auto store = [](double* dest, Vec x) {
         if (!Ops::finite(x)) throw std::overflow_error("Nonfinite SIMD result");
         Ops::store(dest, x);
@@ -156,7 +156,7 @@ inline bool runPacked(const Block& block) {
             continue;
         }
         const auto& n = nodes[i];
-        double* dest = v + i * width;
+        double* dest = v + block.primal(i) * width;
         const Index a = n.a, b = n.b;
         switch (n.op) {
         case Op::constant: Ops::store(dest, Ops::splat(n.literal)); continue;
@@ -336,7 +336,7 @@ inline void runBlock(const Block& block) {
     if (block.reduction) {
         if (block.reduction->sums)
             sumRows<Ops>(block.values, p.outputs.size(), block.reduction->sums,
-                         [&](Index i) { return p.outputs[i]; });
+                         [&](Index i) { return block.primal(p.outputs[i]); });
         if (block.adjoints)
             sumRows<Ops>(block.adjoints, shared, block.reduction->gradients, [](Index i) { return i; });
         return;
@@ -355,7 +355,7 @@ inline void runBlock(const Block& block) {
         unpackRows<Ops>(db, p.inputs, block.directional->products, [](Index i) { return i; });
     } else {
         unpackRows<Ops>(block.values, p.outputs.size(), block.rowOutputs,
-                        [&](Index i) { return p.outputs[i]; });
+                        [&](Index i) { return block.primal(p.outputs[i]); });
     }
     if (block.rowGradients)
         unpackRows<Ops>(block.adjoints, p.inputs, block.rowGradients, [](Index i) { return i; });

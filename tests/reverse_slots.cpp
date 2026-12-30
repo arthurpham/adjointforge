@@ -31,7 +31,7 @@ af::Function model() {
     const af::CustomUnary cubic([](double v) { return v*v*v; }, [](double v) { return 3*v*v; });
     auto p = x;
     std::vector<af::Scalar> outputs{x, 2.5};
-    for (Size k = 0; k < 48; ++k) {
+    for (Size k = 0; k < 128; ++k) {
         auto a = p*0.25 + y;
         auto b = a*a + 1.0;
         auto c = af::log1p(b) - af::log(b);
@@ -54,9 +54,10 @@ af::Function model() {
 
 void verify(const af::Function& f, af::Backend backend, af::Compilation mode) {
     const af::Accelerator plan(f, backend, mode);
-    const auto dense = 2*plan.workspaceBytes(af::WorkspaceMode::valuesOnly);
+    const auto dense = 2*plan.width()*(f.nodeCount() + plan.compiled())*sizeof(double);
     if (plan.width() > 1) {
-        check(plan.mappingBytes() == 4*f.nodeCount(), "Missing shared map");
+        const bool compact = plan.workspaceBytes(af::WorkspaceMode::valuesOnly) < dense/2;
+        check(plan.mappingBytes() == (compact ? 8 : 4)*f.nodeCount(), "Missing shared map");
         check(plan.workspaceBytes() + plan.mappingBytes() < dense, "Map costs more than it saves");
     } else {
         check(!plan.mappingBytes() && plan.workspaceBytes() == dense, "Unexpected scalar layout");
@@ -103,6 +104,57 @@ void verify(const af::Function& f, af::Backend backend, af::Compilation mode) {
         check(std::abs(g[k]/rows - scalar.gradient(k)) < 1e-11, "Reduced gradient mismatch");
 }
 
+// A long sum has no primal dependencies in reverse. Preserve an early
+// output, a remote consumer, late literals, and repeated VJP seeds.
+void regions(af::Backend backend, af::Compilation mode) {
+    af::Recorder r;
+    auto x = r.input(), y = r.input();
+    (void)r.input();
+    (void)r.input();
+    auto early = x + y, saved = early + y, value = saved;
+    for (Size k = 0; k < 5000; ++k) value = value + x;
+    auto result = -(value + 1.25) + saved*y;
+    auto f = r.finalizeAndReset({early, result, result});
+    verify(f, backend, mode);
+    af::Accelerator plan(f, backend, mode);
+    if (plan.width() >= 4) {
+        check(plan.mappingBytes() == 8*f.nodeCount(), "Expected both maps");
+        check(plan.workspaceBytes() < 5*sizeof(double)*f.nodeCount(), "Excess forward storage");
+    }
+    auto w = plan.createWorkspace(af::WorkspaceMode::valuesOnly);
+    Vec inputs(4*rows, 1.0), values(rows*3);
+    for (int pass = 0; pass < 2; ++pass) {
+        plan.evaluate(w, inputs, rows, values);
+        for (Size i = 0; i < rows; ++i)
+            check(values[3*i] == 2 && values[3*i+1] == -5001.25 &&
+                  values[3*i+2] == -5001.25, "Stale temporary or literal");
+    }
+}
+
+// A nonfinite result in the first region must be reported even if
+// later operations would hide it. Retry borrows the same value buffer.
+void regionFailure(af::Backend backend, af::Compilation mode) {
+    af::Recorder r;
+    auto x = r.input(), y = r.input();
+    auto v = x + x;
+    for (Size k = 0; k < 5000; ++k) v = v + y;
+    auto f = r.finalizeAndReset(af::select(v > 0, x, y));
+    af::Accelerator plan(f, backend, mode);
+    auto w = plan.createWorkspace();
+    Vec inputs(2*rows, 1.0), values(rows), gradient(inputs.size());
+    inputs[22] = (std::numeric_limits<double>::max)();
+    bool failed = false;
+    try { plan.evaluate(w, inputs, rows, values, &gradient); }
+    catch (const std::overflow_error&) { failed = true; }
+    check(failed, "Lost overflow across regions");
+    for (Size i = 0; i < rows; ++i)
+        check(i < 11 ? values[i] == 1 : std::isnan(values[i]), "Incorrect region failure prefix");
+    inputs[22] = 1.0;
+    plan.evaluate(w, inputs, rows, values, &gradient);
+    for (Size i = 0; i < rows; ++i)
+        check(values[i] == 1 && gradient[2*i] == 1 && gradient[2*i+1] == 0, "Failed retry");
+}
+
 // An overflowing seed must reach a checked slot even after a long chain.
 // The first two operations have a zero derivative, despite active inputs.
 void hiddenOverflow(af::Backend backend, af::Compilation mode, bool quotient) {
@@ -136,6 +188,8 @@ int main() {
     for (auto target : {af::Backend::scalar, af::Backend::sse2, af::Backend::avx2, af::Backend::avx512}) {
         if (!af::isAvailable(target)) continue;
         for (auto mode : {af::Compilation::interpret, af::Compilation::jit}) {
+            regions(target, mode);
+            regionFailure(target, mode);
             verify(raw, target, mode);
             verify(reduced, target, mode);
             hiddenOverflow(target, mode, true);

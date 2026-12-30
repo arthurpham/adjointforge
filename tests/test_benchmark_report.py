@@ -625,6 +625,16 @@ Interleaved 524294 2097432 5.603"""
         with self.assertRaises(ValueError):
             report(log, current)
 
+    def test_packed_primal_accounting(self):
+        for backend, lanes in (("AVX2", 4), ("AVX-512", 8)):
+            key = f"reverse/{backend}/JIT/"
+            for compact in (False, True):
+                sizes = {key + "map": 8195 * (8 if compact else 4), key + "native_code": 123}
+                def check_size(_, candidates, saved):
+                    slots = (4227 if compact else 8195) + 8
+                    self.assertEqual({n - saved for n in candidates}, {4*8*lanes*slots})
+                tracker.check_reverse_sizes(key + "pool_4_ms", sizes, check_size)
+
     def test_packed_reverse(self):
         log = LOG + REVERSE
         current = report(log, report())

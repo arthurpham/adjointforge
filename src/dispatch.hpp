@@ -34,6 +34,10 @@ struct Block {
     MathMode math = MathMode::standard;
     const PackedReduction* reduction = nullptr;
     const ReverseSlots* reverse = nullptr;
+
+    Index primal(Index i) const noexcept {
+        return reverse ? reverse->primal(i) : i;
+    }
 };
 
 void laneTangent(const Block&, Index i, Index width, double* tangent);

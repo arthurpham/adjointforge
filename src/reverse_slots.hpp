@@ -14,6 +14,56 @@ struct ReverseSlots {
     std::vector<std::uint32_t> entries;
     Index count = 0;
 
+    // Forward regions share the same temporary slots. Keep every value
+    // read outside its region or by any derivative rule for the whole call.
+    static constexpr Index region = 256;
+    std::vector<std::uint32_t> values;
+    Index valueCount = 0;
+
+    Index primal(Index i) const noexcept {
+        return values.empty() ? i : values[i];
+    }
+
+    void prepareValues(const Program& p, Index lanes) {
+        const Index size = p.nodes.size();
+        if (entries.empty() || size - p.inputs < 4096 || lanes < 4) return;
+        try {
+            std::vector<std::uint32_t> map(size);
+            for (Index id : p.outputs) map[id] = 1;
+            for (Index i = p.inputs; i < size; ++i) {
+                const auto& n = p.nodes[i];
+                const Index first = i - (i - p.inputs) % region;
+                // Literal vectors are loaded once, before the first block.
+                if (n.op == Op::constant) map[i] = 1;
+                // Preserve both inputs and results for general lane rules.
+                // Addition, subtraction and comparisons need no primals.
+                const bool general = n.active && n.op != Op::add &&
+                    n.op != Op::sub && n.op != Op::compare;
+                if (general && n.op != Op::mul) map[i] = 1;
+                Program::operands(n, [&](Index id) {
+                    if (general || id < first) map[id] = 1;
+                });
+            }
+            std::uint32_t next = 0;
+            for (Index i = 0; i < size; ++i)
+                if (i < p.inputs || map[i]) map[i] = ++next;
+            std::uint32_t high = next, cursor = next;
+            for (Index i = 0; i < size; ++i) {
+                if (i >= p.inputs && (i - p.inputs) % region == 0) cursor = next;
+                if (map[i]) --map[i];
+                else map[i] = cursor++;
+                high = (std::max)(high, cursor);
+            }
+            // Scalar retries borrow two full arrays from the packed buffer.
+            const Index slots = (std::max)(Index(high), (2*size + lanes-1)/lanes);
+            if (static_cast<std::uint64_t>(size - slots)*lanes <= (size+1)/2) return;
+            valueCount = slots;
+            values.swap(map);
+        } catch (const std::bad_alloc&) {
+        } catch (const std::length_error&) {
+        }
+    }
+
     Index operator[](Index node) const noexcept { return entries[node] & mask; }
     // A bit per argument tells the first writer to start from positive
     // zero. Repeated arguments set the bit on their first occurrence only.

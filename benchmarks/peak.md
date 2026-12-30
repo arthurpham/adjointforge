@@ -31,7 +31,7 @@ The direction increases only the payment. The JVP is n and the HVP is
 | Column | Meaning |
 | --- | --- |
 | `Workspace_bytes` | All prepared worker buffers for the selected operation, including space for scalar recovery. |
-| `Map_bytes` | Shared reverse map, counted once even in a price-only pool. |
+| `Map_bytes` | Shared forward and reverse maps, counted once even in a price-only pool. |
 | `Peak_process_bytes` | High-water mark through verification, including graph preparation, caller buffers, thread stacks as touched and runtime overhead. |
 | `Median_ms` | Wall time per call including dispatch and output writes. |
 
