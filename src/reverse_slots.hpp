@@ -19,6 +19,7 @@ struct ReverseSlots {
     static constexpr Index region = 256;
     std::vector<std::uint32_t> values;
     Index valueCount = 0;
+    Index firstTemporary = 0;
 
     Index primal(Index i) const noexcept {
         return values.empty() ? i : values[i];
@@ -57,6 +58,7 @@ struct ReverseSlots {
             // Scalar retries borrow two full arrays from the packed buffer.
             const Index slots = (std::max)(Index(high), (2*size + lanes-1)/lanes);
             if (static_cast<std::uint64_t>(size - slots)*lanes <= (size+1)/2) return;
+            firstTemporary = next;
             valueCount = slots;
             values.swap(map);
         } catch (const std::bad_alloc&) {

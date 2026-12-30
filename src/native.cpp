@@ -37,6 +37,10 @@ bool exceedsArithmeticBudget(const Program& p, Index lanes, Sweeps sweeps, Index
             const Index reverse = n.op == Op::sub && n.a == n.b ? 0u :
                                   (both ? 2u : 1u) * (product ? 3u : 2u);
             if (sweeps != Sweeps::jvp) cost += reverse;
+            // A first-order span can forward one intermediate seed
+            // directly to the preceding arithmetic node.
+            if (sweeps == Sweeps::firstOrder && lanes != 2 && reverse && i > p.inputs &&
+                (n.a == i-1 || n.b == i-1) && arithmetic(p.nodes[i-1].op)) --cost;
             if (sweeps != Sweeps::firstOrder) cost += product && both ? 4u : 2u;
             // Differentiated reverse repeats the pullback. Each mixed
             // product term adds a multiply, an addition and a store.
@@ -145,6 +149,10 @@ class Encoder {
     static constexpr Byte count = 6;
     std::array<Resident, count> cache_{};
     Stamp tick_ = 0;
+    // AVX arithmetic has a separate destination. Keep the incoming seed
+    // and its successor resident until both parent updates have finished.
+    Byte incoming_ = count, outgoing_ = count;
+    Index forwardTo_ = 0;
 
     Byte find(Byte base, Index slot) {
         const Stamp wanted = key(base, slot);
@@ -161,7 +169,8 @@ class Encoder {
         Byte oldest = count;
         Stamp age = (std::numeric_limits<Stamp>::max)();
         for (Byte r = 0; r < count; ++r) {
-            if (r != pinned && r != keep && cache_[r].age < age) {
+            if (r != pinned && r != keep && r != incoming_ && r != outgoing_ &&
+                cache_[r].age < age) {
                 age = cache_[r].age;
                 if (age == 0) return r;
                 oldest = r;
@@ -181,7 +190,10 @@ class Encoder {
     }
 
     void store(Byte reg, Byte base, Index slot) {
-        memory(0x11, reg, base, slot);
+        if (forwardTo_ && base == adjoints && slot == forwardTo_)
+            outgoing_ = reg;
+        else
+            memory(0x11, reg, base, slot);
         cache_[reg] = {key(base, slot), ++tick_};
     }
 
@@ -209,14 +221,21 @@ class Encoder {
     // located it as either the right or left operand of the arithmetic.
     // Preserve +0 arithmetic, including the sign of a first -0 term.
     void accumulate(Index dest, Byte term, bool reset = false) {
-        const auto prior = reset ? p_.nodes.size() + 1 : dest;
-        store(apply<true>(plus, term, adjoints, prior), adjoints, dest);
+        if (reset && lanes_ != 2) {
+            // Keep the read-only zero available for subsequent first writes.
+            const auto zero = read(adjoints, p_.nodes.size() + 1, term);
+            registers(plus, term, zero, term);
+            store(term, adjoints, dest);
+        } else {
+            const auto prior = reset ? p_.nodes.size() + 1 : dest;
+            store(apply<true>(plus, term, adjoints, prior), adjoints, dest);
+        }
     }
 
     void increment(Index dest, Index source, Byte opcode, bool reset) {
         const auto old = read(adjoints, reset ? p_.nodes.size() + 1 : dest);
         const auto result = apply(opcode, old, adjoints, source);
-        cache_[old] = {};
+        if (!reset || lanes_ == 2) cache_[old] = {};
         store(result, adjoints, dest);
     }
 
@@ -479,8 +498,20 @@ class Encoder {
             tick_ = 0;
             if (backwards) {
                 for (Index k = i; k-- > first;) {
-                    if (sweep == Sweep::reverse) reverse(k);
-                    else curvature(k);
+                    if (sweep == Sweep::reverse) {
+                        if constexpr (lanes_ != 2) {
+                            const auto& n = p_.nodes[k];
+                            // Only a distinct arithmetic parent can receive a
+                            // single final write here. Its next pullback must
+                            // propagate nonfinite seeds to a checked slot.
+                            forwardTo_ = slots_ && k > first && arithmetic(n.op) && n.a != n.b &&
+                                (n.a == k-1 || n.b == k-1) && arithmetic(p_.nodes[k-1].op) &&
+                                ReverseSlots::propagates(p_.nodes[k-1]) ? k-1 : 0;
+                        }
+                        reverse(k);
+                        incoming_ = outgoing_;
+                        outgoing_ = count;
+                    } else curvature(k);
                 }
             } else {
                 for (Index k = first; k < i; ++k) {
@@ -494,7 +525,20 @@ class Encoder {
             }
             if (lanes_ != 2) emit(0xc5, 0xf8, 0x77, 0xc3); // VZEROUPPER, RET
             else emit(0xc3);
-            out.push_back({first, i, offset, nullptr});
+            out.emplace_back(first, i, offset, nullptr);
+            if (sweep == Sweep::forward && slots_ && !slots_->values.empty()) {
+                // Both classes of value have consecutive slots within a
+                // region, even when a lane operation splits it into spans.
+                auto& span = out.back();
+                span.retainedCount = 0;
+                for (Index k = i; k-- > first;) {
+                    const auto id = slots_->values[k];
+                    if (id < slots_->firstTemporary) {
+                        span.retained = id;
+                        ++span.retainedCount;
+                    } else span.temporaries = id;
+                }
+            }
         }
         if (backwards) std::reverse(out.begin(), out.end());
     }

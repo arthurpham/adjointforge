@@ -50,6 +50,41 @@ bool verify(const Program& p, Index lanes, Sweeps sweep) {
     return true;
 }
 
+void packedRanges(Index lanes) {
+    Graph graph;
+    graph.inputs = 2;
+    auto x = graph.append({Op::input, 0});
+    const auto y = graph.append({Op::input, 1});
+    for (unsigned i = 0; i < 3000; ++i) {
+        x = graph.append({Op::mul, x, y});
+        x = graph.append({Op::add, y, x});
+        if (i%113 == 0) x = graph.append({Op::unary, x, 0, 0.0, Unary::sin});
+    }
+    const Program p(graph, {x});
+    ReverseSlots layout;
+    layout.prepare(p, lanes);
+    layout.prepareValues(p, lanes);
+    const auto plan = compileNative(p, lanes, Sweeps::firstOrder, &layout);
+    check(plan && !layout.entries.empty(), "Missing compact arithmetic plan");
+    for (const auto& span : plan->forward) {
+        if (!span.run) continue;
+        std::vector<Index> expected, observed;
+        for (Index k = span.begin; k < span.end; ++k)
+            expected.push_back(layout.primal(k));
+        for (Index k = 0; k < span.retainedCount; ++k)
+            observed.push_back(span.retained+k);
+        for (Index k = 0; k < span.end-span.begin-span.retainedCount; ++k)
+            observed.push_back(span.temporaries+k);
+        std::sort(expected.begin(), expected.end());
+        check(observed == expected, "Finiteness scan skipped or duplicated a slot");
+    }
+    if (lanes >= 4) {
+        const auto dense = compileNative(p, lanes);
+        check(!layout.values.empty() && dense && plan->bytes < dense->bytes,
+              "Expected compact code for a chain of adjacent pullbacks");
+    }
+}
+
 void bounds(Index lanes) {
     const auto validate = [&](Op op, Index active, bool repeated, Index first, Index jvp, Index hvp) {
         Graph graph;
@@ -126,6 +161,7 @@ int main() {
         for (auto sweep : {Sweeps::firstOrder, Sweeps::jvp, Sweeps::hvp})
             if (!verify(p, width, sweep)) return 77;
         bounds(width);
+        packedRanges(width);
     }
     // A dense chain of active multiplications outgrows the initial
     // estimate. A much larger one must fall back as a whole at 16 MiB.
