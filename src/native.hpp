@@ -12,9 +12,16 @@ using Region = void (*)(double*, double*);
 #endif
 
 struct Span {
-    Index begin, end; // half-open node range
-    Index offset;
+    // Node and code offsets fit in 32 bits by the encoder displacement
+    // and image limits. Keep both check ranges inside 32 bytes on x64.
+    std::uint32_t begin, end, offset;
+    std::uint32_t retained, temporaries, retainedCount;
     Region run;
+
+    Span(Index first, Index last, Index pos, Region fn) noexcept
+        : begin(static_cast<std::uint32_t>(first)), end(static_cast<std::uint32_t>(last)),
+          offset(static_cast<std::uint32_t>(pos)), retained(begin), temporaries(0),
+          retainedCount(end >= begin ? end - begin : 0), run(fn) {}
 };
 
 class CodeMemory;

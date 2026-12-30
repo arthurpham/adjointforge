@@ -258,18 +258,28 @@ The compiler selects an encoder for the resolved SIMD width once per
 plan. AVX2 still checks for hardware FMA at runtime. Within each region
 the encoder tracks up to six recently used values or adjoints in volatile
 vector registers. When updating an adjoint, it uses the operand lookup
-to discard the previous copy. It writes each result to the workspace
-immediately so that evictions, interpreter transitions and numerical
-checks see the same data. The register cache resets at every region
-boundary.
+to discard the previous copy. On compact first-order AVX2 and AVX-512
+plans, consecutive arithmetic pullbacks can pass an intermediate seed
+directly through a register. The encoder protects both the incoming and
+outgoing seeds while updating the other parent. This requires a single
+final contribution to the adjacent node and a rule that propagates
+nonfinite seeds to a checked slot. Repeated parent updates, cancelled
+derivatives and region boundaries keep their stores. The register cache
+resets at every region boundary.
+
+Each native forward span records the contiguous retained and temporary
+slot ranges it writes. Replay checks every slot in both ranges before
+reuse, without looking up individual node IDs. The [packed exposure
+benchmark](../benchmarks/packed_reverse.md#netted-forward-exposure)
+exercises this path across many payoff boundaries.
 
 Before allocating the code buffer for a very large graph, the compiler
 checks whether the instructions required by addition, subtraction and
 multiplication already exceed 16 MiB. It accounts for active operands,
 cancelling differences and the requested sweeps. This lower bound can
 end compilation early. The exact limit still applies during encoding.
-For graphs containing just these operations and constants, the compiler
-can reuse the same region boundaries across sweeps.
+The estimate allows for omitted stores. Forward regions still respect
+the temporary reuse boundaries even in a pure arithmetic chain.
 
 The encoder writes directly into a private, non-executable mapping.
 It checks each instruction against the available space. The initial

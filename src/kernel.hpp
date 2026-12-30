@@ -149,8 +149,13 @@ inline bool runPacked(const Block& block) {
             next->run(v, nullptr);
             // An invalid temporary can be hidden by a later operation
             // such as a reciprocal. Check the full region before continuing.
-            for (Index k = i; k < next->end; ++k)
-                if (!Ops::finite(read(k))) throw std::overflow_error("Nonfinite compiled value");
+            const auto check = [&](Index first, Index count) {
+                for (Index k = first; k < first + count; ++k)
+                    if (!Ops::finite(Ops::load(v + width*k)))
+                        throw std::overflow_error("Nonfinite compiled value");
+            };
+            check(next->retained, next->retainedCount);
+            check(next->temporaries, next->end - i - next->retainedCount);
             i = next->end - 1;
             ++next;
             continue;
