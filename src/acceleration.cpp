@@ -34,7 +34,8 @@ void laneReverse(const Block& block, double* adjoints, Index i, Index width) {
     struct Lane {
         const double* data;
         Index stride;
-        double operator[](Index k) const { return data[k * stride]; }
+        const Block& block;
+        double operator[](Index k) const { return data[block.primal(k) * stride]; }
     };
     const auto& nodes = block.program.nodes;
     const auto slot = [&](Index k) { return block.reverse ? (*block.reverse)[k] : k; };
@@ -42,7 +43,7 @@ void laneReverse(const Block& block, double* adjoints, Index i, Index width) {
         auto* adj = adjoints + j;
         const double seed = adj[slot(i) * width];
         if (seed == 0.0) continue;
-        pullback(nodes, i, Lane{block.values + j, width}, seed, [&](Index k, double delta) {
+        pullback(nodes, i, Lane{block.values + j, width, block}, seed, [&](Index k, double delta) {
             if (nodes[k].active) {
                 auto& dest = adj[slot(k) * width];
                 dest = checked(dest + delta);
@@ -55,9 +56,12 @@ void laneForward(const Block& block, Index i, Index width) {
     const auto& nodes = block.program.nodes;
     const auto& n = nodes[i];
     auto* v = block.values;
+    auto* out = v + block.primal(i) * width;
+    const auto* a = v + block.primal(n.a) * width;
+    const auto* b = v + block.primal(n.b) * width;
+    const auto* c = v + block.primal(n.c) * width;
     for (Index j = 0; j < width; ++j)
-        v[i * width + j] = checked(compute(n, v[n.a * width + j], v[n.b * width + j],
-                                           v[n.c * width + j], nodes[n.b].active));
+        out[j] = checked(compute(n, a[j], b[j], c[j], nodes[n.b].active));
 }
 
 } // namespace detail
@@ -98,7 +102,7 @@ std::uint64_t Accelerator::workspaceBytes(WorkspaceMode mode) const noexcept {
 }
 
 std::uint64_t Accelerator::mappingBytes() const noexcept {
-    return static_cast<std::uint64_t>(plan_->layout.entries.size()) * sizeof(std::uint32_t);
+    return static_cast<std::uint64_t>(plan_->layout.entries.size() + plan_->layout.values.size()) * sizeof(std::uint32_t);
 }
 
 BatchWorkspace::BatchWorkspace(std::shared_ptr<const detail::Execution> plan, WorkspaceMode mode)
@@ -126,7 +130,7 @@ void BatchWorkspace::prepare() noexcept {
         // A failed scalar retry can also have written this prefix. Restore
         // any native literals it touched before the next packed request.
         const auto end = 1 + (overwritten_-1)/plan_->target.width;
-        plan_->constants(values_.get(), end);
+        plan_->constants(values_.get(), plan_->layout.values.empty() ? end : plan_->function.nodeCount());
     }
     overwritten_ = 0;
 }

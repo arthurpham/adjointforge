@@ -14,11 +14,14 @@ using Size = std::size_t;
 using Buffer = std::vector<double>;
 using Clock = std::chrono::steady_clock;
 
-af::Function projection(Size steps) {
+af::Function projection(Size steps, bool sums) {
     af::Recorder r;
     r.reserveNodes(3 + 2*steps);
     auto balance = r.input(), growth = r.input(), coupon = r.input();
-    for (Size k = 0; k < steps; ++k) balance = balance*growth + coupon;
+    for (Size k = 0; k < steps; ++k) {
+        if (sums) balance = balance + growth + coupon;
+        else balance = balance*growth + coupon;
+    }
     return r.finalizeAndReset(balance);
 }
 
@@ -36,13 +39,13 @@ struct Scenarios {
 
     // At unit growth the balance is linear in time. Sum the opening
     // balances for the growth derivative. All quantities are exact.
-    double verify() const {
+    double verify(bool sums) const {
         const auto n = static_cast<double>(steps);
         double total = 0;
         for (Size i = 0; i < y.size(); ++i) {
             const auto open = x[3*i], payment = x[3*i+2];
-            if (y[i] != open + n*payment || d[3*i] != 1.0 || d[3*i+2] != n ||
-                d[3*i+1] != n*open + (n*(n-1)/2)*payment)
+            if (y[i] != open + n*(payment + (sums ? 1.0 : 0.0)) || d[3*i] != 1.0 || d[3*i+2] != n ||
+                d[3*i+1] != (sums ? n : n*open + (n*(n-1)/2)*payment))
                 throw std::runtime_error("Incorrect projected balance or gradient");
             total += y[i];
         }
@@ -52,10 +55,12 @@ struct Scenarios {
 } // namespace
 
 int main(int argc, char** argv) {
-    const bool smoke = argc == 2 && std::string_view(argv[1]) == "--smoke";
-    if (argc != 1 && !smoke) return 2;
-    const Size steps = smoke ? 257 : 4096, rows = smoke ? 67 : 4096, samples = smoke ? 1 : 7;
-    const auto f = projection(steps);
+    const bool sums = argc >= 2 && std::string_view(argv[1]) == "--sums";
+    const int first = sums ? 2 : 1;
+    const bool smoke = argc == first + 1 && std::string_view(argv[first]) == "--smoke";
+    if (argc != first && !smoke) return 2;
+    const Size steps = smoke && !sums ? 257 : 4096, rows = smoke ? 67 : 4096, samples = smoke ? 1 : 7;
+    const auto f = projection(steps, sums);
     const af::Accelerator plan(f, af::Backend::automatic, af::Compilation::jit);
     constexpr auto mode = af::WorkspaceMode::valuesAndGradients;
     af::ParallelEvaluator one(plan, 1, mode, 1), four(plan, 4, mode, 1);
@@ -70,10 +75,10 @@ int main(int argc, char** argv) {
             pools[k]->evaluate(batch.x, rows, batch.y, &batch.d);
             auto elapsed = std::chrono::duration<double, std::milli>(Clock::now()-start).count();
             if (cycle) times[k][cycle-1] = elapsed;
-            total = batch.verify();
+            total = batch.verify(sums);
         }
     }
-    std::cout << "Packed reverse, " << af::backendName(plan.backend())
+    std::cout << (sums ? "Packed sums, " : "Packed reverse, ") << af::backendName(plan.backend())
               << (plan.compiled() ? " JIT" : " interpreted") << ", rows " << rows
               << ", nodes " << f.nodeCount() << ", samples " << samples << '\n'
               << "Shared map bytes " << plan.mappingBytes() << ", code bytes " << plan.codeBytes() << '\n'

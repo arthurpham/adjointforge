@@ -69,7 +69,10 @@ struct Execution {
         if (math != MathMode::standard && math != MathMode::vectorExp &&
             math != MathMode::vectorMath)
             throw std::invalid_argument("Invalid math mode");
-        if (target.kernel && sweeps == Sweeps::firstOrder) layout.prepare(p, target.width);
+        if (target.kernel && sweeps == Sweeps::firstOrder) {
+            layout.prepare(p, target.width);
+            layout.prepareValues(p, target.width);
+        }
 #ifdef AF_ENABLE_JIT
         if (mode == Compilation::jit && target.kernel)
             native = compileNative(p, target.width, sweeps, reverse());
@@ -96,9 +99,13 @@ struct Execution {
         }
     }
 
+    Index valueCount() const noexcept {
+        return layout.values.empty() ? function.nodeCount() : layout.valueCount;
+    }
+
     std::uint64_t packedSlots() const noexcept {
         if (!target.kernel) return 0;
-        const auto nodes = static_cast<std::uint64_t>(function.nodeCount());
+        const auto nodes = static_cast<std::uint64_t>(valueCount());
         return (nodes + (native ? 1u : 0u)) * target.width;
     }
 
@@ -123,7 +130,7 @@ struct Execution {
         const auto lanes = target.width;
         for (Index i = program.inputs; i < end; ++i)
             if (nodes[i].op == Op::constant)
-                std::fill_n(values + i * lanes, lanes, nodes[i].literal);
+                std::fill_n(values + layout.primal(i) * lanes, lanes, nodes[i].literal);
     }
 
     void initialize(double* values, double* derivatives, double* tangents = nullptr) const noexcept {
@@ -135,7 +142,7 @@ struct Execution {
         // vector after the primal buffer, outside the scalar retry area.
         const auto lanes = target.width;
         constants(values, program.nodes.size());
-        std::fill_n(values + program.nodes.size() * lanes, lanes, -0.0);
+        std::fill_n(values + valueCount() * lanes, lanes, -0.0);
         // The adjoint clear stops before the unit and optional zero
         // vectors. Both are read-only for the life of this workspace.
         if (derivatives) {

@@ -30,8 +30,17 @@ printing happen outside the timer.
 Scalar tails reuse the packed buffers. The 8,195-node graph needs five packed adjoints with
 [slot reuse](../docs/acceleration.md#packed-reverse-storage). Three slots
 hold input gradients. Two hold the incoming seed and the next intermediate.
-The shared map occupies 32,780 bytes for this graph on a SIMD plan. Add
-that once to the pool size. Scalar replay has no map.
+SSE2 keeps the 32,780-byte reverse map. AVX2 and AVX-512 use a second
+map for the forward pass. They retain the three inputs, 4,096 balances
+and 128 temporary products, for 4,227 primal vectors before JIT constants.
+Add the shared maps once to the pool size. Scalar replay has no map.
+
+Run the same executable with `--sums` to replace each multiplication by
+an addition. This keeps the graph size and number of scenarios fixed.
+Each step adds one plus the payment and the two increment derivatives
+both equal the step count. The intermediate balances have no reverse
+readers, so the scalar recovery reserve sets the size of the packed
+value buffer. Use `--sums --smoke` for the same graph with 67 rows.
 
 These counters exclude input and result arrays, the graph, runtime and
 thread stacks. Generated code is listed separately before page rounding.

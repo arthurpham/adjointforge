@@ -68,7 +68,7 @@ public:
     MathMode mathMode() const noexcept;
     std::size_t width() const noexcept;
     std::uint64_t workspaceBytes(WorkspaceMode mode = WorkspaceMode::valuesAndGradients) const noexcept;
-    // Shared storage for the optional reverse slot map, counted once per plan.
+    // Shared storage for the optional slot maps, counted once per plan.
     std::uint64_t mappingBytes() const noexcept;
     BatchWorkspace createWorkspace(WorkspaceMode mode = WorkspaceMode::valuesAndGradients) const;
 
