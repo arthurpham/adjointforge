@@ -178,6 +178,12 @@ Shared map bytes 32780, code bytes 465000
 Workers Workspace_bytes Median_ms Total
 1 262368 40.0 3704832.000000
 4 1049472 12.5 3704832.000000"""
+DISCOUNT = "".join(
+    f"Discount exposure, groups {g}, paths 8195, nodes 7031, samples 7\n"
+    "Math Engine Backend Workers Groups Paths Nodes Code_bytes Map_bytes Workspace_bytes Median_ms\n" +
+    "".join(f"{p} JIT SSE2 {w} {g} 8195 7031 146000 28124 {296*(g+1)+115200*w} {ms}\n"
+            for p in ("Standard", "Vector") for w, ms in ((1, 120.5), (4, 48.2)))
+    for g in (8, 5))
 AGGREGATION = """Compact aggregation, SSE2, rows 16384, groups 8, samples 7
 Method Nodes Outputs Workspace_bytes Code_bytes Median_ms Total
 Expanded 2677 553 171416 9024 60.0 87265.769653
@@ -491,7 +497,7 @@ Interleaved 524294 2097432 5.603"""
         self.assertEqual(current["speedups"]["transfer/ordered_ms"], 2)
         self.assertEqual(current["bytes"]["transfer/interleaved_peak"], 2097432)
         complete = "\n".join((ENVIRONMENT, log, MATRICES, SPARSE_PROJECTION, MIDPOINT, MID_HESSIAN,
-                              SPARSE_PLANNING, REPEATED, REDUCTION, AGGREGATION, REVERSE, WORKERS,
+                              SPARSE_PLANNING, REPEATED, REDUCTION, AGGREGATION, REVERSE, DISCOUNT, WORKERS,
                               process_log(), finance_log()))
         tracker.report(complete, PLATFORM, "current", require_extended=True)
         unavailable = complete.replace("48758784", "unavailable")
@@ -502,7 +508,7 @@ Interleaved 524294 2097432 5.603"""
         for incomplete in (complete.replace(ENVIRONMENT, ""), complete.replace(REPEATED, ""),
                            complete.replace(process_log(), ""), complete.replace(finance_log(), ""),
                            complete.replace(block, ""), complete.replace(MATRICES, ""),
-                           complete.replace(REVERSE, ""), complete.replace(WORKERS, ""),
+                           complete.replace(REVERSE, ""), complete.replace(DISCOUNT, ""), complete.replace(WORKERS, ""),
                            complete.replace(REDUCTION, ""), complete.replace(AGGREGATION, ""),
                            complete.replace(MIDPOINT, ""), complete.replace(SPARSE_PLANNING, ""),
                            complete.replace(SPARSE_PROJECTION, ""), complete.replace(MID_HESSIAN, "")):
@@ -653,6 +659,22 @@ Interleaved 524294 2097432 5.603"""
         del current["bytes"][key + "map"]
         with self.assertRaises(ValueError):
             report(log, current)
+
+    def test_discount_exposure(self):
+        current = report(LOG + DISCOUNT, report())
+        key = "discount/SSE2/JIT/8/vector/"
+        self.assertAlmostEqual(current["speedups"][key + "pool_4_ms"], 2.5)
+        self.assertEqual(len(current["comparison"]["added"]), 8)
+        fallback = DISCOUNT.replace("146000", "0").replace("JIT", "interpreted")
+        self.assertIn("discount/SSE2/interpreted/5/standard/pool_1_ms", report(LOG + fallback)["times"])
+        for old, new in (("28124", "0"), ("146000", "0"), ("463464", "463460"),
+                         ("paths 8195", "paths 137"), ("Vector", "Standard"), ("SSE2", "AVX2"),
+                         ("groups 5", "groups 8"), ("samples 7", "samples 1"), ("48.2", "nan")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                report(LOG + DISCOUNT.replace(old, new, 1))
+        del current["bytes"][key + "map"]
+        with self.assertRaises(ValueError):
+            report(LOG + DISCOUNT, current)
 
     def test_compact_aggregation(self):
         log = LOG + AGGREGATION

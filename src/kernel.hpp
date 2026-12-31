@@ -128,6 +128,29 @@ inline void packedPullback(const Block& block, double* adj, Index i, bool native
     if (!Ops::allZero(d)) laneReverse(block, adj, i, width);
 }
 
+// All arguments of a batch are ready. Keep the existing per-vector
+// math policy and the scaled derivative guard. The enclosing span
+// checks every result, including the inputs to the second native part.
+template<class Ops>
+inline void runExponentials(const ExpBatch& batch, double* v, MathMode math, bool& nativeReverse) {
+    constexpr Index width = Ops::width;
+    for (Index j = 0; j < batch.count; ++j) {
+        const auto pair = batch.slots[j];
+        const auto* arg = v + width * pair.argument;
+        auto* dest = v + width * pair.result;
+        const auto x = Ops::load(arg);
+        if (nativeReverse && Ops::anyZero(Ops::compare(Comparison::gt, x, Ops::splat(expScaleThreshold))))
+            nativeReverse = false;
+        if (math != MathMode::standard &&
+            !Ops::anyZero(Ops::compare(Comparison::le, Ops::magnitude(x), Ops::splat(700.0)))) {
+            Ops::store(dest, vectorExp<Ops>(x));
+        } else {
+            for (Index k = 0; k < width; ++k) dest[k] = std::exp(arg[k]);
+        }
+    }
+    batch.finish(v, nullptr);
+}
+
 // Return whether native tangent rules may reuse this block's primal
 // values. Keep the native workspace layout even if the guard fails.
 template<class Ops>
@@ -144,9 +167,15 @@ inline bool runPacked(const Block& block) {
     };
     bool nativeReverse = block.native && block.adjoints;
     const Span* next = block.native ? block.native->forward.data() : nullptr;
+    Index batch = 0;
     for (Index i = p.inputs; i < p.nodes.size(); ++i) {
         if (next && i == next->begin) {
             next->run(v, nullptr);
+            if constexpr (width >= 4) {
+                const auto& groups = block.native->exponentials;
+                if (batch < groups.size() && groups[batch].begin == i)
+                    runExponentials<Ops>(groups[batch++], v, block.math, nativeReverse);
+            }
             // An invalid temporary can be hidden by a later operation
             // such as a reciprocal. Check the full region before continuing.
             const auto check = [&](Index first, Index count) {

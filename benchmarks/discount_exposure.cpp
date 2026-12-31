@@ -1,0 +1,148 @@
+#include <adjointforge/reduction.hpp>
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <iostream>
+#include <stdexcept>
+#include <string_view>
+#include <vector>
+
+namespace {
+namespace af = adjointforge;
+using Size = std::size_t;
+using Buffer = std::vector<double>;
+using Clock = std::chrono::steady_clock;
+constexpr Size dates = 16, coupons = 48, buckets = 4;
+constexpr std::array<double, buckets> rates{0.02, 0.025, 0.03, 0.035};
+constexpr double strike = 0.94;
+
+double maturity(Size k) { return static_cast<double>(k+1)/12; }
+double loading(Size k) { return 0.75 + static_cast<double>(k%5)/8; }
+
+// A deterministic discrete shock per date. Regenerating a tile does
+// not depend on the worker, the order of groups or the SIMD width.
+Size scenario(Size row, Size date) {
+    auto x = static_cast<std::uint32_t>(row*dates + date + 1);
+    x = (x ^ (x >> 16))*0x7feb352du;
+    x = (x ^ (x >> 15))*0x846ca68bu;
+    return x >> 26;
+}
+
+double shock(Size s) { return (static_cast<double>(s)-32)/1024; }
+
+void generate(Size first, Size n, af::BufferView tile) {
+    for (Size i = 0; i < n; ++i)
+        for (Size j = 0; j < dates; ++j)
+            tile.data[i*dates+j] = shock(scenario(first+i, j));
+}
+
+af::Function model() {
+    af::Recorder r;
+    std::array<af::Scalar, buckets> curve;
+    std::array<af::Scalar, dates> shifts;
+    for (auto& x : curve) x = r.input();
+    for (auto& x : shifts) x = r.input();
+    std::vector<af::Scalar> outputs(dates+1, 0.0);
+    for (Size j = 0; j < dates; ++j) {
+        af::Scalar pv = -strike;
+        for (Size k = 0; k < coupons; ++k) {
+            const auto y = curve[k%buckets] + shifts[j]*loading(k);
+            pv += af::exp(-maturity(k)*y) * (1.0/coupons);
+        }
+        outputs[j+1] = pv;
+        outputs[0] += af::select(pv > 0.0, pv, 0.0);
+    }
+    outputs[0] /= static_cast<double>(dates);
+    return r.finalizeAndReset(outputs);
+}
+
+struct Result {
+    Buffer sums = Buffer(1 + 2*dates);
+    Buffer gradient = Buffer(buckets);
+
+    af::ReductionResult buffers() {
+        return {{sums.data(), sums.size()}, {gradient.data(), gradient.size()}};
+    }
+    void verify(const Result& expected) const {
+        const auto check = [](const Buffer& a, const Buffer& b) {
+            for (Size j = 0; j < a.size(); ++j)
+                if (!(std::abs(a[j]-b[j]) <= 1e-10*(1.0 + std::abs(b[j]))))
+                    throw std::runtime_error("Incorrect exposure or bucket sensitivity");
+        };
+        check(sums, expected.sums);
+        check(gradient, expected.gradient);
+    }
+};
+
+Result reference(Size paths) {
+    struct Point { double pv = -strike; std::array<double, buckets> delta{}; };
+    std::array<Point, 64> table{};
+    for (Size s = 0; s < table.size(); ++s) {
+        for (Size k = 0; k < coupons; ++k) {
+            const auto rate = rates[k%buckets] + shock(s)*loading(k);
+            const auto value = std::exp(-maturity(k)*rate)/coupons;
+            table[s].pv += value;
+            table[s].delta[k%buckets] -= maturity(k)*value;
+        }
+    }
+    Result result;
+    for (Size i = 0; i < paths; ++i) {
+        for (Size j = 0; j < dates; ++j) {
+            const auto& point = table[scenario(i, j)];
+            result.sums[1+2*j] += point.pv;
+            if (point.pv <= 0.0) continue;
+            result.sums[2+2*j] += point.pv;
+            result.sums[0] += point.pv/dates;
+            for (Size k = 0; k < buckets; ++k) result.gradient[k] += point.delta[k]/dates;
+        }
+    }
+    return result;
+}
+} // namespace
+
+int main(int argc, char** argv) {
+    const bool uneven = argc > 1 && std::string_view(argv[1]) == "--uneven";
+    const auto first = uneven ? 2 : 1;
+    const bool smoke = argc == first + 1 && std::string_view(argv[first]) == "--smoke";
+    if (argc != first && !smoke) return 2;
+    const Size paths = smoke ? 137 : 8195, samples = smoke ? 1 : 7, groups = uneven ? 5 : 8;
+    const auto f = model();
+    const auto expected = reference(paths);
+    af::Aggregation reports;
+    reports.addSum(0);
+    for (Size j = 1; j <= dates; ++j) {
+        reports.addSum(j);
+        reports.addPositivePart(j);
+    }
+    std::cout << "Discount exposure, groups " << groups << ", paths " << paths
+              << ", nodes " << f.nodeCount() << ", samples " << samples << '\n';
+    std::cout << "Math Engine Backend Workers Groups Paths Nodes Code_bytes Map_bytes Workspace_bytes Median_ms\n";
+    for (const auto math : {af::MathMode::standard, af::MathMode::vectorMath}) {
+        const af::Accelerator plan(f, af::Backend::automatic, af::Compilation::jit, math);
+        Result serial;
+        for (Size workers : {1, 4}) {
+            af::LoopReducer reducer(plan, buckets, {groups, workers, 0}, reports);
+            Result result;
+            Buffer times;
+            for (Size i = 0; i <= samples; ++i) {
+                const auto start = Clock::now();
+                reducer.reduceGenerated(paths, {rates.data(), rates.size()}, generate, result.buffers());
+                const auto elapsed = std::chrono::duration<double, std::milli>(Clock::now()-start).count();
+                if (i) times.push_back(elapsed);
+                result.verify(expected);
+                if (workers == 1) serial = result;
+                else if (serial.sums != result.sums || serial.gradient != result.gradient)
+                    throw std::runtime_error("Worker count changed reduction order");
+            }
+            std::sort(times.begin(), times.end());
+            std::cout << (math == af::MathMode::standard ? "Standard" : "Vector") << ' '
+                      << (plan.compiled() ? "JIT" : "interpreted") << ' '
+                      << af::backendName(plan.backend()) << ' ' << workers << ' ' << groups << ' '
+                      << paths << ' ' << f.nodeCount() << ' ' << plan.codeBytes() << ' '
+                      << plan.mappingBytes() << ' ' << reducer.workspaceBytes() << ' '
+                      << times[samples/2] << '\n';
+        }
+    }
+}

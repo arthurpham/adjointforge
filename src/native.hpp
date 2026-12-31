@@ -1,6 +1,7 @@
 #pragma once
 
 #include "reverse_slots.hpp"
+#include <array>
 #include <memory>
 
 namespace adjointforge::detail {
@@ -25,10 +26,21 @@ struct Span {
 };
 
 class CodeMemory;
+// In a compact region, independent exponentials can share one transition
+// from native arithmetic to library math and back. Slots are physical.
+struct ExpBatch {
+    static constexpr Index minimum = 4, capacity = 8;
+    struct Pair { std::uint32_t argument, result; };
+    std::array<Pair, capacity> slots{};
+    std::uint32_t begin = 0, count = 0, offset = 0;
+    Region finish = nullptr;
+};
+
 struct NativePlan {
     std::shared_ptr<const CodeMemory> storage;
     std::vector<Span> forward, reverse, tangent, curvature;
     std::vector<Index> roots; // Active square roots requiring a zero check before native derivatives.
+    std::vector<ExpBatch> exponentials;
     Index bytes = 0;
 };
 
