@@ -21,6 +21,18 @@ The experiment requests gradient, Jacobian-vector and Hessian-vector
 plans separately for each supported SIMD width. Each plan is constructed
 from the same finalized function without using a plan cache.
 
+Run `--sizes` to measure individual plan construction on both sides
+of the compact storage thresholds. It uses 96, 512 and 2,049 steps
+for each model. The first size fits the direct layout. At 512 steps
+the gradient plan can map adjoint slots. At 2,049 steps AVX2 and
+AVX-512 gradient plans can also reuse forward slots. JVP and HVP
+plans use direct addresses at every size. Compare the same sweep and
+size across builds. The larger sizes include more arithmetic per call.
+
+The size sweep omits the separate sharing and code budget tests.
+`--sizes --smoke` runs one sample at each of the three sizes, keeping
+the same correctness checks.
+
 The reference propagates all three input partials and their directional
 derivatives directly through the recurrence. The benchmark checks the
 warm-up and last measured plans on nine scenarios, covering a full SIMD

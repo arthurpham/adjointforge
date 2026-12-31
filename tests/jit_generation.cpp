@@ -64,6 +64,10 @@ void packedRanges(Index lanes) {
     ReverseSlots layout;
     layout.prepare(p, lanes);
     layout.prepareValues(p, lanes);
+    // A compact first-order map omits primals and adjoints that a
+    // tangent or curvature sweep could still need. Reject it up front.
+    check(!compileNative(p, lanes, Sweeps::jvp, &layout) &&
+          !compileNative(p, lanes, Sweeps::hvp, &layout), "Directional plan accepted compact map");
     const auto plan = compileNative(p, lanes, Sweeps::firstOrder, &layout);
     check(plan && !layout.entries.empty(), "Missing compact arithmetic plan");
     for (const auto& span : plan->forward) {
