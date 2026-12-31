@@ -70,7 +70,7 @@ af::Function adjacent() {
 
 // Reuse two input adjoints, evict them with distant inputs, and cross
 // interpreted spans with both the current balance and earlier outputs live.
-void projections(af::Backend backend) {
+af::Function projection() {
     af::Recorder r;
     std::vector<af::Scalar> x;
     for (std::size_t k = 0; k < cols; ++k) x.push_back(r.input());
@@ -85,22 +85,54 @@ void projections(af::Backend backend) {
         if (k%113 == 0) outputs.push_back(b);
     }
     outputs.insert(outputs.end(), {b, b, x[2]});
-    const auto f = r.finalizeAndReset(outputs);
+    return r.finalizeAndReset(outputs);
+}
+
+// Interleave independent parents and then fan out beyond the register
+// budget. Exercise repeated arguments and slot reuse across native spans.
+af::Function branches() {
+    af::Recorder r;
+    std::vector<af::Scalar> x;
+    for (std::size_t k = 0; k < cols; ++k) x.push_back(r.input());
+    auto sum = x[0];
+    std::vector<af::Scalar> outputs{x[1]};
+    for (std::size_t k = 0; k < 128; ++k) {
+        const auto t = x[1]*x[2] + x[2];
+        sum = sum + (-t);
+        if (k%4) continue;
+        std::vector<af::Scalar> terms;
+        for (std::size_t j = 3; j < cols; ++j) terms.push_back(t*x[j] + x[0]);
+        for (const auto& y : terms) sum = sum + y*y;
+        for (const auto& y : terms) sum = sum - (y+x[1]);
+        const auto z = af::sin(sum);
+        sum = af::select(x[1] > 0.0, z, z*t) + (sum-sum);
+        if (k%16 == 0) outputs.push_back(sum);
+    }
+    outputs.insert(outputs.end(), {sum, sum, x[2]});
+    return r.finalizeAndReset(outputs);
+}
+
+void checkSums(const af::Function& f, af::Backend backend) {
     const af::Accelerator interp(f, backend), jit(f, backend, af::Compilation::jit);
+    if (!jit.compiled() || !jit.mappingBytes())
+        throw std::runtime_error("Expected a compact native pullback");
     auto a = interp.createWorkspace(), c = jit.createWorkspace();
     Buffer input(cols*rows), seeds(rows*f.outputCount()), values(seeds.size()), copy(seeds.size());
     Buffer grad(input.size()), reference(input.size());
     constexpr double factors[]{-1.0, 0.0, -0.0, 1.0, 0.5};
     for (std::size_t k = 0; k < input.size(); ++k)
         input[k] = k%cols == 1 ? factors[(k/cols)%5] : (static_cast<int>(k%13)-6)/32.0;
-    for (unsigned pass = 0; pass < 3; ++pass) {
+    for (unsigned pass = 0; pass < 4; ++pass) {
+        // The third set includes subnormals. Restore ordinary seeds
+        // afterwards to catch stale sums when reusing the workspace.
+        const auto scale = pass == 2 ? 0x1p-1022 : 1.0;
         for (std::size_t k = 0; k < seeds.size(); ++k)
-            seeds[k] = pass == 1 ? -0.0 : factors[(k + pass)%5];
+            seeds[k] = pass == 1 ? -0.0 : scale*factors[(k + pass)%5];
         interp.evaluateVjp(a, input, rows, values, seeds, reference);
         jit.evaluateVjp(c, input, rows, copy, seeds, grad);
         if (std::memcmp(values.data(), copy.data(), values.size()*sizeof(double)) ||
             std::memcmp(grad.data(), reference.data(), grad.size()*sizeof(double)))
-            throw std::runtime_error("Projection VJP changed bits under register pressure");
+            throw std::runtime_error("VJP changed bits under register pressure");
     }
 }
 
@@ -137,7 +169,10 @@ int main() {
             if (!af::isAvailable(target)) continue;
             try {
                 if (seed == 1 && !check(adjacent(), target, inputs)) return 77;
-                if (seed == 1) projections(target);
+                if (seed == 1) {
+                    checkSums(projection(), target);
+                    checkSums(branches(), target);
+                }
                 if (!check(f, target, inputs) || !check(reduced, target, inputs)) return 77;
                 ran = true;
             } catch (...) {

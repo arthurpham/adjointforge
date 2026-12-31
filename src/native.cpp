@@ -17,6 +17,11 @@ static bool simplePullback(const Node& n) noexcept {
     return arithmetic(n.op) || n.op == Op::div || n.op == Op::unary;
 }
 
+// Even when a store is omitted, overflow must reach a checked slot.
+static bool forwardable(const Node& n) noexcept {
+    return n.active && simplePullback(n) && ReverseSlots::propagates(n);
+}
+
 // Forward only the last contribution to a distinct active parent.
 // Preloaded literals emit no reverse instructions. All other nodes
 // stop the search, even if a later pullback also needs this seed.
@@ -27,8 +32,7 @@ static Index nextSeed(const Program& p, Index i, Index first) noexcept {
         const auto& parent = p.nodes[--i];
         if (parent.op == Op::constant) continue;
         if (n.a != i && (n.op == Op::unary || n.b != i)) return 0;
-        // A nonfinite seed must reach a checked slot.
-        return parent.active && simplePullback(parent) && ReverseSlots::propagates(parent) ? i : 0;
+        return forwardable(parent) ? i : 0;
     }
     return 0;
 }
@@ -61,12 +65,10 @@ bool exceedsArithmeticBudget(const Program& p, Index lanes, Sweeps sweeps, Index
                                   (both ? 2u : 1u) * (product ? 3u : 2u);
             if (sweeps != Sweeps::jvp) cost += reverse;
             if (compact && sweeps == Sweeps::firstOrder && lanes != 2 && reverse) {
-                // Input updates can share a final store. Forwarding to an
-                // intermediate can omit its store and a repeated +0.
-                if (n.a < p.inputs) --cost;
-                if (n.b < p.inputs) --cost;
+                // A parent sum may stay in a register until its last
+                // read. A direct handoff can also omit a redundant +0.
+                cost -= both ? 2u : 1u;
                 if (const auto next = nextSeed(p, i, p.inputs)) {
-                    --cost;
                     if (n.op == Op::add || (n.op == Op::sub && n.a == next)) --cost;
                 }
             }
@@ -143,7 +145,8 @@ class Encoder {
         // tuple, so their signed disp8 counts 64-byte slots instead of bytes.
         // Cache keys remain logical node IDs. Translate only the memory
         // access so a later occupant never hits the previous register.
-        if (slots_ && base == values && !slots_->values.empty())
+        // SSE2 uses direct primal addresses even with compact adjoints.
+        if (lanes_ != 2 && slots_ && base == values && !slots_->values.empty())
             slot = slot == p_.nodes.size() ? slots_->valueCount : slots_->primal(slot);
         if (slots_ && base == adjoints) {
             const Index n = p_.nodes.size();
@@ -163,18 +166,19 @@ class Encoder {
 
     // Cache the slot and the ABI base register in a single key. A zero
     // key denotes a free register or an unnamed temporary. The signed
-    // displacement check limits each slot to 27 bits even on a
-    // 64-bit host. Ages reset in each region and a plan is bounded
-    // to 16 MiB, with at most a few touches per instruction.
+    // displacement limit leaves 27 bits for a slot. Even the logical
+    // zero at N+1 fits in 28 bits, leaving three bits for the base.
+    // Ages reset in each region and a plan is bounded to 16 MiB.
     using Stamp = std::uint32_t;
     static Stamp key(Byte base, Index slot) noexcept {
         return static_cast<Stamp>((slot << 3) | base);
     }
 
+    // Keep the pending flag in the same word as the key.
     struct Resident {
-        Stamp key = 0;
-        Stamp age = 0;
-        bool dirty = false; // Pending write to a permanent input adjoint.
+        Stamp key : 31;
+        Stamp dirty : 1; // Pending adjoint write.
+        Stamp age;
     };
     static constexpr Byte count = 6;
     std::array<Resident, count> cache_{};
@@ -183,7 +187,6 @@ class Encoder {
     // and its successor resident until both parent updates have finished.
     Byte incoming_ = count, outgoing_ = count;
     Byte temporary_ = count;
-    bool incomingAddedZero_ = false, outgoingAddedZero_ = false;
     Index forwardTo_ = 0;
 
     Byte find(Byte base, Index slot) {
@@ -204,15 +207,16 @@ class Encoder {
     Byte victim(Byte pinned = count, Byte keep = count) {
         Byte oldest = count;
         Stamp age = (std::numeric_limits<Stamp>::max)();
+        // The count sentinel sets one bit above the six candidates.
+        auto reserved = (1u << pinned) | (1u << keep);
+        if constexpr (lanes_ != 2) reserved |= (1u << incoming_) | (1u << outgoing_);
         for (Byte r = 0; r < count; ++r) {
-            if (r != pinned && r != keep && r != incoming_ && r != outgoing_ &&
-                cache_[r].age < age) {
+            if (cache_[r].age < age && !(reserved & (1u << r))) {
                 age = cache_[r].age;
-                if (age == 0) return r;
                 oldest = r;
             }
         }
-        writeBack(oldest);
+        if constexpr (lanes_ != 2) writeBack(oldest);
         return oldest;
     }
 
@@ -221,26 +225,38 @@ class Encoder {
         if (r == count) {
             r = victim(pinned, keep);
             memory(0x10, r, base, slot);
-            cache_[r] = {key(base, slot), ++tick_};
+            cache_[r] = {key(base, slot), 0, ++tick_};
         }
         return r;
     }
 
-    void store(Byte reg, Byte base, Index slot, bool addedZero = false) {
-        // Input slots never serve as intermediate seeds or get recycled.
-        // Keep their sums in registers until eviction or the end of the
-        // span. Another update to the same input consumes the prior sum.
-        if (lanes_ != 2 && slots_ && base == adjoints && slot < p_.inputs) {
-            cache_[reg] = {key(base, slot), ++tick_, true};
-            return;
-        }
+    void store(Byte reg, Byte base, Index slot) {
         if (forwardTo_ && base == adjoints && slot == forwardTo_) {
             outgoing_ = reg;
-            outgoingAddedZero_ = addedZero;
+        } else if (lanes_ != 2 && slots_ && base == adjoints &&
+                   (slot < p_.inputs || forwardable(p_.nodes[slot]))) {
+            // Eviction and span exit still publish every pending sum.
+            // A later contribution can consume it without a round trip.
+            cache_[reg] = {key(base, slot), 1, ++tick_};
+            return;
         } else {
             memory(0x11, reg, base, slot);
         }
-        cache_[reg] = {key(base, slot), ++tick_};
+        cache_[reg] = {key(base, slot), 0, ++tick_};
+    }
+
+    void beginSeed(Index i, Index first) {
+        if (!slots_) return;
+        forwardTo_ = nextSeed(p_, i, first);
+        if (incoming_ != count) return;
+        // A pending sum has reached its own pullback. Pin it until
+        // both updates finish and retire its name in finishSeed before
+        // another node can reuse its physical adjoint slot.
+        const auto reg = find(adjoints, i);
+        if (reg != count && cache_[reg].dirty) {
+            cache_[reg].dirty = false;
+            incoming_ = reg;
+        }
     }
 
     void finishSeed() {
@@ -249,14 +265,12 @@ class Encoder {
             // the next product need not evict a live running gradient.
             // A forwarded copy changes names only after the second read.
             if (incoming_ == outgoing_)
-                cache_[incoming_] = {key(adjoints, forwardTo_), ++tick_};
+                cache_[incoming_] = {key(adjoints, forwardTo_), 0, ++tick_};
             else
                 cache_[incoming_] = {};
         }
         incoming_ = outgoing_;
-        incomingAddedZero_ = outgoingAddedZero_;
         outgoing_ = count;
-        outgoingAddedZero_ = false;
     }
 
     void registers(Byte opcode, Byte dest, Byte rhs, Byte left = 0) {
@@ -291,7 +305,7 @@ class Encoder {
             // Keep the read-only zero available for subsequent first writes.
             const auto zero = read(adjoints, p_.nodes.size() + 1, term);
             registers(plus, term, zero, term);
-            store(term, adjoints, dest, true);
+            store(term, adjoints, dest);
         } else {
             const auto prior = reset ? p_.nodes.size() + 1 : dest;
             store(apply<true>(plus, term, adjoints, prior), adjoints, dest);
@@ -299,11 +313,12 @@ class Encoder {
     }
 
     void increment(Index dest, Index source, Byte opcode, bool reset) {
-        // Under round-to-nearest, +0 + (+0 + x) equals +0 + x even
-        // for -0. Never drop the first addition or a subtraction.
-        if (reset && opcode == plus && incomingAddedZero_ && forwardTo_ && dest == forwardTo_) {
+        // A forwarded seed is already an accumulated adjoint. Sums
+        // start at +0 and addition or subtraction from such a sum cannot
+        // produce -0 under round-to-nearest with gradual underflow.
+        // Keep the first addition of every raw product, including -0.
+        if (reset && opcode == plus && incoming_ != count && forwardTo_ && dest == forwardTo_) {
             outgoing_ = incoming_;
-            outgoingAddedZero_ = true;
             return;
         }
         const auto old = read(adjoints, reset ? p_.nodes.size() + 1 : dest);
@@ -311,7 +326,7 @@ class Encoder {
         // another logical name, even when physical slots are recycled.
         if (!reset) cache_[old] = {};
         const auto result = apply(opcode, old, adjoints, source);
-        store(result, adjoints, dest, reset && opcode == plus);
+        store(result, adjoints, dest);
     }
 
     // VFMADD231PD encodes accumulator += x * y with one rounding.
@@ -391,7 +406,7 @@ class Encoder {
     }
 
     bool sharedResult(Index i, Index end) const noexcept {
-        return slots_ && !slots_->values.empty() && i+1 < end &&
+        return lanes_ != 2 && slots_ && !slots_->values.empty() && i+1 < end &&
                slots_->values[i] == slots_->values[i+1];
     }
 
@@ -425,7 +440,7 @@ class Encoder {
         temporary_ = count;
         if (passOn) {
             temporary_ = result;
-            cache_[result] = {key(values, i), ++tick_};
+            cache_[result] = {key(values, i), 0, ++tick_};
         } else store(result, values, i);
     }
 
@@ -648,7 +663,7 @@ class Encoder {
         for (Index i = p_.inputs; i < p_.nodes.size();) {
             const Index first = i;
             Index limit = p_.nodes.size();
-            if (sweep == Sweep::forward && slots_ && !slots_->values.empty()) {
+            if (lanes_ != 2 && sweep == Sweep::forward && slots_ && !slots_->values.empty()) {
                 // Check all temporary results before the next region reuses them.
                 const Index left = ReverseSlots::region - (i - p_.inputs) % ReverseSlots::region;
                 limit = (std::min)(limit, i + left);
@@ -671,7 +686,7 @@ class Encoder {
                     if (sweep == Sweep::reverse) {
                         if constexpr (lanes_ != 2) {
                             if (p_.nodes[k].op == Op::constant) continue;
-                            forwardTo_ = slots_ ? nextSeed(p_, k, first) : 0;
+                            beginSeed(k, first);
                         }
                         reverse(k);
                         if constexpr (lanes_ != 2) finishSeed();
@@ -691,7 +706,8 @@ class Encoder {
             }
             epilogue();
             out.emplace_back(first, i, offset, nullptr);
-            if (sweep == Sweep::forward && slots_ && !slots_->values.empty()) ranges(out.back());
+            if (lanes_ != 2 && sweep == Sweep::forward && slots_ && !slots_->values.empty())
+                ranges(out.back());
         }
         if (backwards) std::reverse(out.begin(), out.end());
     }
