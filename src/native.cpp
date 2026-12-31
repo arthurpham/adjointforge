@@ -17,7 +17,7 @@ static bool arithmetic(Op op) noexcept {
 // mode. Ignore loads, displacements, other operations and entry/exit code.
 // SSE2 and AVX2 instructions use at least four bytes, AVX-512 at least six.
 bool exceedsArithmeticBudget(const Program& p, Index lanes, Sweeps sweeps, Index bytes,
-                             bool compact) noexcept {
+                             const ReverseSlots* compact) noexcept {
     Index remaining = bytes / (lanes == 8 ? 6u : 4u);
     // The largest contribution is a multiplication of two active nodes.
     // Avoid the scan entirely on small and medium-sized graphs.
@@ -30,6 +30,8 @@ bool exceedsArithmeticBudget(const Program& p, Index lanes, Sweeps sweeps, Index
         const auto& n = p.nodes[i];
         if (!arithmetic(n.op)) continue;
         Index cost = 2; // primal arithmetic and its store
+        if (compact && !compact->values.empty() && i+1 < p.nodes.size() &&
+            compact->values[i] == compact->values[i+1]) --cost;
         if (n.active) {
             const bool product = n.op == Op::mul;
             const bool both = p.nodes[n.a].active && p.nodes[n.b].active;
@@ -160,6 +162,7 @@ class Encoder {
     // AVX arithmetic has a separate destination. Keep the incoming seed
     // and its successor resident until both parent updates have finished.
     Byte incoming_ = count, outgoing_ = count;
+    Byte temporary_ = count;
     bool incomingAddedZero_ = false, outgoingAddedZero_ = false;
     Index forwardTo_ = 0;
 
@@ -312,6 +315,7 @@ class Encoder {
     std::uint32_t prologue() {
         // Every entry is called independently with no live registers.
         cache_ = {};
+        temporary_ = count;
         tick_ = 0;
         // Align each indirect-call target. Include the CET landing instruction.
         while (used_ % 16) emit(0x90);
@@ -360,7 +364,12 @@ class Encoder {
         }
     }
 
-    void forward(Index i) {
+    bool sharedResult(Index i, Index end) const noexcept {
+        return slots_ && !slots_->values.empty() && i+1 < end &&
+               slots_->values[i] == slots_->values[i+1];
+    }
+
+    void forward(Index i, bool passOn) {
         const auto& n = p_.nodes[i];
         if (n.op == Op::constant) return;
         if (n.op == Op::fused) {
@@ -375,7 +384,10 @@ class Encoder {
             store(dest, values, i);
             return;
         }
-        const auto left = read(values, n.a);
+        // The previous result may be the right operand. Keep it
+        // resident until the left operand has been loaded.
+        const auto left = read(values, n.a, temporary_);
+        temporary_ = count;
         Byte result;
         switch (n.op) {
         case Op::unary: result = apply(bitXor, left, values, p_.nodes.size()); break;
@@ -385,7 +397,10 @@ class Encoder {
         case Op::div: result = apply(divide, left, values, n.b); break;
         default: throw std::logic_error("Invalid native operation");
         }
-        store(result, values, i);
+        if (passOn) {
+            temporary_ = result;
+            cache_[result] = {key(values, i), ++tick_};
+        } else store(result, values, i);
     }
 
     // A tangent and a pullback use the same local derivative. The forward
@@ -531,13 +546,17 @@ class Encoder {
     void ranges(Span& span) const {
         // Both classes of value have consecutive slots within a
         // region, even when a lane operation splits it into spans.
-        span.retainedCount = 0;
+        static_assert(ReverseSlots::region <= (std::numeric_limits<std::uint16_t>::max)());
         for (Index k = span.end; k-- > span.begin;) {
+            if (sharedResult(k, span.end)) continue;
             const auto id = slots_->values[k];
             if (id < slots_->firstTemporary) {
                 span.retained = id;
                 ++span.retainedCount;
-            } else span.temporaries = id;
+            } else {
+                span.temporaries = id;
+                ++span.temporaryCount;
+            }
         }
     }
 
@@ -574,7 +593,8 @@ class Encoder {
         const auto part = [&](Phase phase) {
             const auto offset = prologue();
             for (Index k = first; k < i; ++k)
-                if (schedule[k-first] == phase) forward(k);
+                if (schedule[k-first] == phase)
+                    forward(k, sharedResult(k, i) && schedule[k+1-first] == phase);
             epilogue();
             return offset;
         };
@@ -627,7 +647,7 @@ class Encoder {
                 }
             } else {
                 for (Index k = first; k < i; ++k) {
-                    if (sweep == Sweep::forward) forward(k);
+                    if (sweep == Sweep::forward) forward(k, sharedResult(k, i));
                     else tangent(k);
                 }
             }
@@ -654,7 +674,7 @@ public:
         // Divide before multiplying so the bound is also safe on Win32.
         if (p_.nodes.size() > (std::numeric_limits<std::int32_t>::max)() /
                               (lanes_ * sizeof(double)) / (tangents ? 2u : 1u)) return {};
-        if (exceedsArithmeticBudget(p_, lanes_, sweeps, maxBytes, slots_ != nullptr)) return {};
+        if (exceedsArithmeticBudget(p_, lanes_, sweeps, maxBytes, slots_)) return {};
         auto plan = std::make_shared<NativePlan>();
         // Reuse the root scan to estimate native volume. The estimates
         // cover common arithmetic chains and are only allocation hints.

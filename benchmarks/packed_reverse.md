@@ -31,8 +31,11 @@ Scalar tails reuse the packed buffers. The 8,195-node graph needs five packed ad
 [slot reuse](../docs/acceleration.md#packed-reverse-storage). Three slots
 hold input gradients. Two hold the incoming seed and the next intermediate.
 SSE2 keeps the 32,780-byte reverse map. AVX2 and AVX-512 use a second
-map for the forward pass. They retain the three inputs, 4,096 balances
-and 128 temporary products, for 4,227 primal vectors before JIT constants.
+map for the forward pass. They retain three inputs and 4,096 balances,
+for 4,099 primal vectors before JIT constants. Each product feeds only
+the next addition, so it shares the destination of the new balance.
+This saves 128 temporary vectors per worker, 4 KiB on AVX2 or 8 KiB on
+AVX-512, compared with reserving a full region of product slots.
 Add the shared maps once to the pool size. Scalar replay has no map.
 
 Run the same executable with `--sums` to replace each multiplication by

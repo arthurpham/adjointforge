@@ -62,11 +62,19 @@ and generated code share the schedule. A guarded block can still switch
 to checked reverse rules or retry individual rows.
 
 For at least 4,096 non-input nodes on AVX2 or AVX-512, plans with
-a reverse map can also reuse forward storage. Each region of 256 nodes
-has distinct temporary slots. Outputs, literals, values needed by the
-reverse sweep and dependencies crossing a region boundary stay live.
-Native regions finish their finiteness checks before reusing storage.
+a reverse map can also reuse forward storage across regions of 256 nodes.
+Outputs, literals, values read by the reverse sweep and dependencies
+crossing a region boundary stay live. For example, when multiplying an
+active value by a constant, only the constant is needed in reverse.
 The value buffer always leaves room for scalar recovery.
+
+Within a region, an intermediate used only by the next operation can
+share its destination if both operations are additions, subtractions,
+multiplications or negations. A nonfinite result stays nonfinite through
+these operations, including multiplication by zero. Checking the last
+value in the chain therefore covers every intermediate. Native code
+keeps the intermediate in a register when both operations execute in
+the same call. The interpreter checks each arithmetic result as usual.
 
 Each optional map uses four bytes per node. The planner keeps a map
 only when it saves more than that in one derivative workspace. Small graphs, scalar replay
@@ -250,9 +258,10 @@ four to eight independent active exponentials within one 256-node region.
 One native call computes their arguments. The SIMD kernel evaluates the
 exponentials with the requested math policy, then a second native call
 finishes the dependent arithmetic in graph order. A dependent exponential
-or another interpreted operation ends the group. Every intermediate stays
-in a distinct slot until checked, even when a reciprocal could hide an
-overflow. Reverse accumulation order and workspace sizes stay the same.
+or another interpreted operation ends the group. The compiler stores
+values needed across the two native calls, including a product whose
+only consumer adds an exponential. It checks all required slots before
+the next region can reuse them. Reverse accumulation order stays the same.
 The [discounted exposure benchmark](../benchmarks/packed_reverse.md#discounted-exposure)
 measures this path for one and four workers.
 

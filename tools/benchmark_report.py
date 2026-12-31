@@ -265,10 +265,11 @@ PROCESS_CASES = ("values", "reverse", "jvp", "hvp")
 PROCESS_TITLE = "Process peaks, nodes 131075, fresh processes"
 
 
-def projection_values(nodes):
-    # Three inputs, one balance per step and 128 temporary products
-    # in a 256-node region. The last balance is also the output.
-    return 3 + (nodes - 3)//2 + 128
+def projection_layouts(nodes):
+    # Three inputs and one balance per step. Older compact reports
+    # also reserved half a region for the intermediate products.
+    balances = 3 + (nodes - 3)//2
+    return balances, balances + 128
 
 
 def process_peaks(lines, sizes, target):
@@ -280,11 +281,14 @@ def process_peaks(lines, sizes, target):
     mapping = 4*nodes if width > 1 else 0
     # Older builds retain all primal vectors. Detect the layout once
     # and enforce it throughout the process table, including cold plans.
-    compact = width >= 4 and any(line.startswith(
-        f"values {target} 1 129 {8*width*projection_values(nodes)} {8*nodes} ") for line in lines)
-    values = projection_values(nodes) if compact else nodes
-    if compact:
-        mapping *= 2
+    values = nodes
+    if width >= 4:
+        for slots in projection_layouts(nodes):
+            start = f"values {target} 1 129 {8*width*slots} {8*nodes} "
+            if any(line.startswith(start) for line in lines):
+                values = slots
+                mapping *= 2
+                break
     # The uncompiled reverse sweep stores the three inputs plus two
     # intermediate seeds on SIMD. Scalar replay uses direct indexing.
     slots = dict(values=values, reverse=values + (5 if width > 1 else nodes),
@@ -400,9 +404,11 @@ def check_reverse_sizes(key, sizes, check_scratch):
     # unit and zero vectors follow the adjoints in generated code.
     nodes = 8195
     compact = width >= 4 and sizes.get(prefix + "map") == 8*nodes
-    values = projection_values(nodes) if compact else nodes
-    scratch = 16*nodes + 8*width*(values + 5 + 3*compiled)
-    check_scratch(key, {workers*scratch}, 16*nodes*workers if width else 0)
+    values = projection_layouts(nodes) if compact else (nodes,)
+    scratch = {workers*(16*nodes + 8*width*(v + 5 + 3*compiled)) for v in values}
+    require(sizes.get(prefix + "pool_4_scratch") == 4*sizes.get(prefix + "pool_1_scratch", 0),
+            "Inconsistent packed reverse pool sizes")
+    check_scratch(key, scratch, 16*nodes*workers if width else 0)
     require(sizes.get(prefix + "map") == (8*nodes if compact else 4*nodes if width else 0) and
             (sizes.get(prefix + "native_code") != 0) == compiled,
             "Incorrect packed reverse storage")
