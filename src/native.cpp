@@ -269,7 +269,11 @@ class Encoder {
         // the left input. Load a missing right input with MOVUPD and never
         // evict the left register while doing so. AVX can use memory directly.
         const auto right = lanes_ == 2 ? read(base, slot, left, keep) : find(base, slot);
-        const auto dest = lanes_ == 2 || !cache_[left].key ? left : victim(keep);
+        // Forwarding selected this immediate consumer as the last
+        // reader. After the lookup, its temporary can be overwritten
+        // regardless of which operand used it, even if both did.
+        const auto dest = lanes_ == 2 || !cache_[left].key ? left :
+            (temporary_ != count ? temporary_ : victim(keep));
         if (right == count) memory(opcode, dest, base, slot, left);
         else registers(opcode, dest, right, left);
         if constexpr (consumeRight) {
@@ -303,8 +307,10 @@ class Encoder {
             return;
         }
         const auto old = read(adjoints, reset ? p_.nodes.size() + 1 : dest);
+        // The update consumes the previous sum. The seed has
+        // another logical name, even when physical slots are recycled.
+        if (!reset) cache_[old] = {};
         const auto result = apply(opcode, old, adjoints, source);
-        if (!reset || lanes_ == 2) cache_[old] = {};
         store(result, adjoints, dest, reset && opcode == plus);
     }
 
@@ -407,7 +413,6 @@ class Encoder {
         // The previous result may be the right operand. Keep it
         // resident until the left operand has been loaded.
         const auto left = read(values, n.a, temporary_);
-        temporary_ = count;
         Byte result;
         switch (n.op) {
         case Op::unary: result = apply(bitXor, left, values, p_.nodes.size()); break;
@@ -417,6 +422,7 @@ class Encoder {
         case Op::div: result = apply(divide, left, values, n.b); break;
         default: throw std::logic_error("Invalid native operation");
         }
+        temporary_ = count;
         if (passOn) {
             temporary_ = result;
             cache_[result] = {key(values, i), ++tick_};
@@ -458,7 +464,9 @@ class Encoder {
         if (!n.active || ((n.op == Op::sub || n.op == Op::div) && n.a == n.b)) return;
         const auto resets = slots_ ? slots_->resets(i) : 0u;
         auto scaled = [&](Index dest, Byte opcode, Index factor, bool reset) {
-            const auto term = apply(opcode, read(adjoints, offset + i), values, factor);
+            // The forwarded seed stays pinned for both products.
+            const auto seed = incoming_ != count ? incoming_ : read(adjoints, offset + i);
+            const auto term = apply(opcode, seed, values, factor);
             accumulate(offset + dest, term, reset);
         };
         if (n.op == Op::unary && n.unary != Unary::neg) {

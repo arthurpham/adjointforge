@@ -53,6 +53,9 @@ struct Sse2Ops {
         throw std::logic_error("Unknown comparison");
     }
 
+    static bool all(Comparison op, Vec x, Vec y) {
+        return _mm_movemask_pd(mask(op, x, y)) == 3;
+    }
     static Vec compare(Comparison op, Vec x, Vec y) {
         return _mm_and_pd(mask(op, x, y), splat(1.0));
     }

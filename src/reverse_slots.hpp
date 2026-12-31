@@ -32,6 +32,24 @@ struct ReverseSlots {
                (n.op == Op::unary && n.unary == Unary::neg);
     }
 
+    bool temporary(Index id) const noexcept {
+        return !values.empty() && values[id] >= firstTemporary;
+    }
+
+    // Ordinary exponentials differentiate using their output. A very
+    // negative argument may still be needed for a scaled pullback. Only
+    // release it if the same packed operations can reproduce it from
+    // permanent slots. Bound work across both branches of a reused DAG.
+    static bool recoverable(const Program& p, const std::vector<std::uint32_t>& map,
+                            Index id, unsigned& budget) noexcept {
+        if (id < p.inputs || map[id] == 1) return true;
+        const auto& n = p.nodes[id];
+        if (!budget || (!chain(n) && n.op != Op::div)) return false;
+        --budget;
+        return recoverable(p, map, n.a, budget) &&
+               (n.op == Op::unary || recoverable(p, map, n.b, budget));
+    }
+
     void prepareValues(const Program& p, Index lanes) {
         const Index size = p.nodes.size();
         if (entries.empty() || size - p.inputs < 4096 || lanes < 4) return;
@@ -69,6 +87,12 @@ struct ReverseSlots {
                 case Op::choose: map[n.a] = 1; continue;
                 case Op::unary:
                     if (n.unary == Unary::neg) continue;
+                    if (n.unary == Unary::exp) {
+                        map[i] = 1;
+                        unsigned budget = 16;
+                        if (!recoverable(p, map, n.a, budget)) map[n.a] = 1;
+                        continue;
+                    }
                     break;
                 default: break;
                 }
