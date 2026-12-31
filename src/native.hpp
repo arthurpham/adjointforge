@@ -35,7 +35,8 @@ struct NativePlan {
 enum class Sweeps { firstOrder, hvp, jvp };
 // A conservative early exit. A false result still requires the encoder's
 // exact limit checks. Internal so tests can also check small byte budgets.
-bool exceedsArithmeticBudget(const Program&, Index lanes, Sweeps, Index bytes) noexcept;
+bool exceedsArithmeticBudget(const Program&, Index lanes, Sweeps, Index bytes,
+                             bool compact = false) noexcept;
 std::shared_ptr<const NativePlan> compileNative(const Program& p, Index lanes,
                                                 Sweeps sweeps = Sweeps::firstOrder,
                                                 const ReverseSlots* slots = nullptr);

@@ -115,6 +115,34 @@ void bounds(Index lanes) {
     validate(Op::div, 2, false, 0, 0, 0);
 }
 
+void projection(Index lanes) {
+    Graph graph;
+    graph.inputs = 3;
+    auto balance = graph.append({Op::input, 0});
+    const auto growth = graph.append({Op::input, 1});
+    const auto payment = graph.append({Op::input, 2});
+    constexpr Index steps = 4096;
+    for (Index i = 0; i < steps; ++i) {
+        balance = graph.append({Op::mul, balance, growth});
+        balance = graph.append({Op::add, balance, payment});
+    }
+    const Program p(graph, {balance});
+    ReverseSlots layout;
+    layout.prepare(p, lanes);
+    layout.prepareValues(p, lanes);
+    const auto plan = compileNative(p, lanes, Sweeps::firstOrder, &layout);
+    check(plan && plan->reverse.size() == 2, "Missing projection pullback");
+    check(!exceedsArithmeticBudget(p, lanes, Sweeps::firstOrder, plan->bytes, true),
+          "Budget rejected the compact image");
+    if (lanes >= 4) {
+        // Two products and three additions in the steady state. Allow
+        // displacement bytes, the prologue and the final gradient stores.
+        const auto bytes = plan->bytes - plan->reverse.front().offset;
+        check(bytes <= steps * (lanes == 8 ? 39u : 29u),
+              "Repeated stores or zero additions in projection pullback");
+    }
+}
+
 void cancelled() {
     // At this length active products exceed the HVP budget. The same
     // number of cancelling differences must still get native code.
@@ -162,6 +190,7 @@ int main() {
             if (!verify(p, width, sweep)) return 77;
         bounds(width);
         packedRanges(width);
+        projection(width);
     }
     // A dense chain of active multiplications outgrows the initial
     // estimate. A much larger one must fall back as a whole at 16 MiB.

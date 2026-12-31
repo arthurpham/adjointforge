@@ -42,6 +42,14 @@ both equal the step count. The intermediate balances have no reverse
 readers, so the scalar recovery reserve sets the size of the packed
 value buffer. Use `--sums --smoke` for the same graph with 67 rows.
 
+Use `--mixed` to alternate operand order over 4,097 steps. Each group
+of four scenarios uses growth factors 1, −1, +0 and −0. At −1 a pair of
+steps restores the opening balance. At zero the last payment determines
+the balance and the previous payment determines its growth derivative.
+The driver checks all three derivatives and the balance against closed
+forms after every call. `--mixed --smoke` keeps the compact graph and
+uses 67 rows to exercise a scalar tail.
+
 These counters exclude input and result arrays, the graph, runtime and
 thread stacks. Generated code is listed separately before page rounding.
 Use the [peak memory benchmark](peak.md) to measure one configuration

@@ -155,6 +155,31 @@ void regionFailure(af::Backend backend, af::Compilation mode) {
         check(values[i] == 1 && gradient[2*i] == 1 && gradient[2*i+1] == 0, "Failed retry");
 }
 
+// Only the running input gradient overflows. A delayed store must reach
+// the final finiteness check before publishing any part of the block.
+void inputOverflow(af::Backend backend, af::Compilation mode) {
+    af::Recorder r;
+    auto b = r.input(), coupon = r.input(), weight = r.input();
+    for (Size k = 0; k < 512; ++k) b = b + coupon;
+    af::Accelerator plan(r.finalizeAndReset(b*weight), backend, mode);
+    auto w = plan.createWorkspace();
+    Vec inputs(3*rows), values(rows), gradient(inputs.size());
+    for (Size i = 0; i < rows; ++i) inputs[3*i+2] = 1.0;
+    constexpr Size bad = 11;
+    inputs[3*bad+2] = (std::numeric_limits<double>::max)();
+    bool failed = false;
+    try { plan.evaluate(w, inputs, rows, values, &gradient); }
+    catch (const std::overflow_error&) { failed = true; }
+    check(failed, "Lost overflow of a running input gradient");
+    for (Size i = 0; i < rows; ++i) {
+        if (i < bad) check(values[i] == 0 && gradient[3*i+1] == 512, "Wrong gradient prefix");
+        else check(std::isnan(values[i]) && std::isnan(gradient[3*i+1]), "Published invalid gradient");
+    }
+    inputs[3*bad+2] = 1.0;
+    plan.evaluate(w, inputs, rows, values, &gradient);
+    for (Size i = 0; i < rows; ++i) check(gradient[3*i+1] == 512, "Stale input after retry");
+}
+
 // An overflowing seed must reach a checked slot even after a long chain.
 // The first two operations have a zero derivative, despite active inputs.
 void hiddenOverflow(af::Backend backend, af::Compilation mode, bool quotient) {
@@ -192,6 +217,7 @@ int main() {
             regionFailure(target, mode);
             verify(raw, target, mode);
             verify(reduced, target, mode);
+            inputOverflow(target, mode);
             hiddenOverflow(target, mode, true);
             hiddenOverflow(target, mode, false);
         }

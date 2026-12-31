@@ -263,9 +263,16 @@ plans, consecutive arithmetic pullbacks can pass an intermediate seed
 directly through a register. The encoder protects both the incoming and
 outgoing seeds while updating the other parent. This requires a single
 final contribution to the adjacent node and a rule that propagates
-nonfinite seeds to a checked slot. Repeated parent updates, cancelled
-derivatives and region boundaries keep their stores. The register cache
-resets at every region boundary.
+nonfinite seeds to a checked slot. A repeated parent or cancellation
+prevents forwarding. Once both parent updates finish, the incoming register
+becomes available again. A copy into another freshly cleared slot can reuse
+the result of an earlier addition to positive zero, including its zero sign.
+
+Input adjoints occupy fixed slots throughout reverse execution. Compact AVX
+plans keep their running sums in registers until eviction or the end of
+the native region. They still add contributions in the original order and
+write every pending sum before the next region or final finiteness check.
+The register cache resets at every region boundary.
 
 Each native forward span records the contiguous retained and temporary
 slot ranges it writes. Replay checks every slot in both ranges before
@@ -278,7 +285,8 @@ checks whether the instructions required by addition, subtraction and
 multiplication already exceed 16 MiB. It accounts for active operands,
 cancelling differences and the requested sweeps. This lower bound can
 end compilation early. The exact limit still applies during encoding.
-The estimate allows for omitted stores. Forward regions still respect
+The estimate allows for omitted stores and redundant additions to zero.
+Forward regions still respect
 the temporary reuse boundaries even in a pure arithmetic chain.
 
 The encoder writes directly into a private, non-executable mapping.
