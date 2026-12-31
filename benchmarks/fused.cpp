@@ -24,7 +24,7 @@ double weight(std::size_t i) {
 
 // A polynomial regression proxy for a portfolio of long and short positions.
 // Each factor also interacts with its next neighbor, wrapping at the end.
-af::Function record() {
+af::Function record(bool repeated) {
     af::Recorder r;
     std::array<af::Scalar, factors> x;
     for (auto& level : x) level = r.input();
@@ -34,7 +34,13 @@ af::Function record() {
         auto leg = af::fma(v, v, v);
         for (double coefficient : {0.125, -1.25, -0.75, 0.25})
             leg = af::fma(leg, v, coefficient);
-        total = af::fma(weight(i), leg, total);
+        if (repeated) {
+            // Same polynomial, with both orders of a repeated addend.
+            const auto delta = weight(i) - 1.0;
+            total = total + (i%2 ? af::fma(delta, leg, leg) : af::fma(leg, delta, leg));
+        } else {
+            total = af::fma(weight(i), leg, total);
+        }
         total = af::fma(v, x[(i + 1) % factors], total);
     }
     return r.finalize(total);
@@ -71,8 +77,8 @@ void check(const Buffer& got, const Buffer& expected, const std::string& field) 
             throw std::runtime_error(field + " mismatch at element " + std::to_string(i));
 }
 
-void benchmark(std::size_t rows, std::size_t samples) {
-    const auto f = record();
+void benchmark(std::size_t rows, std::size_t samples, bool repeated) {
+    const auto f = record(repeated);
     Scenarios s(rows);
     std::mt19937 engine(991);
     auto draw = [&] { return static_cast<double>(engine() % 16385) / 8192.0 - 1.0; };
@@ -81,7 +87,8 @@ void benchmark(std::size_t rows, std::size_t samples) {
         s.direction[i] = 0.01 * draw();
     }
     for (std::size_t i = 0; i < rows; ++i) reference(s, i);
-    std::cout << "Regression portfolio, rows " << rows << ", inputs " << factors
+    std::cout << (repeated ? "Repeated addends" : "Regression portfolio")
+              << ", rows " << rows << ", inputs " << factors
               << ", nodes " << f.nodeCount() << ", samples " << samples
               << "\nRunner                 Operation    Lanes   Code bytes    ns/row   Checksum\n";
     Buffer y(rows), g(s.x.size()), t(rows), h(s.x.size()), times(samples);
@@ -146,10 +153,15 @@ void benchmark(std::size_t rows, std::size_t samples) {
 } // namespace
 
 int main(int argc, char** argv) {
-    const bool smoke = argc == 2 && std::string_view(argv[1]) == "--smoke";
-    if (argc != 1 && !smoke) {
-        std::cerr << "Usage: adjointforge_fused_benchmark [--smoke]\n";
-        return 2;
+    bool smoke = false, repeated = false;
+    for (int i = 1; i < argc; ++i) {
+        const std::string_view flag(argv[i]);
+        if (flag == "--smoke" && !smoke) smoke = true;
+        else if (flag == "--repeated" && !repeated) repeated = true;
+        else {
+            std::cerr << "Usage: adjointforge_fused_benchmark [--repeated] [--smoke]\n";
+            return 2;
+        }
     }
-    benchmark(smoke ? 67 : 2051, smoke ? 1 : 7);
+    benchmark(smoke ? 67 : 2051, smoke ? 1 : 7, repeated);
 }

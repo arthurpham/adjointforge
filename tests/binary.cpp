@@ -116,7 +116,18 @@ void fused() {
         near(t.evaluate(expr, {-0.5, 0.0, 0.0}).gradient[0], 1.0, "FMA cancellation");
     }
     constexpr double a = 1.0 + 0x1p-27, b = 1.0 - 0x1p-27;
-    near(t.evaluate(fma(x, y, z), {a, b, -1.0}).value, std::fma(a, b, -1.0), "fused rounding");
+    const auto op = fma(x, y, z);
+    auto exact = [&](double u, double v, double w, double expected) {
+        near(t.evaluate(op, {u, v, w}).value, expected, "fused rounding", 0.0);
+    };
+    exact(a, b, -1.0, -0x1p-54);
+    // The exact products lie halfway between doubles. A tiny addend
+    // changes the rounding, even if a wider intermediate loses it.
+    for (double sign : {1.0, -1.0}) {
+        exact(sign*a, 1.0 + 0x1p-26, 0.0, sign*0x1.0000006000000p0);
+        exact(sign*a, 1.0 + 0x1p-26, sign*0x1p-200, sign*0x1.0000006000001p0);
+        exact(sign*(a + 0x1p-26), 1.0 + 0x1p-26, -sign*0x1p-200, sign*0x1.000000a000001p0);
+    }
 }
 } // namespace
 

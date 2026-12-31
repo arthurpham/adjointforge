@@ -129,6 +129,36 @@ void repeated(af::Backend target, af::Compilation mode) {
     verify(r.finalize(scale*af::fma(b, a, a) + a), target, mode, cancel);
 }
 
+// The repeated factor is also the seed. The legacy MinGW runtime loses
+// a bit here. Check both operand orders in full blocks and tails.
+void seeded(af::Backend target, af::Compilation mode) {
+    af::Recorder r;
+    const auto a = r.input(), b = r.input();
+    Batch s(2);
+    Buffer seeds(rows);
+    for (std::size_t i = 0; i < rows; ++i) {
+        const auto sign = i%2 ? -1.0 : 1.0;
+        const auto j = 2*i;
+        seeds[i] = s.d[j] = s.x[j] = sign*0x1.9c8c7469056ebp0;
+        s.x[j+1] = 0.3125;
+        s.values[i] = s.tangents[i] = sign*0x1.0ebc2c64eb90ap1;
+        s.gradients[j] = 1.3125;
+        s.gradients[j+1] = s.products[j+1] = s.x[j];
+    }
+    for (auto expr : {af::fma(a, b, a), af::fma(b, a, a)}) {
+        const auto f = r.finalize(expr);
+        verify(f, target, mode, s);
+        const af::Accelerator plan(f, target, mode);
+        auto work = plan.createWorkspace();
+        Buffer prices(rows, missing), g(s.x.size(), missing);
+        plan.evaluateVjp(work, s.x, rows, prices, seeds, g);
+        exact(prices, s.values, "Seeded fused value");
+        for (std::size_t i = 0; i < rows; ++i)
+            if (g[2*i] != s.values[i] || g[2*i+1] != 0x1.4c6a31e0c8a4cp1)
+                throw std::runtime_error("Seeded fused gradient");
+    }
+}
+
 template<class Call>
 void fails(Call call, Buffer& y, Buffer* g = nullptr, Buffer* t = nullptr, Buffer* h = nullptr) {
     for (auto* buf : {&y, g, t, h})
@@ -209,6 +239,7 @@ int main() {
         for (auto mode : {af::Compilation::interpret, af::Compilation::jit}) {
             singleRounding(target, mode);
             repeated(target, mode);
+            seeded(target, mode);
             overflow(target, mode);
         }
     }

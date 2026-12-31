@@ -147,9 +147,23 @@ inline void packedPullback(const Block& block, double* adj, Index i, bool native
         return;
     }
     case Op::fused:
-        // A repeated addend needs the scalar rule that combines the
-        // partials first, even when one of the products would overflow.
-        if (a == n.c || b == n.c) break;
+        // Combine repeated partials before adding the old adjoint. A
+        // separately rounded product could overflow or lose cancellation.
+        if (a == n.c && b == n.c) {
+            const auto x = read(a);
+            add(a, Ops::mul(d, Ops::add(Ops::add(x, x), Ops::splat(1.0))));
+            return;
+        }
+        if (a == n.c || b == n.c) {
+            if constexpr (width > 2) {
+                if (Ops::hasFma()) {
+                    add(a, a == n.c ? Ops::fused(d, read(b), d) : Ops::mul(d, read(b)));
+                    add(b, b == n.c ? Ops::fused(d, read(a), d) : Ops::mul(d, read(a)));
+                    return;
+                }
+            }
+            break;
+        }
         add(a, Ops::mul(d, read(b)));
         add(b, Ops::mul(d, read(a)));
         add(n.c, d);

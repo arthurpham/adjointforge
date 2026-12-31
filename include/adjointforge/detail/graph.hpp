@@ -2,6 +2,7 @@
 
 #include "binary.hpp"
 #include "custom.hpp"
+#include "fused.hpp"
 #include "unary.hpp"
 #include <algorithm>
 #include <cmath>
@@ -77,7 +78,7 @@ inline double compute(const Node& n, double a, double b, double c, bool exponent
     case Op::custom: return n.rule->value(a, b);
     case Op::compare: return compare(n.comparison, a, b);
     case Op::choose: return a != 0.0 ? b : c;
-    case Op::fused: return std::fma(a, b, c);
+    case Op::fused: return fusedMultiplyAdd(a, b, c);
     case Op::binary: return binaryValue(n.binary, a, b, exponentActive);
     case Op::add: return a + b;
     case Op::sub: return a - b;
