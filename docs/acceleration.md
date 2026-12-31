@@ -245,6 +245,17 @@ reverse sweep for that block runs in the SIMD interpreter, where a scaled
 formula can recover a derivative even if the exponential underflowed to zero.
 Subsequent blocks can use compiled code again.
 
+On compact first-order AVX2 and AVX-512 plans, the compiler groups
+four to eight independent active exponentials within one 256-node region.
+One native call computes their arguments. The SIMD kernel evaluates the
+exponentials with the requested math policy, then a second native call
+finishes the dependent arithmetic in graph order. A dependent exponential
+or another interpreted operation ends the group. Every intermediate stays
+in a distinct slot until checked, even when a reciprocal could hide an
+overflow. Reverse accumulation order and workspace sizes stay the same.
+The [discounted exposure benchmark](../benchmarks/packed_reverse.md#discounted-exposure)
+measures this path for one and four workers.
+
 `compiled()` means at least one region was emitted. `codeBytes()` includes
 padding and excludes workspace and page rounding. Keep the accelerator alive
 across batches to amortize setup. Copies share the plan and its code pages.

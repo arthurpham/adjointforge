@@ -12,6 +12,7 @@ the following workloads with independent checks.
 | [Insurance projection](compact.md) | Microseconds per scenario for values, JVP, gradient, HVP, Jacobian or Hessian | Ordinary replay of the same operation |
 | [Worker dispatch](workers.md) | Microseconds per call for short batches, skewed costs and small group sums | One worker for the same case |
 | [Packed reverse](packed_reverse.md) | Milliseconds and scratch for 4,096 balances and all input gradients | One worker on the same backend |
+| [Discounted exposure](packed_reverse.md#discounted-exposure) | Milliseconds, code, maps and reduction scratch for 8,195 scenarios in five or eight groups | One worker with the same group count, backend and math mode |
 | [Loop reduction](reduction.md) | Milliseconds and scratch for 32,768 scenarios | Tiled batches on the same backend |
 | [Compact aggregation](aggregation.md) | Milliseconds, scratch and code for 16,384 scenarios | Manual compact aggregation on the same backend for the compact cases |
 | [Repeated payment block](../docs/repeated.md) | Milliseconds for eight scenarios of 262,144 steps | Interpreted block on the same backend |

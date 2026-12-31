@@ -325,6 +325,8 @@ if(ADJOINTFORGE_BUILD_BENCHMARKS)
             target_link_libraries(adjointforge_peak_benchmark PRIVATE psapi)
             target_link_libraries(adjointforge_finance_benchmark PRIVATE psapi)
         endif()
+        add_executable(adjointforge_discount_exposure_benchmark benchmarks/discount_exposure.cpp)
+        target_link_libraries(adjointforge_discount_exposure_benchmark PRIVATE AdjointForge::Acceleration)
         add_executable(adjointforge_packed_exposure_benchmark benchmarks/packed_exposure.cpp)
         target_link_libraries(adjointforge_packed_exposure_benchmark PRIVATE AdjointForge::Acceleration)
         add_executable(adjointforge_packed_reverse_benchmark benchmarks/packed_reverse.cpp)
@@ -366,6 +368,8 @@ if(ADJOINTFORGE_BUILD_BENCHMARKS)
             foreach(operation IN ITEMS values reverse jvp hvp compile ramp)
                 add_test(NAME peak_${operation}_validation COMMAND adjointforge_peak_benchmark ${operation} 4 --smoke)
             endforeach()
+            add_test(NAME discount_exposure_validation COMMAND adjointforge_discount_exposure_benchmark --smoke)
+            add_test(NAME uneven_exposure_validation COMMAND adjointforge_discount_exposure_benchmark --uneven --smoke)
             add_test(NAME packed_exposure_validation COMMAND adjointforge_packed_exposure_benchmark --smoke)
             add_test(NAME packed_sums_validation COMMAND adjointforge_packed_reverse_benchmark --sums --smoke)
             add_test(NAME packed_mixed_validation COMMAND adjointforge_packed_reverse_benchmark --mixed --smoke)
@@ -437,6 +441,8 @@ if(ADJOINTFORGE_BUILD_BENCHMARKS)
             COMMAND adjointforge_peak_benchmark compile 4
             COMMAND ${CMAKE_COMMAND} -E echo "End process peaks"
             COMMAND adjointforge_packed_reverse_benchmark
+            COMMAND adjointforge_discount_exposure_benchmark
+            COMMAND adjointforge_discount_exposure_benchmark --uneven
             COMMAND adjointforge_aggregation_benchmark
             COMMAND adjointforge_reduction_benchmark
             COMMAND adjointforge_repeated --benchmark --interpret
@@ -452,6 +458,7 @@ if(ADJOINTFORGE_BUILD_BENCHMARKS)
                     adjointforge_sparse_benchmark adjointforge_parallel_sparse_benchmark
                     adjointforge_preparation_benchmark adjointforge_compact_benchmark
                     adjointforge_workers_benchmark adjointforge_packed_reverse_benchmark
+                    adjointforge_discount_exposure_benchmark
                     adjointforge_peak_benchmark adjointforge_finance_benchmark
                     adjointforge_aggregation_benchmark adjointforge_reduction_benchmark
                     adjointforge_repeated adjointforge_custom_benchmark

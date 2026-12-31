@@ -309,9 +309,13 @@ class Encoder {
         return apply(plus, twice, adjoints, p_.nodes.size());
     }
 
-    void prologue() {
+    std::uint32_t prologue() {
+        // Every entry is called independently with no live registers.
+        cache_ = {};
+        tick_ = 0;
         // Align each indirect-call target. Include the CET landing instruction.
         while (used_ % 16) emit(0x90);
+        const auto offset = static_cast<std::uint32_t>(used_);
 #if defined(_M_IX86) || defined(__i386__)
         emit(0xf3, 0x0f, 0x1e, 0xfb);
         // Win32 cdecl stack arguments into caller-saved ECX and EDX.
@@ -319,6 +323,12 @@ class Encoder {
 #else
         emit(0xf3, 0x0f, 0x1e, 0xfa);
 #endif
+        return offset;
+    }
+
+    void epilogue() {
+        if (lanes_ != 2) emit(0xc5, 0xf8, 0x77, 0xc3); // VZEROUPPER, RET
+        else emit(0xc3);
     }
 
     enum class Sweep { forward, reverse, tangent, curvature };
@@ -518,7 +528,65 @@ class Encoder {
         update(n.b, n.a);
     }
 
-    void spans(std::vector<Span>& out, Sweep sweep, bool arithmeticOnly) {
+    void ranges(Span& span) const {
+        // Both classes of value have consecutive slots within a
+        // region, even when a lane operation splits it into spans.
+        span.retainedCount = 0;
+        for (Index k = span.end; k-- > span.begin;) {
+            const auto id = slots_->values[k];
+            if (id < slots_->firstTemporary) {
+                span.retained = id;
+                ++span.retainedCount;
+            } else span.temporaries = id;
+        }
+    }
+
+    // Only native operations may move across exp. Stop at an interpreter
+    // boundary, a temporary reuse boundary or a dependent exponential.
+    Index batchExponentials(NativePlan& plan, Index first, Index limit) {
+        enum Phase : Byte { early, exponential, late };
+        std::array<Phase, ReverseSlots::region> schedule;
+        ExpBatch batch;
+        bool haveEarly = false, haveLate = false;
+        Index i = first;
+        for (; i < limit; ++i) {
+            const auto& n = p_.nodes[i];
+            const bool exp = n.op == Op::unary && n.unary == Unary::exp && n.active;
+            if (!exp && !supported(n, Sweep::forward)) break;
+            bool dependent = false;
+            Program::operands(n, [&](Index id) {
+                if (id >= first && schedule[id-first] != early) dependent = true;
+            });
+            if (exp) {
+                if (dependent || batch.count == ExpBatch::capacity) break;
+                schedule[i-first] = exponential;
+                batch.slots[batch.count++] = {slots_->values[n.a], slots_->values[i]};
+            } else {
+                schedule[i-first] = dependent ? late : early;
+                // Constants are already present in the workspace.
+                if (n.op != Op::constant) {
+                    if (dependent) haveLate = true;
+                    else haveEarly = true;
+                }
+            }
+        }
+        if (batch.count < ExpBatch::minimum || !haveEarly || !haveLate) return first;
+        const auto part = [&](Phase phase) {
+            const auto offset = prologue();
+            for (Index k = first; k < i; ++k)
+                if (schedule[k-first] == phase) forward(k);
+            epilogue();
+            return offset;
+        };
+        auto& span = plan.forward.emplace_back(first, i, part(early), nullptr);
+        ranges(span);
+        batch.begin = span.begin;
+        batch.offset = part(late);
+        plan.exponentials.push_back(batch);
+        return i;
+    }
+
+    void spans(std::vector<Span>& out, Sweep sweep, bool arithmeticOnly, NativePlan* batches = nullptr) {
         const bool backwards = sweep == Sweep::reverse || sweep == Sweep::curvature;
         for (Index i = p_.inputs; i < p_.nodes.size();) {
             const Index first = i;
@@ -527,6 +595,10 @@ class Encoder {
                 // Check all temporary results before the next region reuses them.
                 const Index left = ReverseSlots::region - (i - p_.inputs) % ReverseSlots::region;
                 limit = (std::min)(limit, i + left);
+                if (batches) {
+                    i = batchExponentials(*batches, first, limit);
+                    if (i != first) continue;
+                }
             }
             if (arithmeticOnly) {
                 i = limit;
@@ -535,13 +607,8 @@ class Encoder {
                 do { ++i; } while (i < limit && supported(p_.nodes[i], sweep));
             }
             const Index start = used_;
-            prologue();
-            const Index offset = (start + 15u) & ~Index{15};
+            const auto offset = prologue();
             const Index body = used_;
-            // Each region is called independently, with no live registers
-            // promised by either calling convention.
-            cache_ = {};
-            tick_ = 0;
             if (backwards) {
                 for (Index k = i; k-- > first;) {
                     if (sweep == Sweep::reverse) {
@@ -570,22 +637,9 @@ class Encoder {
                 used_ = start;
                 continue;
             }
-            if (lanes_ != 2) emit(0xc5, 0xf8, 0x77, 0xc3); // VZEROUPPER, RET
-            else emit(0xc3);
+            epilogue();
             out.emplace_back(first, i, offset, nullptr);
-            if (sweep == Sweep::forward && slots_ && !slots_->values.empty()) {
-                // Both classes of value have consecutive slots within a
-                // region, even when a lane operation splits it into spans.
-                auto& span = out.back();
-                span.retainedCount = 0;
-                for (Index k = i; k-- > first;) {
-                    const auto id = slots_->values[k];
-                    if (id < slots_->firstTemporary) {
-                        span.retained = id;
-                        ++span.retainedCount;
-                    } else span.temporaries = id;
-                }
-            }
+            if (sweep == Sweep::forward && slots_ && !slots_->values.empty()) ranges(out.back());
         }
         if (backwards) std::reverse(out.begin(), out.end());
     }
@@ -604,7 +658,7 @@ public:
         auto plan = std::make_shared<NativePlan>();
         // Reuse the root scan to estimate native volume. The estimates
         // cover common arithmetic chains and are only allocation hints.
-        Index candidates = 0;
+        Index candidates = 0, exponentials = 0;
         bool arithmeticOnly = true;
         for (Index i = p_.inputs; i < p_.nodes.size(); ++i) {
             const auto& n = p_.nodes[i];
@@ -616,6 +670,7 @@ public:
             arithmeticOnly = false;
             if (n.active && n.op == Op::unary && n.unary == Unary::sqrt)
                 plan->roots.push_back(i);
+            if (n.active && n.op == Op::unary && n.unary == Unary::exp) ++exponentials;
             if (supported(n, Sweep::forward) ||
                 supported(n, sweeps == Sweeps::jvp ? Sweep::tangent : Sweep::reverse)) ++candidates;
         }
@@ -625,7 +680,8 @@ public:
         storage_ = std::make_shared<CodeMemory>();
         grow(start, candidates > (maxBytes-start)/perNode ? maxBytes : start + candidates*perNode);
         used_ = start;
-        spans(plan->forward, Sweep::forward, arithmeticOnly);
+        spans(plan->forward, Sweep::forward, arithmeticOnly,
+              exponentials >= ExpBatch::minimum ? plan.get() : nullptr);
         if (sweeps != Sweeps::jvp) spans(plan->reverse, Sweep::reverse, arithmeticOnly);
         if (tangents) spans(plan->tangent, Sweep::tangent, arithmeticOnly);
         if (sweeps == Sweeps::hvp) spans(plan->curvature, Sweep::curvature, arithmeticOnly);
@@ -634,13 +690,15 @@ public:
         plan->storage = std::move(storage_);
         const auto* base = plan->storage->data();
         plan->bytes = used_;
+        const auto entry = [&](Index offset) {
+            return reinterpret_cast<Region>(reinterpret_cast<std::uintptr_t>(base + offset));
+        };
+        for (auto& batch : plan->exponentials) batch.finish = entry(batch.offset);
         for (auto* ranges : {&plan->forward, &plan->reverse, &plan->tangent, &plan->curvature}) {
             if (!tangents && ranges == &plan->tangent) continue;
             if (sweeps != Sweeps::hvp && ranges == &plan->curvature) continue;
             if (sweeps == Sweeps::jvp && ranges == &plan->reverse) continue;
-            for (auto& range : *ranges)
-                range.run = reinterpret_cast<Region>(
-                    reinterpret_cast<std::uintptr_t>(base + range.offset));
+            for (auto& range : *ranges) range.run = entry(range.offset);
             ranges->push_back({p_.nodes.size(), 0, 0, nullptr}); // sentinel
         }
         return plan;

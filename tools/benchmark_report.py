@@ -358,6 +358,38 @@ def packed_reverse(lines, times, sizes, target):
     require(not next(rows, "").partition(" ")[0].isdigit(), "Unexpected reverse row")
 
 
+def discount_exposure(lines, times, sizes, target):
+    for groups in (8, 5):
+        prefix = f"Discount exposure, groups {groups},"
+        rows = table(lines, prefix, rf"{prefix} paths 8195, nodes 7031, samples {SAMPLES}",
+                     "Math Engine Backend Workers Groups Paths Nodes Code_bytes Map_bytes Workspace_bytes Median_ms")
+        for policy in ("Standard", "Vector"):
+            for workers in (1, 4):
+                mode, code, mapping, scratch, elapsed = row(
+                    rows, rf"{policy} (JIT|interpreted) {target} {workers} {groups} 8195 7031 (\d+) (\d+) (\d+) (\S+)")
+                key = f"discount/{target}/{mode}/{groups}/{policy.lower()}/"
+                for label, value in (("native_code", code), ("map", mapping)):
+                    require(sizes.setdefault(key + label, int(value)) == int(value),
+                            f"Worker count changed {label}")
+                sizes[key + f"pool_{workers}_scratch"] = int(scratch)
+                times[key + f"pool_{workers}_ms"], = numbers([elapsed])
+        require(next(rows, "").partition(" ")[0] not in ("Standard", "Vector"), "Unexpected exposure row")
+
+
+def check_discount_sizes(key, sizes):
+    _, backend, mode, groups, _, _ = key.split("/")
+    prefix = key.rsplit("/", 1)[0] + "/"
+    mapping = 0 if backend == "scalar" else 7031 * (4 if backend == "SSE2" else 8)
+    require(sizes.get(prefix + "map") == mapping and
+            bool(sizes.get(prefix + "native_code")) == (mode == "JIT"), "Invalid exposure plan size")
+    # Each group and the final fold hold 33 statistics and four gradients.
+    shared = (int(groups) + 1) * (33 + 4) * 8
+    worker = sizes.get(prefix + "pool_1_scratch", 0) - shared
+    require(worker > 0 and worker % 8 == 0 and sizes.get(prefix + "pool_4_scratch") == shared + 4*worker,
+            "Incorrect exposure workspace scaling")
+    return {prefix + "map", prefix + "native_code", key[:-3] + "_scratch"}
+
+
 def check_reverse_sizes(key, sizes, check_scratch):
     _, backend, mode, label = key.split("/")
     prefix = key.rsplit("/", 1)[0] + "/"
@@ -739,6 +771,8 @@ def validate_sizes(times, sizes):
                     workspace += 16*width
                 check_scratch(key, {workspace}, 134*32 if width else 0)
     for key in times:
+        if key.startswith("discount/"):
+            expected.update(check_discount_sizes(key, sizes))
         if key.startswith("reverse/"):
             expected.update(check_reverse_sizes(key, sizes, check_scratch))
         if key.startswith("aggregation/"):
@@ -769,7 +803,7 @@ def validate_sizes(times, sizes):
     require(expected == sizes.keys(), "Missing or unexpected byte counts")
     for key, value in sizes.items():
         optional = ((key.startswith("finance/") and key.endswith(("_map", "_code"))) or
-                    (key.startswith("reverse/") and key.endswith(("_code", "/map"))) or
+                    (key.startswith(("reverse/", "discount/")) and key.endswith(("_code", "/map"))) or
                     (key.startswith(("calls/", "aggregation/")) and key.endswith("_code")) or
                     key in ("preparation/saveinto_peak", BUDGET + "product_code"))
         require(type(value) is int and value >= (0 if optional else 1), f"Invalid byte count for {key}")
@@ -798,7 +832,7 @@ def reference_key(key):
         return key.rsplit("/", 1)[0] + "/ordinary_us"
     if key.startswith("workers/"):
         return key.rsplit("/", 1)[0] + "/pool_1_us"
-    if key.startswith("reverse/"):
+    if key.startswith(("reverse/", "discount/")):
         return key.rsplit("/", 1)[0] + "/pool_1_ms"
     if key.startswith("aggregation/"):
         return None if key.endswith("/expanded_ms") else key.rsplit("/", 1)[0] + "/manual_ms"
@@ -884,6 +918,8 @@ def parse_log(text, require_extended=False):
         finance(lines, times, sizes, backends[-1] if backends else "scalar")
     if require_extended or any(s.startswith("Process peaks,") for s in lines):
         process_peaks(lines, sizes, backends[-1] if backends else "scalar")
+    if require_extended or any(s.startswith("Discount exposure,") for s in lines):
+        discount_exposure(lines, times, sizes, backends[-1] if backends else "scalar")
     if require_extended or any(s.startswith("Packed reverse,") for s in lines):
         packed_reverse(lines, times, sizes, backends[-1] if backends else "scalar")
     if require_extended or any(s.startswith("Compact aggregation,") for s in lines):
@@ -932,6 +968,12 @@ def speedups(times):
     if any(key.startswith("workers/") for key in times):
         mode = "JIT" if backends and f"workers/{target}/JIT/groups/pool_1_us" in times else "interpreted"
         expected.update(worker_times(target, mode))
+    if any(key.startswith("discount/") for key in times):
+        for groups in (8, 5):
+            for policy in ("standard", "vector"):
+                suffix = f"{groups}/{policy}/pool_"
+                mode = "JIT" if backends and f"discount/{target}/JIT/{suffix}1_ms" in times else "interpreted"
+                expected.update(f"discount/{target}/{mode}/{suffix}{k}_ms" for k in (1, 4))
     if any(key.startswith("reverse/") for key in times):
         mode = "JIT" if backends and f"reverse/{target}/JIT/pool_1_ms" in times else "interpreted"
         expected.update(f"reverse/{target}/{mode}/pool_{k}_ms" for k in (1, 4))
