@@ -323,6 +323,13 @@ the register holding the previous sum. The read-only positive zero used
 by first contributions stays separate. The register cache resets at
 every region boundary.
 
+In compact reverse sweeps, a native region can span comparisons and
+selections between two passive values. Fixed threshold reports use this
+case. The forward sweep still evaluates each comparison. The reverse
+sweep sends no contribution to its condition and keeps the indicator
+seed visible to the final finiteness check. A selection with an active
+branch still uses the checked rule for that branch.
+
 Each native forward span records the contiguous retained and temporary
 slot ranges it writes. Replay checks every slot in both ranges before
 reuse, without looking up individual node IDs. The [packed exposure

@@ -206,6 +206,42 @@ void inputOverflow(af::Backend backend, af::Compilation mode) {
     for (Size i = 0; i < rows; ++i) check(gradient[3*i+1] == 512, "Stale input after retry");
 }
 
+// Both alternatives of each indicator are constants. The adjoint of
+// the sum can still overflow even with no derivative of either branch.
+void reportFailure(af::Backend backend, af::Compilation mode) {
+    af::Recorder r;
+    const auto x = r.input(), y = r.input();
+    auto marks = af::select(x > 0.0, 1.0, 0.0);
+    for (Size k = 1; k < 128; ++k)
+        marks += af::select(x > static_cast<double>(k), 1.0, 0.0);
+    const auto twice = marks + marks;
+    const auto price = af::select(x > 1.0, x, -x);
+    const auto f = r.finalizeAndReset({twice*y + price, marks, price});
+    const af::Accelerator plan(f, backend, mode);
+    auto w = plan.createWorkspace();
+    Vec inputs(2*rows, -1.0), values(3*rows), gradient(inputs.size());
+    const Size bad = 11;
+    inputs[2*bad+1] = (std::numeric_limits<double>::max)();
+    bool failed = false;
+    try { plan.evaluate(w, inputs, rows, values, &gradient); }
+    catch (const std::overflow_error&) { failed = true; }
+    check(failed, "Lost nonfinite reporting seed");
+    for (Size i = 0; i < rows; ++i) {
+        if (i < bad) check(values[3*i] == 1 && gradient[2*i] == -1, "Wrong reporting prefix");
+        else check(std::isnan(values[3*i]) && std::isnan(gradient[2*i+1]), "Incomplete reporting suffix");
+        inputs[2*i] = i%2 ? 3.0 : -1.0;
+        inputs[2*i+1] = 2.0;
+    }
+    plan.evaluate(w, inputs, rows, values, &gradient);
+    for (Size i = 0; i < rows; ++i) {
+        const auto positive = i%2 != 0;
+        check(values[3*i] == (positive ? 15.0 : 1.0) && values[3*i+1] == (positive ? 3.0 : 0.0),
+              "Incorrect reporting threshold");
+        check(gradient[2*i] == (positive ? 1.0 : -1.0) && gradient[2*i+1] == (positive ? 6.0 : 0.0),
+              "Stale indicator seed or skipped active selection");
+    }
+}
+
 // An overflowing seed must reach a checked slot even after a long chain.
 // The first two operations have a zero derivative, despite active inputs.
 void hiddenOverflow(af::Backend backend, af::Compilation mode, bool quotient) {
@@ -248,6 +284,7 @@ int main() {
             verify(raw, target, mode);
             verify(reduced, target, mode);
             inputOverflow(target, mode);
+            reportFailure(target, mode);
             hiddenOverflow(target, mode, true);
             hiddenOverflow(target, mode, false);
         }

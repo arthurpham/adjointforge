@@ -461,7 +461,7 @@ class Encoder {
 
     void reverse(Index i, Index offset = 0) {
         const auto& n = p_.nodes[i];
-        if (!n.active || ((n.op == Op::sub || n.op == Op::div) && n.a == n.b)) return;
+        if (!n.active || ReverseSlots::noContributions(p_, n)) return;
         const auto resets = slots_ ? slots_->resets(i) : 0u;
         auto scaled = [&](Index dest, Byte opcode, Index factor, bool reset) {
             // The forwarded seed stays pinned for both products.
@@ -639,6 +639,12 @@ class Encoder {
 
     void spans(std::vector<Span>& out, Sweep sweep, bool arithmeticOnly, NativePlan* batches = nullptr) {
         const bool backwards = sweep == Sweep::reverse || sweep == Sweep::curvature;
+        const auto included = [&](const Node& n) {
+            // Fixed reporting thresholds take no instructions in reverse.
+            // A selection with an active branch stays in the interpreter.
+            return supported(n, sweep) ||
+                   (slots_ && sweep == Sweep::reverse && ReverseSlots::noContributions(p_, n));
+        };
         for (Index i = p_.inputs; i < p_.nodes.size();) {
             const Index first = i;
             Index limit = p_.nodes.size();
@@ -654,8 +660,8 @@ class Encoder {
             if (arithmeticOnly) {
                 i = limit;
             } else {
-                if (!supported(p_.nodes[i], sweep)) { ++i; continue; }
-                do { ++i; } while (i < limit && supported(p_.nodes[i], sweep));
+                if (!included(p_.nodes[i])) { ++i; continue; }
+                do { ++i; } while (i < limit && included(p_.nodes[i]));
             }
             const Index start = used_;
             const auto offset = prologue();
