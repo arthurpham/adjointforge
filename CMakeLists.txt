@@ -353,6 +353,7 @@ if(ADJOINTFORGE_BUILD_BENCHMARKS)
             set_tests_properties(finance_bad_workers finance_bad_method finance_bad_control finance_bad_flag
                 PROPERTIES WILL_FAIL TRUE)
             add_test(NAME jit_compile_validation COMMAND adjointforge_jit_compile_benchmark --smoke)
+            add_test(NAME jit_compile_sizes_validation COMMAND adjointforge_jit_compile_benchmark --sizes --smoke)
             add_test(NAME parallel_sparse_validation COMMAND adjointforge_parallel_sparse_benchmark --smoke)
             add_test(NAME vector_math_validation COMMAND adjointforge_vector_math_benchmark --smoke)
             add_test(NAME vector_math_wide_validation COMMAND adjointforge_vector_math_benchmark --wide --smoke)

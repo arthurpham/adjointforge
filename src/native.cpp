@@ -89,7 +89,11 @@ namespace {
 // The generated leaf functions use only volatile vector registers 0 to 5.
 // Inputs, literals and signs stay in data buffers. Only checked slot offsets
 // enter instructions. No external code, labels, relocations or calls.
-template<Index lanes_>
+//
+// Specialize AVX plans once per layout. Direct plans, including JVP
+// and HVP, have no shared slots, pending writes or pinned seeds.
+// SSE2 only maps adjoints and can use one encoder for both layouts.
+template<Index lanes_, bool compactAvx>
 class Encoder {
     using Byte = std::uint8_t;
     static constexpr Index maxBytes = CodeMemory::limit;
@@ -100,6 +104,8 @@ class Encoder {
     std::shared_ptr<CodeMemory> storage_;
     Byte* code_ = nullptr;
     Index used_ = 0, capacity_ = 0;
+
+    bool hasMap() const noexcept { return compactAvx || (lanes_ == 2 && slots_); }
 
     // First two pointer arguments under the Windows and System V ABIs.
 #if defined(_WIN32)
@@ -144,7 +150,7 @@ class Encoder {
     // On x64, R8..R11 are caller-saved in both ABIs. Use each as a
     // second base for a run of nearby ZMM operands. A signed disp8
     // spans 256 consecutive slots with the base at the midpoint.
-    static constexpr bool canRebase = lanes_ == 8 && sizeof(void*) == 8;
+    static constexpr bool canRebase = compactAvx && lanes_ == 8 && sizeof(void*) == 8;
     std::array<std::uint32_t, 4> bases_{};
     bool rebase_ = false;
     int savedBytes_ = 0;
@@ -180,9 +186,9 @@ class Encoder {
         // Cache keys remain logical node IDs. Translate only the memory
         // access so a later occupant never hits the previous register.
         // SSE2 uses direct primal addresses even with compact adjoints.
-        if (lanes_ != 2 && slots_ && base == values && !slots_->values.empty())
+        if (compactAvx && base == values && !slots_->values.empty())
             slot = slot == nodeCount_ ? slots_->valueCount : slots_->primal(slot);
-        if (slots_ && base == adjoints) {
+        if (hasMap() && base == adjoints) {
             slot = slot < nodeCount_ ? (*slots_)[slot] : slots_->count + (slot - nodeCount_);
         }
         const auto address = static_cast<Byte>((reg << 3) | base);
@@ -210,11 +216,13 @@ class Encoder {
         return static_cast<Stamp>((slot << 3) | base);
     }
 
-    // Keep the pending flag in the same word as the key.
+    // Only the compact AVX encoder uses the high bit. Direct and
+    // SSE2 lookups compare the entire key without unpacking it.
+    static constexpr Stamp pending = 1u << 31;
     struct Resident {
-        Stamp key : 31;
-        Stamp dirty : 1; // Pending adjoint write.
+        Stamp key;
         Stamp age;
+        Stamp logicalKey() const noexcept { return compactAvx ? key & ~pending : key; }
     };
     static constexpr Byte count = 6;
     std::array<Resident, count> cache_{};
@@ -228,7 +236,7 @@ class Encoder {
     Byte find(Byte base, Index slot) {
         const Stamp wanted = key(base, slot);
         for (Byte r = 0; r < count; ++r) {
-            if (cache_[r].key == wanted) {
+            if (cache_[r].logicalKey() == wanted) {
                 cache_[r].age = ++tick_;
                 return r;
             }
@@ -237,7 +245,7 @@ class Encoder {
     }
 
     void writeBack(Byte r) {
-        if (cache_[r].dirty) memory(0x11, r, adjoints, cache_[r].key >> 3);
+        if (cache_[r].key & pending) memory(0x11, r, adjoints, cache_[r].logicalKey() >> 3);
     }
 
     Byte victim(Byte pinned = count, Byte keep = count) {
@@ -245,14 +253,14 @@ class Encoder {
         Stamp age = (std::numeric_limits<Stamp>::max)();
         // The count sentinel sets one bit above the six candidates.
         auto reserved = (1u << pinned) | (1u << keep);
-        if constexpr (lanes_ != 2) reserved |= (1u << incoming_) | (1u << outgoing_);
+        if constexpr (compactAvx) reserved |= (1u << incoming_) | (1u << outgoing_);
         for (Byte r = 0; r < count; ++r) {
             if (cache_[r].age < age && !(reserved & (1u << r))) {
                 age = cache_[r].age;
                 oldest = r;
             }
         }
-        if constexpr (lanes_ != 2) writeBack(oldest);
+        if constexpr (compactAvx) writeBack(oldest);
         return oldest;
     }
 
@@ -261,36 +269,35 @@ class Encoder {
         if (r == count) {
             r = victim(pinned, keep);
             memory(0x10, r, base, slot);
-            cache_[r] = {key(base, slot), 0, ++tick_};
+            cache_[r] = {key(base, slot), ++tick_};
         }
         return r;
     }
 
     void store(Byte reg, Byte base, Index slot) {
-        if (forwardTo_ && base == adjoints && slot == forwardTo_) {
+        if (compactAvx && forwardTo_ && base == adjoints && slot == forwardTo_) {
             outgoing_ = reg;
-        } else if (lanes_ != 2 && slots_ && base == adjoints &&
+        } else if (compactAvx && base == adjoints &&
                    (slot < p_.inputs || forwardable(p_.nodes[slot]))) {
             // Eviction and span exit still publish every pending sum.
             // A later contribution can consume it without a round trip.
-            cache_[reg] = {key(base, slot), 1, ++tick_};
+            cache_[reg] = {key(base, slot) | pending, ++tick_};
             return;
         } else {
             memory(0x11, reg, base, slot);
         }
-        cache_[reg] = {key(base, slot), 0, ++tick_};
+        cache_[reg] = {key(base, slot), ++tick_};
     }
 
     void beginSeed(Index i, Index first) {
-        if (!slots_) return;
         forwardTo_ = nextSeed(p_, i, first);
         if (incoming_ != count) return;
         // A pending sum has reached its own pullback. Pin it until
         // both updates finish and retire its name in finishSeed before
         // another node can reuse its physical adjoint slot.
         const auto reg = find(adjoints, i);
-        if (reg != count && cache_[reg].dirty) {
-            cache_[reg].dirty = false;
+        if (reg != count && (cache_[reg].key & pending)) {
+            cache_[reg].key &= ~pending;
             incoming_ = reg;
         }
     }
@@ -301,7 +308,7 @@ class Encoder {
             // the next product need not evict a live running gradient.
             // A forwarded copy changes names only after the second read.
             if (incoming_ == outgoing_)
-                cache_[incoming_] = {key(adjoints, forwardTo_), 0, ++tick_};
+                cache_[incoming_] = {key(adjoints, forwardTo_), ++tick_};
             else
                 cache_[incoming_] = {};
         }
@@ -323,7 +330,7 @@ class Encoder {
         // reader. After the lookup, its temporary can be overwritten
         // regardless of which operand used it, even if both did.
         const auto dest = lanes_ == 2 || !cache_[left].key ? left :
-            (temporary_ != count ? temporary_ : victim(keep));
+            (compactAvx && temporary_ != count ? temporary_ : victim(keep));
         if (right == count) memory(opcode, dest, base, slot, left);
         else registers(opcode, dest, right, left);
         if constexpr (consumeRight) {
@@ -337,7 +344,7 @@ class Encoder {
     // located it as either the right or left operand of the arithmetic.
     // Preserve +0 arithmetic, including the sign of a first -0 term.
     void accumulate(Index dest, Byte term, bool reset = false) {
-        if (reset && lanes_ != 2) {
+        if (reset && compactAvx) {
             // Keep the read-only zero available for subsequent first writes.
             const auto zero = read(adjoints, nodeCount_ + 1, term);
             registers(plus, term, zero, term);
@@ -353,7 +360,8 @@ class Encoder {
         // start at +0 and addition or subtraction from such a sum cannot
         // produce -0 under round-to-nearest with gradual underflow.
         // Keep the first addition of every raw product, including -0.
-        if (reset && opcode == plus && incoming_ != count && forwardTo_ && dest == forwardTo_) {
+        if (compactAvx && reset && opcode == plus && incoming_ != count &&
+            forwardTo_ && dest == forwardTo_) {
             outgoing_ = incoming_;
             return;
         }
@@ -421,7 +429,7 @@ class Encoder {
             // Short regions seldom cover the LEA cost. On long sweeps
             // the four bases cover little of the working set. Near the
             // code limit leave room for a full trial, including alignment.
-            rebase_ = slots_ && !slots_->values.empty() && length >= 24 && length <= 4096 &&
+            rebase_ = !slots_->values.empty() && length >= 24 && length <= 4096 &&
                       length <= (maxBytes - used_) / 1024;
         }
         for (;;) {
@@ -478,7 +486,7 @@ class Encoder {
     }
 
     bool sharedResult(Index i, Index end) const noexcept {
-        return lanes_ != 2 && slots_ && !slots_->values.empty() && i+1 < end &&
+        return compactAvx && !slots_->values.empty() && i+1 < end &&
                slots_->values[i] == slots_->values[i+1];
     }
 
@@ -512,7 +520,7 @@ class Encoder {
         temporary_ = count;
         if (passOn) {
             temporary_ = result;
-            cache_[result] = {key(values, i), 0, ++tick_};
+            cache_[result] = {key(values, i), ++tick_};
         } else store(result, values, i);
     }
 
@@ -542,14 +550,14 @@ class Encoder {
         cache_[seed] = {};
         // This form overwrites its seed. Retire that name now so
         // finishSeed cannot discard a pending input sum in its place.
-        if (incoming_ == seed) incoming_ = count;
+        if (compactAvx && incoming_ == seed) incoming_ = count;
         return seed;
     }
 
     void reverse(Index i, Index offset = 0) {
         const auto& n = p_.nodes[i];
         if (!n.active || ReverseSlots::noContributions(p_, n)) return;
-        const auto resets = slots_ ? slots_->resets(i) : 0u;
+        const auto resets = hasMap() ? slots_->resets(i) : 0u;
         auto scaled = [&](Index dest, Byte opcode, Index factor, bool reset) {
             // The forwarded seed stays pinned for both products.
             const auto seed = incoming_ != count ? incoming_ : read(adjoints, offset + i);
@@ -729,12 +737,12 @@ class Encoder {
             // Fixed reporting thresholds take no instructions in reverse.
             // A selection with an active branch stays in the interpreter.
             return supported(n, sweep) ||
-                   (slots_ && sweep == Sweep::reverse && ReverseSlots::noContributions(p_, n));
+                   (hasMap() && sweep == Sweep::reverse && ReverseSlots::noContributions(p_, n));
         };
         for (Index i = p_.inputs; i < nodeCount_;) {
             const Index first = i;
             Index limit = nodeCount_;
-            if (lanes_ != 2 && sweep == Sweep::forward && slots_ && !slots_->values.empty()) {
+            if (compactAvx && sweep == Sweep::forward && !slots_->values.empty()) {
                 // Check all temporary results before the next region reuses them.
                 const Index left = ReverseSlots::region - (i - p_.inputs) % ReverseSlots::region;
                 limit = (std::min)(limit, i + left);
@@ -753,26 +761,26 @@ class Encoder {
                 if (backwards) {
                     for (Index k = i; k-- > first;) {
                         if (sweep == Sweep::reverse) {
-                            if constexpr (lanes_ != 2) {
+                            if constexpr (compactAvx) {
                                 if (p_.nodes[k].op == Op::constant) continue;
                                 beginSeed(k, first);
                             }
                             reverse(k);
-                            if constexpr (lanes_ != 2) finishSeed();
-                        } else curvature(k);
+                            if constexpr (compactAvx) finishSeed();
+                        } else if constexpr (!compactAvx) curvature(k);
                     }
                 } else {
                     for (Index k = first; k < i; ++k) {
                         if (sweep == Sweep::forward) forward(k, sharedResult(k, i));
-                        else tangent(k);
+                        else if constexpr (!compactAvx) tangent(k);
                     }
                 }
-                if (lanes_ != 2 && slots_ && sweep == Sweep::reverse)
+                if (compactAvx && sweep == Sweep::reverse)
                     for (Byte r = 0; r < count; ++r) writeBack(r);
             });
             if (!offset) continue;
             out.emplace_back(first, i, offset, nullptr);
-            if (lanes_ != 2 && sweep == Sweep::forward && slots_ && !slots_->values.empty())
+            if (compactAvx && sweep == Sweep::forward && !slots_->values.empty())
                 ranges(out.back());
         }
         if (backwards) std::reverse(out.begin(), out.end());
@@ -840,17 +848,27 @@ public:
     }
 };
 
+template<Index lanes>
+std::shared_ptr<const NativePlan> encode(const Program& p, Sweeps sweeps, const ReverseSlots* slots) {
+    if constexpr (lanes != 2) {
+        if (slots) return Encoder<lanes, true>(p, slots).build(Sweeps::firstOrder);
+    }
+    return Encoder<lanes, false>(p, slots).build(sweeps);
+}
+
 } // namespace
 
 std::shared_ptr<const NativePlan> compileNative(const Program& program, Index lanes, Sweeps sweeps,
                                                 const ReverseSlots* slots) {
+    // Directional sweeps address workspaces by node, without slot reuse.
+    if (slots && sweeps != Sweeps::firstOrder) return {};
     try {
         // Select the instruction format once per plan, outside the hot
         // emission path. The AVX2 FMA capability stays a runtime check.
         switch (lanes) {
-        case 2: return Encoder<2>(program, slots).build(sweeps);
-        case 4: return Encoder<4>(program, slots).build(sweeps);
-        case 8: return Encoder<8>(program, slots).build(sweeps);
+        case 2: return encode<2>(program, sweeps, slots);
+        case 4: return encode<4>(program, sweeps, slots);
+        case 8: return encode<8>(program, sweeps, slots);
         default: return {};
         }
     } catch (const std::bad_alloc&) {

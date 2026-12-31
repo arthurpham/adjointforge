@@ -315,8 +315,13 @@ compact reverse layout also reserves positive zero to start new sums
 when a slot is reused. The [volatility swap benchmark](../benchmarks/transforms.md)
 compares the two execution modes at each supported vector width.
 
-The compiler selects an encoder for the resolved SIMD width once per
-plan. AVX2 still checks for hardware FMA at runtime. Within each region
+The compiler selects an encoder once per plan. On AVX2 and AVX-512
+it uses the SIMD width and the presence of a reverse slot map. Direct
+plans, including JVP and HVP, skip the code for translating slots,
+pinning seeds and writing back pending adjoints during register
+eviction. SSE2 uses one encoder with optional adjoint mapping. The
+choice adds no data to the generated plan or its workspaces.
+AVX2 still checks for hardware FMA at runtime. Within each region
 the encoder tracks up to six recently used values or adjoints in volatile
 vector registers. When updating an adjoint, it uses the operand lookup
 to discard the previous copy. On compact first-order AVX2 and AVX-512

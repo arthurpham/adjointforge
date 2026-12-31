@@ -232,8 +232,7 @@ void budget(Index samples) {
     }
 }
 
-void run(bool smoke) {
-    const Index steps = smoke ? 129 : 8192, samples = smoke ? 1 : 7;
+void construction(Index steps, Index samples) {
     std::cout << "JIT construction, steps " << steps << ", samples " << samples
               << "\nModel Backend Sweep Nodes CodeBytes MedianUs NsPerNode\n";
     for (bool mixed : {false, true}) {
@@ -246,6 +245,11 @@ void run(bool smoke) {
             measure<af::HvpAccelerator>(f, target, mixed, "HVP", cases, samples);
         }
     }
+}
+
+void run(bool smoke) {
+    const Index steps = smoke ? 129 : 8192, samples = smoke ? 1 : 7;
+    construction(steps, samples);
     std::cout << "Shared JIT preparation, steps " << steps << ", samples " << samples
               << "\nModel Backend SeparateBytes SharedBytes SeparateUs SharedUs\n";
     for (bool mixed : {false, true}) {
@@ -259,7 +263,15 @@ void run(bool smoke) {
 } // namespace
 
 int main(int argc, char** argv) {
-    const bool smoke = argc == 2 && std::string_view(argv[1]) == "--smoke";
-    if (argc != 1 && !smoke) return 2;
-    run(smoke);
+    const bool sizes = argc > 1 && std::string_view(argv[1]) == "--sizes";
+    const int next = sizes ? 2 : 1;
+    const bool smoke = argc == next + 1 && std::string_view(argv[next]) == "--smoke";
+    if (argc != next && !smoke) {
+        std::cerr << "Usage: adjointforge_jit_compile_benchmark [--sizes] [--smoke]\n";
+        return 2;
+    }
+    if (sizes) {
+        // Direct, compact adjoints and two compact maps on AVX targets.
+        for (Index steps : {96u, 512u, 2049u}) construction(steps, smoke ? 1 : 7);
+    } else run(smoke);
 }
