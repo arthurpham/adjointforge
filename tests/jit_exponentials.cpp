@@ -81,6 +81,34 @@ bool layout(Index lanes) {
     return true;
 }
 
+// A literal between a weight and its exponential needs no reverse
+// instruction. The whole pullback can share one register schedule.
+void discounts(Index lanes) {
+    if (lanes < 4) return;
+    Graph graph;
+    graph.inputs = 2;
+    auto t = graph.append({Op::input, 0});
+    const auto x = graph.append({Op::input, 1});
+    constexpr Index steps = 1024;
+    for (Index i = 0; i < steps; ++i) {
+        t = graph.append({Op::unary, t, 0, 0.0, Unary::neg});
+        t = graph.append({Op::unary, t, 0, 0.0, Unary::exp});
+        const auto weight = graph.append({Op::constant, 0, 0, 0.1});
+        t = graph.append({Op::mul, weight, t});
+        t = graph.append({Op::add, t, x});
+    }
+    const Program p(graph, {t});
+    ReverseSlots slots;
+    slots.prepare(p, lanes);
+    slots.prepareValues(p, lanes);
+    const auto plan = compileNative(p, lanes, Sweeps::firstOrder, &slots);
+    check(plan && plan->reverse.size() == 2, "Fragmented discount pullback");
+    const auto bytes = plan->bytes - plan->reverse.front().offset;
+    check(bytes <= steps*(lanes == 8 ? 55u : 41u), "Repeated unary seed stores");
+    check(!exceedsArithmeticBudget(p, lanes, Sweeps::firstOrder, plan->bytes, &slots),
+          "Incorrect discount budget");
+}
+
 // Mix independently discounted terms with dependent exponentials and
 // interpreter boundaries. Keep a recoverable derivative on an underflow.
 af::Function model() {
@@ -165,6 +193,7 @@ int main() {
         if (!af::isAvailable(target)) continue;
         const Index width = target == af::Backend::sse2 ? 2 : target == af::Backend::avx2 ? 4 : 8;
         if (!layout(width)) return 77;
+        discounts(width);
         for (auto math : {af::MathMode::standard, af::MathMode::vectorExp, af::MathMode::vectorMath})
             prices(f, target, math);
         failure(target);

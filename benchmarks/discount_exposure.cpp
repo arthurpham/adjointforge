@@ -104,7 +104,9 @@ Result reference(Size paths) {
 
 int main(int argc, char** argv) {
     const bool uneven = argc > 1 && std::string_view(argv[1]) == "--uneven";
-    const auto first = uneven ? 2 : 1;
+    int first = uneven ? 2 : 1;
+    const bool sweep = argc > first && std::string_view(argv[first]) == "--sweep";
+    if (sweep) ++first;
     const bool smoke = argc == first + 1 && std::string_view(argv[first]) == "--smoke";
     if (argc != first && !smoke) return 2;
     const Size paths = smoke ? 137 : 8195, samples = smoke ? 1 : 7, groups = uneven ? 5 : 8;
@@ -122,7 +124,8 @@ int main(int argc, char** argv) {
     for (const auto math : {af::MathMode::standard, af::MathMode::vectorMath}) {
         const af::Accelerator plan(f, af::Backend::automatic, af::Compilation::jit, math);
         Result serial;
-        for (Size workers : {1, 4}) {
+        for (Size workers = 1; workers <= 4; ++workers) {
+            if (!sweep && workers != 1 && workers != 4) continue;
             af::LoopReducer reducer(plan, buckets, {groups, workers, 0}, reports);
             Result result;
             Buffer times;

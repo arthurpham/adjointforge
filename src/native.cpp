@@ -13,6 +13,26 @@ static bool arithmetic(Op op) noexcept {
     return op == Op::add || op == Op::sub || op == Op::mul;
 }
 
+static bool simplePullback(const Node& n) noexcept {
+    return arithmetic(n.op) || n.op == Op::div || n.op == Op::unary;
+}
+
+// Forward only the last contribution to a distinct active parent.
+// Preloaded literals emit no reverse instructions. All other nodes
+// stop the search, even if a later pullback also needs this seed.
+static Index nextSeed(const Program& p, Index i, Index first) noexcept {
+    const auto& n = p.nodes[i];
+    if (!simplePullback(n) || (n.op != Op::unary && n.a == n.b)) return 0;
+    while (i > first) {
+        const auto& parent = p.nodes[--i];
+        if (parent.op == Op::constant) continue;
+        if (n.a != i && (n.op == Op::unary || n.b != i)) return 0;
+        // A nonfinite seed must reach a checked slot.
+        return parent.active && simplePullback(parent) && ReverseSlots::propagates(parent) ? i : 0;
+    }
+    return 0;
+}
+
 // Count only mandatory instructions for operations emitted in every
 // mode. Ignore loads, displacements, other operations and entry/exit code.
 // SSE2 and AVX2 instructions use at least four bytes, AVX-512 at least six.
@@ -45,9 +65,9 @@ bool exceedsArithmeticBudget(const Program& p, Index lanes, Sweeps sweeps, Index
                 // intermediate can omit its store and a repeated +0.
                 if (n.a < p.inputs) --cost;
                 if (n.b < p.inputs) --cost;
-                if (i > p.inputs && (n.a == i-1 || n.b == i-1) && arithmetic(p.nodes[i-1].op)) {
+                if (const auto next = nextSeed(p, i, p.inputs)) {
                     --cost;
-                    if (n.op == Op::add || (n.op == Op::sub && n.a == i-1)) --cost;
+                    if (n.op == Op::add || (n.op == Op::sub && n.a == next)) --cost;
                 }
             }
             if (sweeps != Sweeps::firstOrder) cost += product && both ? 4u : 2u;
@@ -427,6 +447,9 @@ class Encoder {
         const auto seed = read(base, slot, factor);
         registers(n.unary == Unary::tan ? times : divide, seed, factor, seed);
         cache_[seed] = {};
+        // This form overwrites its seed. Retire that name now so
+        // finishSeed cannot discard a pending input sum in its place.
+        if (incoming_ == seed) incoming_ = count;
         return seed;
     }
 
@@ -633,13 +656,8 @@ class Encoder {
                 for (Index k = i; k-- > first;) {
                     if (sweep == Sweep::reverse) {
                         if constexpr (lanes_ != 2) {
-                            const auto& n = p_.nodes[k];
-                            // Only a distinct arithmetic parent can receive a
-                            // single final write here. Its next pullback must
-                            // propagate nonfinite seeds to a checked slot.
-                            forwardTo_ = slots_ && k > first && arithmetic(n.op) && n.a != n.b &&
-                                (n.a == k-1 || n.b == k-1) && arithmetic(p_.nodes[k-1].op) &&
-                                ReverseSlots::propagates(p_.nodes[k-1]) ? k-1 : 0;
+                            if (p_.nodes[k].op == Op::constant) continue;
+                            forwardTo_ = slots_ ? nextSeed(p_, k, first) : 0;
                         }
                         reverse(k);
                         if constexpr (lanes_ != 2) finishSeed();
