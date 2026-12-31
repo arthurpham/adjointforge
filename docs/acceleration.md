@@ -284,6 +284,13 @@ recover a contribution even if the exponential underflowed to zero.
 Compact plans can still run native reverse code outside the affected
 interval. Direct layouts use checked reverse execution for the block.
 
+The kernel walks native reverse spans in descending node order. It
+interprets each gap between spans in one loop, including any span that
+needs the scaled exponential rule. When the block runs entirely in
+the interpreter, that loop covers all non-input nodes. In both cases
+the order of slot resets, derivative checks and user callbacks is the
+same as in the original reverse sweep.
+
 On compact first-order AVX2 and AVX-512 plans, the compiler groups
 four to eight independent active exponentials within one 256-node region.
 One native call computes their arguments. The SIMD kernel evaluates the
