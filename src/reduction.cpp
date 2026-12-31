@@ -71,12 +71,54 @@ std::size_t Aggregation::addCumulativeCounts(std::size_t output, std::vector<dou
 
 namespace detail {
 
+// A small number of long groups can leave most of the pool waiting on
+// the last group. Let workers hand off a running sum at SIMD boundaries.
+// Only one worker owns a group at a time, so every addition and callback
+// within a group still happens in row order.
+struct GroupSlices {
+    static constexpr Index pieces = 16, capacity = 64;
+    std::mutex mutex;
+    std::array<std::uint8_t, capacity> progress{};
+    Index limit;
+    std::exception_ptr failure;
+
+    explicit GroupSlices(Index groups) : limit(groups) {}
+
+    bool claim(Index& group, Index& piece) {
+        std::lock_guard<std::mutex> lock(mutex);
+        // Publish the previous slice and its partials before selecting
+        // the least advanced available group. The sentinel also marks
+        // a finished group. No lock is held during evaluation.
+        if (group < limit) progress[group] = static_cast<std::uint8_t>(piece + 1);
+        piece = pieces;
+        for (Index g = 0; g < limit; ++g) {
+            if (progress[g] < piece) {
+                group = g;
+                piece = progress[g];
+            }
+        }
+        if (piece == pieces) return false;
+        progress[group] = pieces;
+        return true;
+    }
+
+    void fail(Index group) {
+        std::lock_guard<std::mutex> lock(mutex);
+        // Let earlier groups finish to preserve the first failing row.
+        if (group < limit) {
+            limit = group;
+            failure = std::current_exception();
+        }
+    }
+};
+
 struct ReductionJob {
     Index rows;
     ConstBufferView shared, varying;
     void* context;
     FillRows fill;
     double* partials;
+    GroupSlices* slices = nullptr;
 };
 
 struct ReductionScratch {
@@ -142,6 +184,15 @@ struct ReductionModel {
         const auto n = options.groups;
         const auto remainder = static_cast<std::uint64_t>(rows % n);
         return (rows / n) * group + static_cast<Index>((remainder * group) / n);
+    }
+
+    bool shareGroups(Index rows) const noexcept {
+        // With many groups the ordinary pool already has enough chunks.
+        // Amortize each handoff over at least eight large packed blocks.
+        return options.workers > 1 && options.groups > options.workers &&
+               options.groups <= GroupSlices::capacity && options.groups/options.workers < 8 &&
+               plan.width() > 1 && rows/options.groups/plan.width() >= 8*GroupSlices::pieces &&
+               plan.plan_->program.nodes.size() >= 1024;
     }
 
     void validate(const ReductionJob& job, ReductionResult result) const {
@@ -272,14 +323,22 @@ struct ReductionModel {
         // Small adjacent groups can share a cache line. Accumulate in
         // private storage and publish each completed group just once.
         std::array<double, 16> local;
-        for (Index g = begin; g < end; ++g) {
+        const auto run = [&](Index g, Index piece, Index pieces) {
             auto* partial = job.partials + g * stride;
             auto* total = options.workers > 1 && stride <= local.size() ? local.data() : partial;
-            std::fill_n(total, stride, 0.0);
+            if (!piece) std::fill_n(total, stride, 0.0);
+            else if (total != partial) std::copy_n(partial, stride, total);
             reduction.sums = aggregation ? nullptr : total;
             reduction.gradients = total + sums;
-            const auto stop = first(job.rows, g + 1);
-            for (Index i = first(job.rows, g); i < stop;) {
+            const auto start = first(job.rows, g), last = first(job.rows, g+1);
+            const auto blocks = (last-start)/lanes;
+            const auto boundary = [&](Index k) {
+                // Only the last slice takes the original scalar tail.
+                if (k == pieces) return last;
+                return start + (blocks/pieces*k + (std::min)(k, blocks%pieces))*lanes;
+            };
+            const auto stop = boundary(piece+1);
+            for (Index i = boundary(piece); i < stop;) {
                 const auto n = (std::min)(lanes, stop - i);
                 const double* batch = nullptr;
                 if (job.fill) {
@@ -313,8 +372,22 @@ struct ReductionModel {
                 }
                 i += n;
             }
-            finish(total);
+            if (piece+1 == pieces) finish(total);
             if (total != partial) std::copy_n(total, stride, partial);
+        };
+        if (!job.slices) {
+            for (Index g = begin; g < end; ++g) run(g, 0, 1);
+            return;
+        }
+        Index g = GroupSlices::capacity, piece = 0;
+        while (job.slices->claim(g, piece)) {
+            try {
+                run(g, piece, GroupSlices::pieces);
+            } catch (...) {
+                // There may be more failures than workers. Keep draining
+                // earlier groups even if every worker saw an exception.
+                job.slices->fail(g);
+            }
         }
     }
 };
@@ -335,8 +408,15 @@ struct ReductionState {
         m.validate(job, result);
         job.partials = storage.data();
         const auto groups = m.options.groups;
-        if (const auto* failed = pool.dispatch(job, groups, 1))
+        if (m.shareGroups(job.rows)) {
+            GroupSlices slices(groups);
+            job.slices = &slices;
+            if (const auto* failed = pool.dispatch(job, m.options.workers, 1))
+                std::rethrow_exception(failed->error);
+            if (slices.failure) std::rethrow_exception(slices.failure);
+        } else if (const auto* failed = pool.dispatch(job, groups, 1)) {
             std::rethrow_exception(failed->error);
+        }
 
         // Publish only after every group and the ordered final fold succeed.
         auto* total = job.partials + groups * m.stride;

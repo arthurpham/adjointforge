@@ -160,7 +160,17 @@ gradients use [batch evaluation](batch.md).
 
 ## Storage
 
-Workers claim whole groups. Each chunk broadcasts the shared prefix
+Workers usually claim whole groups. When a few large SIMD groups would
+leave workers idle, the reducer divides each group into 16 consecutive
+slices. A worker finishing a slice publishes its partial results and
+claims a slice of the least advanced available group. A group can change
+workers, but only one worker updates it at a time. The last slice keeps
+the original scalar tail and completes any cumulative counts. The same
+group buffers hold intermediate sums, so this needs no additional
+numerical workspace. On failure, earlier groups finish before the
+reducer reports the earliest failing group.
+
+Each chunk broadcasts the shared prefix
 when SIMD starts and refreshes it if SIMD resumes after a scalar tail
 or retry. These scalar rows [reuse the packed value array](acceleration.md#scalar-tails-and-recovery).
 For up to 16 combined sums and gradients, a multi-worker reducer accumulates

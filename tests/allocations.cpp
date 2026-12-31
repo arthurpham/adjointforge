@@ -237,8 +237,9 @@ int main() {
     adjointforge::Recorder chain;
     auto balance = chain.input();
     const auto payment = chain.input();
-    for (int step = 0; step < 256; ++step) balance = balance*0.5 + payment;
+    for (int step = 0; step < 512; ++step) balance = balance*0.5 + payment;
     const adjointforge::Accelerator projection(chain.finalizeAndReset(balance), target, mode);
+    adjointforge::LoopReducer sliced(projection, 1, {5, 3, 0});
     // Account for actual aligned allocations, including the scalar
     // backend. Recovery must fit in these same numeric arrays.
     packedBytes = 0;
@@ -380,6 +381,12 @@ int main() {
             std::fill_n(tile.data, n, 2.0);
         }, reduced);
     if (prices[0] != 210 || prices[1] != 175 || delta != 70) return 1;
+    const auto paths = 5*128*projection.width() + 1;
+    sliced.reduceGenerated(paths, {scenarios.data(), 1},
+        [](std::size_t, std::size_t n, adjointforge::BufferView tile) {
+            std::fill_n(tile.data, n, 3.0);
+        }, {{prices.data(), 1}, {&delta, 1}});
+    if (prices[0] != 6.0*paths || delta != 0x1p-512*paths) return 1;
     aggregate.reduce(17, {scenarios.data(), 1}, {scenarios.data(), 17}, {{prices.data(), 4}, {&delta, 1}});
     if (prices[0] != 0 || prices[1] != 17 || prices[2] != 17 ||
         prices[3] != 17*54*54 || delta != 51) return 1;
