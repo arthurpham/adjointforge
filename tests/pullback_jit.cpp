@@ -71,6 +71,46 @@ void isolated(const af::Function& f, af::Backend backend, double special, double
     }
 }
 
+// A forwarded seed for sqrt, log1p or tan can be overwritten by its
+// local derivative, then reused for a deferred input update. Keep the
+// input sum through later uses, cancellations and an interpreter boundary.
+void compact(af::Backend backend) {
+    af::Recorder r;
+    const auto x = r.input(), y = r.input();
+    auto total = x;
+    for (std::size_t k = 0; k < 360; ++k) {
+        const auto root = af::sqrt(x)*0.125;
+        const auto spread = af::log1p(x)/2.0;
+        const auto adjustment = -af::tan(y);
+        const auto discount = af::exp(-af::log(x+1.0))*0.5;
+        total = total + root + spread + adjustment + discount;
+        if (k%43 == 7) total = af::sin(total);
+    }
+    const auto f = r.finalize({total, total, y});
+    const af::Accelerator plan(f, backend, af::Compilation::jit);
+    check(plan.compiled() && plan.mappingBytes(), "Expected compact unary plan");
+    auto w = plan.createWorkspace();
+    auto scalar = f.createWorkspace();
+    Buffer input(rows*2), seeds(rows*3), values(seeds.size()), gradients(input.size());
+    Buffer expected(values.size()), reference(gradients.size());
+    for (std::size_t i = 0; i < rows; ++i) {
+        input[2*i] = (1.0 + static_cast<double>(i%7))/8;
+        input[2*i+1] = static_cast<double>(i%9)/16 - 0.25;
+        seeds[3*i] = 0.25;
+        seeds[3*i+1] = i%3 ? 0.5 : -0.25;
+        seeds[3*i+2] = 1.0;
+    }
+    // Cancel both seeds at a zero root in one block, then return to
+    // native execution with a different value in the same workspace.
+    for (double special : {0.5, 0.0, 1.0}) {
+        input[2*edge] = special;
+        af::evaluateBatchVjp(f, scalar, input, rows, expected, seeds, reference);
+        plan.evaluateVjp(w, input, rows, values, seeds, gradients);
+        compare(values, expected);
+        compare(gradients, reference);
+    }
+}
+
 void mixed(af::Backend backend) {
     af::Recorder r;
     const auto x = r.input(), y = r.input();
@@ -132,6 +172,7 @@ int main() {
         isolated(r.finalize(af::log1p(x)), backend, std::nextafter(-1.0, 0.0), -0.5, true);
         isolated(r.finalize(af::tan(x)), backend, -1.25, 1.0, true);
         mixed(backend);
+        compact(backend);
         ran = true;
     }
     return ran ? 0 : 77;

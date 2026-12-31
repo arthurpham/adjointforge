@@ -213,7 +213,10 @@ void hiddenOverflow(af::Backend backend, af::Compilation mode, bool quotient) {
     auto x = r.input(), y = r.input();
     for (Size k = 0; k < 160; ++k) x = 0.5*x + 1.0;
     auto p = quotient ? x/x - 1.0 : x-x;
-    for (Size k = 0; k < 160; ++k) p = p*2.0;
+    for (Size k = 0; k < 160; ++k) {
+        p = p*2.0;
+        if (quotient) p = af::exp(af::log1p(p)) - 1.0;
+    }
     auto f = r.finalizeAndReset(p*y);
     af::Accelerator plan(f, backend, mode);
     auto w = plan.createWorkspace();

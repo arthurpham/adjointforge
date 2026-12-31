@@ -113,7 +113,11 @@ cmake --build perf --config Release --target adjointforge_discount_exposure_benc
 
 The default uses eight groups. `--uneven` uses five groups to show how
 four workers handle an uneven division of work. Both run standard and
-vector math with one and four workers. Each median covers seven warm calls
+vector math with one and four workers. Add `--sweep` after the optional
+`--uneven` to include two and three workers and check every result against
+the one-worker sums and gradients for that layout. For example, run
+`./perf/adjointforge_discount_exposure_benchmark --uneven --sweep`.
+Each median covers seven warm calls
 including path generation, reduction and the final fold. Setup and
 verification are outside the timer. `--smoke` uses 137 paths and one
 warm sample. On Visual Studio the executable is in `perf/Release`.

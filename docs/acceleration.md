@@ -279,10 +279,13 @@ plan. AVX2 still checks for hardware FMA at runtime. Within each region
 the encoder tracks up to six recently used values or adjoints in volatile
 vector registers. When updating an adjoint, it uses the operand lookup
 to discard the previous copy. On compact first-order AVX2 and AVX-512
-plans, consecutive arithmetic pullbacks can pass an intermediate seed
-directly through a register. The encoder protects both the incoming and
+plans, consecutive native arithmetic and unary pullbacks can pass an
+intermediate seed directly through a register. Preloaded literals require
+no derivative instructions, so a discount factor multiplied by a weight
+can pass its seed to the exponential even if recording the weight placed
+a constant between them. The encoder protects both the incoming and
 outgoing seeds while updating the other parent. This requires a single
-final contribution to the adjacent node and a rule that propagates
+final contribution to the next pullback and a rule that propagates
 nonfinite seeds to a checked slot. A repeated parent or cancellation
 prevents forwarding. Once both parent updates finish, the incoming register
 becomes available again. A copy into another freshly cleared slot can reuse
