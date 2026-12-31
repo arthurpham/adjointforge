@@ -272,6 +272,54 @@ void indicators(Index lanes) {
           "Incorrect indicator budget");
 }
 
+// Each term is x^2. The two reads of an addition or multiplication
+// must both count. Only the repeated subtraction has no pullback.
+void repeated(af::Backend target, Index terms) {
+    af::Recorder r;
+    const auto x = r.input();
+    auto sum = r.input();
+    const auto half = r.constant(0.5);
+    for (Index i = 0; i < terms; ++i) {
+        const auto twice = x+x;
+        const auto square = twice*twice;
+        const auto zero = square-square;
+        const auto quarter = half*half; // Passive arithmetic inside the region.
+        sum += square*quarter + zero;
+    }
+    const auto f = r.finalize(sum);
+    const auto jit = af::Compilation::jit;
+    const af::Accelerator reverse(f, target, jit);
+    const af::JvpAccelerator forward(f, target, jit);
+    const af::HvpAccelerator second(f, target, jit);
+    check(reverse.compiled() && forward.compiledJvp() && second.compiledHvp(),
+          "Unexpected fallback on repeated operands");
+    auto w = reverse.createWorkspace();
+    auto v = forward.createWorkspace();
+    auto h = second.createWorkspace();
+    const auto rows = 2*second.width()+1;
+    using Data = std::vector<double>;
+    Data inputs(2*rows), directions(2*rows), values(rows), tangent(rows), g(2*rows), p(2*rows);
+    Data prices(rows), jvp(rows), gradient(2*rows), product(2*rows);
+    const double n = static_cast<double>(terms);
+    for (Index i = 0; i < rows; ++i) {
+        const double a = inputs[2*i] = static_cast<double>(i)-3;
+        const double b = inputs[2*i+1] = -0.5;
+        const double da = directions[2*i] = i%2 ? 0.5 : -1;
+        const double db = directions[2*i+1] = 2;
+        prices[i] = n*a*a + b;
+        gradient[2*i] = 2*n*a;
+        gradient[2*i+1] = 1;
+        jvp[i] = 2*n*a*da + db;
+        product[2*i] = 2*n*da;
+    }
+    reverse.evaluate(w, inputs, rows, values, &g);
+    check(values == prices && g == gradient, "Repeated gradient");
+    forward.evaluate(v, inputs, directions, rows, values, tangent);
+    check(values == prices && tangent == jvp, "Repeated tangent");
+    second.evaluate(h, inputs, directions, rows, values, g, p);
+    check(values == prices && g == gradient && p == product, "Repeated curvature");
+}
+
 void cancelled() {
     // At this length active products exceed the HVP budget. The same
     // number of cancelling differences must still get native code.
@@ -328,6 +376,8 @@ int main() {
         if (width == 8 && sizeof(void*) == 8) isolatedMask();
         interleaved(width);
         indicators(width);
+        repeated(target, 7);
+        repeated(target, 513);
     }
     // A dense chain of active multiplications outgrows the initial
     // estimate. A much larger one must fall back as a whole at 16 MiB.
