@@ -16,7 +16,8 @@ static bool arithmetic(Op op) noexcept {
 // Count only mandatory instructions for operations emitted in every
 // mode. Ignore loads, displacements, other operations and entry/exit code.
 // SSE2 and AVX2 instructions use at least four bytes, AVX-512 at least six.
-bool exceedsArithmeticBudget(const Program& p, Index lanes, Sweeps sweeps, Index bytes) noexcept {
+bool exceedsArithmeticBudget(const Program& p, Index lanes, Sweeps sweeps, Index bytes,
+                             bool compact) noexcept {
     Index remaining = bytes / (lanes == 8 ? 6u : 4u);
     // The largest contribution is a multiplication of two active nodes.
     // Avoid the scan entirely on small and medium-sized graphs.
@@ -37,10 +38,16 @@ bool exceedsArithmeticBudget(const Program& p, Index lanes, Sweeps sweeps, Index
             const Index reverse = n.op == Op::sub && n.a == n.b ? 0u :
                                   (both ? 2u : 1u) * (product ? 3u : 2u);
             if (sweeps != Sweeps::jvp) cost += reverse;
-            // A first-order span can forward one intermediate seed
-            // directly to the preceding arithmetic node.
-            if (sweeps == Sweeps::firstOrder && lanes != 2 && reverse && i > p.inputs &&
-                (n.a == i-1 || n.b == i-1) && arithmetic(p.nodes[i-1].op)) --cost;
+            if (compact && sweeps == Sweeps::firstOrder && lanes != 2 && reverse) {
+                // Input updates can share a final store. Forwarding to an
+                // intermediate can omit its store and a repeated +0.
+                if (n.a < p.inputs) --cost;
+                if (n.b < p.inputs) --cost;
+                if (i > p.inputs && (n.a == i-1 || n.b == i-1) && arithmetic(p.nodes[i-1].op)) {
+                    --cost;
+                    if (n.op == Op::add || (n.op == Op::sub && n.a == i-1)) --cost;
+                }
+            }
             if (sweeps != Sweeps::firstOrder) cost += product && both ? 4u : 2u;
             // Differentiated reverse repeats the pullback. Each mixed
             // product term adds a multiply, an addition and a store.
@@ -145,6 +152,7 @@ class Encoder {
     struct Resident {
         Stamp key = 0;
         Stamp age = 0;
+        bool dirty = false; // Pending write to a permanent input adjoint.
     };
     static constexpr Byte count = 6;
     std::array<Resident, count> cache_{};
@@ -152,6 +160,7 @@ class Encoder {
     // AVX arithmetic has a separate destination. Keep the incoming seed
     // and its successor resident until both parent updates have finished.
     Byte incoming_ = count, outgoing_ = count;
+    bool incomingAddedZero_ = false, outgoingAddedZero_ = false;
     Index forwardTo_ = 0;
 
     Byte find(Byte base, Index slot) {
@@ -165,7 +174,11 @@ class Encoder {
         return count;
     }
 
-    Byte victim(Byte pinned = count, Byte keep = count) const {
+    void writeBack(Byte r) {
+        if (cache_[r].dirty) memory(0x11, r, adjoints, cache_[r].key >> 3);
+    }
+
+    Byte victim(Byte pinned = count, Byte keep = count) {
         Byte oldest = count;
         Stamp age = (std::numeric_limits<Stamp>::max)();
         for (Byte r = 0; r < count; ++r) {
@@ -176,6 +189,7 @@ class Encoder {
                 oldest = r;
             }
         }
+        writeBack(oldest);
         return oldest;
     }
 
@@ -189,12 +203,37 @@ class Encoder {
         return r;
     }
 
-    void store(Byte reg, Byte base, Index slot) {
-        if (forwardTo_ && base == adjoints && slot == forwardTo_)
+    void store(Byte reg, Byte base, Index slot, bool addedZero = false) {
+        // Input slots never serve as intermediate seeds or get recycled.
+        // Keep their sums in registers until eviction or the end of the
+        // span. Another update to the same input consumes the prior sum.
+        if (lanes_ != 2 && slots_ && base == adjoints && slot < p_.inputs) {
+            cache_[reg] = {key(base, slot), ++tick_, true};
+            return;
+        }
+        if (forwardTo_ && base == adjoints && slot == forwardTo_) {
             outgoing_ = reg;
-        else
+            outgoingAddedZero_ = addedZero;
+        } else {
             memory(0x11, reg, base, slot);
+        }
         cache_[reg] = {key(base, slot), ++tick_};
+    }
+
+    void finishSeed() {
+        if (incoming_ != count) {
+            // Both parent updates have read this seed. Retire it now so
+            // the next product need not evict a live running gradient.
+            // A forwarded copy changes names only after the second read.
+            if (incoming_ == outgoing_)
+                cache_[incoming_] = {key(adjoints, forwardTo_), ++tick_};
+            else
+                cache_[incoming_] = {};
+        }
+        incoming_ = outgoing_;
+        incomingAddedZero_ = outgoingAddedZero_;
+        outgoing_ = count;
+        outgoingAddedZero_ = false;
     }
 
     void registers(Byte opcode, Byte dest, Byte rhs, Byte left = 0) {
@@ -225,7 +264,7 @@ class Encoder {
             // Keep the read-only zero available for subsequent first writes.
             const auto zero = read(adjoints, p_.nodes.size() + 1, term);
             registers(plus, term, zero, term);
-            store(term, adjoints, dest);
+            store(term, adjoints, dest, true);
         } else {
             const auto prior = reset ? p_.nodes.size() + 1 : dest;
             store(apply<true>(plus, term, adjoints, prior), adjoints, dest);
@@ -233,10 +272,17 @@ class Encoder {
     }
 
     void increment(Index dest, Index source, Byte opcode, bool reset) {
+        // Under round-to-nearest, +0 + (+0 + x) equals +0 + x even
+        // for -0. Never drop the first addition or a subtraction.
+        if (reset && opcode == plus && incomingAddedZero_ && forwardTo_ && dest == forwardTo_) {
+            outgoing_ = incoming_;
+            outgoingAddedZero_ = true;
+            return;
+        }
         const auto old = read(adjoints, reset ? p_.nodes.size() + 1 : dest);
         const auto result = apply(opcode, old, adjoints, source);
         if (!reset || lanes_ == 2) cache_[old] = {};
-        store(result, adjoints, dest);
+        store(result, adjoints, dest, reset && opcode == plus);
     }
 
     // VFMADD231PD encodes accumulator += x * y with one rounding.
@@ -509,8 +555,7 @@ class Encoder {
                                 ReverseSlots::propagates(p_.nodes[k-1]) ? k-1 : 0;
                         }
                         reverse(k);
-                        incoming_ = outgoing_;
-                        outgoing_ = count;
+                        if constexpr (lanes_ != 2) finishSeed();
                     } else curvature(k);
                 }
             } else {
@@ -519,6 +564,8 @@ class Encoder {
                     else tangent(k);
                 }
             }
+            if (lanes_ != 2 && slots_ && sweep == Sweep::reverse)
+                for (Byte r = 0; r < count; ++r) writeBack(r);
             if (body == used_) {
                 used_ = start;
                 continue;
@@ -553,7 +600,7 @@ public:
         // Divide before multiplying so the bound is also safe on Win32.
         if (p_.nodes.size() > (std::numeric_limits<std::int32_t>::max)() /
                               (lanes_ * sizeof(double)) / (tangents ? 2u : 1u)) return {};
-        if (exceedsArithmeticBudget(p_, lanes_, sweeps, maxBytes)) return {};
+        if (exceedsArithmeticBudget(p_, lanes_, sweeps, maxBytes, slots_ != nullptr)) return {};
         auto plan = std::make_shared<NativePlan>();
         // Reuse the root scan to estimate native volume. The estimates
         // cover common arithmetic chains and are only allocation hints.

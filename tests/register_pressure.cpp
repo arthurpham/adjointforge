@@ -1,5 +1,6 @@
 #include <adjointforge/acceleration.hpp>
 #include <adjointforge/optimize.hpp>
+#include <cstring>
 #include <iostream>
 #include <random>
 #include <stdexcept>
@@ -67,6 +68,42 @@ af::Function adjacent() {
     return r.finalizeAndReset(outputs);
 }
 
+// Reuse two input adjoints, evict them with distant inputs, and cross
+// interpreted spans with both the current balance and earlier outputs live.
+void projections(af::Backend backend) {
+    af::Recorder r;
+    std::vector<af::Scalar> x;
+    for (std::size_t k = 0; k < cols; ++k) x.push_back(r.input());
+    auto b = x[0];
+    std::vector<af::Scalar> outputs{x[1]};
+    for (std::size_t k = 0; k < 2113; ++k) {
+        b = k%2 ? x[2] + x[1]*b : b*x[1] + x[2];
+        if (k%37 == 0) {
+            for (std::size_t j = 3; j < cols; ++j) b = b - x[j];
+            b = af::sin(b);
+        }
+        if (k%113 == 0) outputs.push_back(b);
+    }
+    outputs.insert(outputs.end(), {b, b, x[2]});
+    const auto f = r.finalizeAndReset(outputs);
+    const af::Accelerator interp(f, backend), jit(f, backend, af::Compilation::jit);
+    auto a = interp.createWorkspace(), c = jit.createWorkspace();
+    Buffer input(cols*rows), seeds(rows*f.outputCount()), values(seeds.size()), copy(seeds.size());
+    Buffer grad(input.size()), reference(input.size());
+    constexpr double factors[]{-1.0, 0.0, -0.0, 1.0, 0.5};
+    for (std::size_t k = 0; k < input.size(); ++k)
+        input[k] = k%cols == 1 ? factors[(k/cols)%5] : (static_cast<int>(k%13)-6)/32.0;
+    for (unsigned pass = 0; pass < 3; ++pass) {
+        for (std::size_t k = 0; k < seeds.size(); ++k)
+            seeds[k] = pass == 1 ? -0.0 : factors[(k + pass)%5];
+        interp.evaluateVjp(a, input, rows, values, seeds, reference);
+        jit.evaluateVjp(c, input, rows, copy, seeds, grad);
+        if (std::memcmp(values.data(), copy.data(), values.size()*sizeof(double)) ||
+            std::memcmp(grad.data(), reference.data(), grad.size()*sizeof(double)))
+            throw std::runtime_error("Projection VJP changed bits under register pressure");
+    }
+}
+
 bool check(const af::Function& f, af::Backend b, Buffer input) {
     const af::Accelerator interp(f, b), jit(f, b, af::Compilation::jit);
     if (!jit.compiled()) return false;
@@ -100,6 +137,7 @@ int main() {
             if (!af::isAvailable(target)) continue;
             try {
                 if (seed == 1 && !check(adjacent(), target, inputs)) return 77;
+                if (seed == 1) projections(target);
                 if (!check(f, target, inputs) || !check(reduced, target, inputs)) return 77;
                 ran = true;
             } catch (...) {
