@@ -145,6 +145,32 @@ void interleaved(Index lanes) {
     }
 }
 
+// A direct output splits the first run. An unused input and a
+// cancellation split it again. The longest eligible run starts at 12.
+void inputRanges(Index lanes) {
+    for (Index n : {127, 128, 259}) {
+        Graph graph;
+        graph.inputs = n;
+        for (Index j = 0; j < n; ++j) graph.append({Op::input, j});
+        Index sum = 0;
+        for (Index j = 1; j < n; ++j) {
+            if (j == 10) continue;
+            const auto term = graph.append({j == 11 ? Op::sub : Op::mul, j, j});
+            sum = graph.append({Op::add, sum, term});
+            sum = graph.append({Op::add, sum, term});
+        }
+        const Program p(graph, {sum, 3, 3, n-1});
+        ReverseSlots layout;
+        layout.prepare(p, lanes);
+        check(!layout.entries.empty(), "Missing input slot map");
+        for (Index j = 0; j < n; ++j) check(layout[j] == j, "Moved an input slot");
+        if (lanes >= 4 && n >= 128)
+            check(layout.skipBegin == 12 && layout.skipEnd == n-1, "Wrong fresh input range");
+        else
+            check(layout.skipBegin == layout.skipEnd, "Unexpected input range");
+    }
+}
+
 void projection(Index lanes) {
     Graph graph;
     graph.inputs = 3;
@@ -264,6 +290,7 @@ int main() {
             if (!verify(p, width, sweep)) return 77;
         bounds(width);
         packedRanges(width);
+        inputRanges(width);
         projection(width);
         interleaved(width);
         indicators(width);

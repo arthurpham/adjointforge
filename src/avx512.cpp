@@ -83,6 +83,16 @@ struct Avx512Ops {
         const auto take = _mm512_cmp_pd_mask(condition, _mm512_setzero_pd(), _CMP_NEQ_UQ);
         return _mm512_mask_blend_pd(take, no, yes);
     }
+    static bool finiteFour(const double* p) {
+        const auto mask = _mm512_set1_epi64(0x7ff0000000000000LL);
+        const auto field = [&](Index j) {
+            return _mm512_and_si512(_mm512_castpd_si512(load(p + j*width)), mask);
+        };
+        // An infinity or NaN has the largest possible exponent.
+        const auto left = _mm512_maskz_max_epu64(0xff, field(0), field(1));
+        const auto right = _mm512_maskz_max_epu64(0xff, field(2), field(3));
+        return !_mm512_cmpeq_epi64_mask(_mm512_maskz_max_epu64(0xff, left, right), mask);
+    }
     static bool finite(Vec x) {
         constexpr double infinity = std::numeric_limits<double>::infinity();
         const auto exponent = _mm512_castpd_si512(splat(infinity));

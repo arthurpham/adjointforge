@@ -13,6 +13,8 @@ struct ReverseSlots {
     static constexpr std::uint32_t mask = (1u << shift) - 1;
     std::vector<std::uint32_t> entries;
     Index count = 0;
+    // Half-open input interval initialized by its first pullbacks.
+    std::uint32_t skipBegin = 0, skipEnd = 0;
 
     // Forward regions share the same temporary slots. Keep every value
     // read outside its region or by any derivative rule for the whole call.
@@ -170,10 +172,17 @@ struct ReverseSlots {
         try {
             constexpr auto unused = (std::numeric_limits<std::uint32_t>::max)();
             std::vector<std::uint32_t> slots(size, unused), free;
-            std::uint32_t next = 0;
-            for (Index i = 0; i < p.inputs; ++i) slots[i] = next++;
-            for (Index output : p.outputs)
-                if (slots[output] == unused) slots[output] = next++;
+            // At 128 AVX2 inputs the packed gradients already occupy
+            // 4 KiB. Reuse the reset bits to initialize wide inputs at
+            // first use. Inputs that are also outputs need their seeds.
+            const bool wide = lanes >= 4 && p.inputs >= 128;
+            constexpr auto written = unused - 1;
+            auto next = static_cast<std::uint32_t>(p.inputs);
+            if (!wide)
+                for (std::uint32_t i = 0; i < next; ++i) slots[i] = i;
+            for (Index id : p.outputs)
+                if (slots[id] == unused)
+                    slots[id] = id < p.inputs ? static_cast<std::uint32_t>(id) : next++;
 
             // A node used only in comparisons or cancellations can have no
             // writer. All such seeds share one read-only, cleared slot.
@@ -190,7 +199,11 @@ struct ReverseSlots {
                 std::uint32_t bit = 1u << shift;
                 Program::operands(n, [&](Index id) {
                     if (p.nodes[id].active && slots[id] == unused) {
-                        if (free.empty()) slots[id] = next++;
+                        if (id < p.inputs) {
+                            // Reserve the original input position, never a free slot.
+                            slots[id] = written;
+                            slots[i] |= bit;
+                        } else if (free.empty()) slots[id] = next++;
                         else {
                             slots[id] = free.back();
                             free.pop_back();
@@ -205,6 +218,20 @@ struct ReverseSlots {
             // savings from a single gradient workspace before keeping it.
             const auto saved = static_cast<std::uint64_t>(size - next) * lanes;
             if (saved <= lanes + (size + 1)/2) return;
+            skipBegin = skipEnd = 0;
+            if (wide) {
+                // Skip only the longest run so clearing still takes at most
+                // two ranges. Restore each input's declaration index.
+                std::uint32_t start = 0;
+                for (std::uint32_t i = 0; i < p.inputs; ++i) {
+                    if (slots[i] != written) start = i+1;
+                    else if (i+1 - start > skipEnd - skipBegin) {
+                        skipBegin = start;
+                        skipEnd = i+1;
+                    }
+                    slots[i] = i;
+                }
+            }
             count = next;
             entries.swap(slots);
         } catch (const std::bad_alloc&) {

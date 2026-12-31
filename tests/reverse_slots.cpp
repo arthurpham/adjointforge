@@ -206,6 +206,97 @@ void inputOverflow(af::Backend backend, af::Compilation mode) {
     for (Size i = 0; i < rows; ++i) check(gradient[3*i+1] == 512, "Stale input after retry");
 }
 
+// Disjoint runs of fresh inputs surround direct outputs, an unused
+// input and a cancellation. A first writer can also be a branch.
+void wideSeeds(af::Backend backend, af::Compilation mode) {
+    constexpr Size n = 193;
+    af::Recorder r;
+    std::vector<af::Scalar> x;
+    for (Size j = 0; j < n; ++j) x.push_back(r.input());
+    auto sum = x.back() + (x[1] - x[1]);
+    const auto active = x[0] > 0.0;
+    for (Size j = 2; j+1 < n; ++j) {
+        if (j == n/3) continue;
+        if (j%3 == 0) sum += af::select(active, x[j], 0.0);
+        else if (j%3 == 1) sum += x[j]*x[j];
+        else sum += x[j]+x[j];
+    }
+    const auto f = r.finalizeAndReset({sum, x[0], x.back(), sum, x[0]});
+    const af::Accelerator plan(f, backend, mode);
+    if (plan.width() > 1) check(plan.mappingBytes() != 0, "Missing wide slot map");
+    auto w = plan.createWorkspace();
+    auto scalar = f.createWorkspace();
+    Vec in(n*rows), d(in.size()), ref(in.size()), out(5*rows), y(out.size()), seed(out.size());
+    for (Size pass = 0; pass < 3; ++pass) {
+        for (Size i = 0; i < rows; ++i) {
+            for (Size j = 0; j < n; ++j)
+                in[n*i+j] = static_cast<double>((i+j+pass)%9)/4 - 1;
+            seed[5*i] = pass == 1 ? -0.0 : 1.0;
+            seed[5*i+1] = 2.0;
+            seed[5*i+2] = 0.25;
+            seed[5*i+3] = pass == 0 ? -0.5 : pass == 1 ? 0.0 : -2.0;
+            seed[5*i+4] = -0.25;
+        }
+        af::evaluateBatchVjp(f, scalar, in, rows, y, seed, ref);
+        plan.evaluateVjp(w, in, rows, out, seed, d);
+        check(out == y && d == ref, "Stale or missing wide input adjoint");
+        for (Size j = 0; j < d.size(); ++j)
+            check(std::signbit(d[j]) == std::signbit(ref[j]), "Wrong wide input sign");
+    }
+}
+
+// Cover every lane, both ends of a checked range and a scalar tail.
+// Retry the same workspace after an overflow in each direction.
+void scanOverflow(af::Backend backend, af::Compilation mode, bool reverse) {
+    constexpr Size n = 131;
+    const Size count = reverse ? 2*n : n;
+    af::Recorder r;
+    std::vector<af::Scalar> x;
+    for (Size k = 0; k < count; ++k) x.push_back(r.input());
+    af::Scalar total = 0.0;
+    for (Size k = 0; k < n; ++k) {
+        if (reverse) {
+            const auto product = x[k]*x[k+n];
+            total += product;
+            total += product;
+        } else {
+            // The reciprocal of an infinite square would be a finite zero.
+            total += 1.0/(x[k]*x[k]);
+        }
+    }
+    const af::Accelerator a(r.finalizeAndReset(total), backend, mode);
+    auto work = a.createWorkspace();
+    Vec in(rows*count, 1.0), out(rows), grad(in.size());
+    if (reverse)
+        for (Size j = 0; j < rows; ++j)
+            for (Size k = 0; k < n; ++k) in[j*count+k] = 0.0;
+    const auto evaluate = [&] { a.evaluate(work, in, rows, out, reverse ? &grad : nullptr); };
+    const auto verifyPrefix = [&](Size firstBad) {
+        for (Size j = 0; j < rows; ++j) {
+            check(j < firstBad ? out[j] == (reverse ? 0.0 : static_cast<double>(n)) : std::isnan(out[j]),
+                    "Wrong value prefix or invalid suffix");
+            if (reverse)
+                for (Size k = 0; k < count; ++k)
+                    check(j < firstBad ? grad[j*count+k] == (k < n ? 2.0 : 0.0)
+                                         : std::isnan(grad[j*count+k]), "Wrong gradient prefix or invalid suffix");
+        }
+    };
+    for (Size i = 0; i < 12; ++i) {
+        const Size row = i == 11 ? rows-1 : 8+i%8;
+        const Size column = i < 8 ? i : n-12+i;
+        double& value = in[row*count+column+(reverse ? n : 0)];
+        value = (std::numeric_limits<double>::max)();
+        bool failed = false;
+        try { evaluate(); }
+        catch (const std::overflow_error&) { failed = true; }
+        check(failed, "An overflowing intermediate was missed");
+        verifyPrefix(row);
+        value = 1.0;
+        evaluate();
+        verifyPrefix(rows);
+    }
+}
+
 // Both alternatives of each indicator are constants. The adjoint of
 // the sum can still overflow even with no derivative of either branch.
 void reportFailure(af::Backend backend, af::Compilation mode) {
@@ -284,6 +375,9 @@ int main() {
             verify(raw, target, mode);
             verify(reduced, target, mode);
             inputOverflow(target, mode);
+            wideSeeds(target, mode);
+            scanOverflow(target, mode, false);
+            scanOverflow(target, mode, true);
             reportFailure(target, mode);
             hiddenOverflow(target, mode, true);
             hiddenOverflow(target, mode, false);
