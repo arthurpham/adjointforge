@@ -38,9 +38,15 @@ void generate(Size first, Size n, af::BufferView tile) {
             tile.data[i*dates+j] = shock(scenario(first+i, j));
 }
 
-af::Function model(bool scaled) {
+// The wide book has the same prices but a separate curve parameter
+// for every date and payment. Each parameter gets its own adjoint.
+Size parameter(Size date, Size coupon, bool wide) {
+    return wide ? date*coupons + coupon : coupon%buckets;
+}
+
+af::Function model(bool scaled, bool wide) {
     af::Recorder r;
-    std::array<af::Scalar, buckets> curve;
+    std::vector<af::Scalar> curve(wide ? dates*coupons : buckets);
     std::array<af::Scalar, dates> shifts;
     for (auto& x : curve) x = r.input();
     for (auto& x : shifts) x = r.input();
@@ -48,7 +54,7 @@ af::Function model(bool scaled) {
     for (Size j = 0; j < dates; ++j) {
         af::Scalar pv = -strike;
         for (Size k = 0; k < coupons; ++k) {
-            const auto y = curve[k%buckets] + shifts[j]*loading(k);
+            const auto y = curve[parameter(j, k, wide)] + shifts[j]*loading(k);
             pv += af::exp(-maturity(k)*y) * (1.0/coupons);
         }
         outputs[j+1] = pv;
@@ -66,7 +72,9 @@ af::Function model(bool scaled) {
 
 struct Result {
     Buffer sums = Buffer(1 + 2*dates);
-    Buffer gradient = Buffer(buckets);
+    Buffer gradient;
+
+    explicit Result(Size columns) : gradient(columns) {}
 
     af::ReductionResult buffers() {
         return {{sums.data(), sums.size()}, {gradient.data(), gradient.size()}};
@@ -82,18 +90,19 @@ struct Result {
     }
 };
 
-Result reference(Size paths, bool scaled) {
-    struct Point { double pv = -strike; std::array<double, buckets> delta{}; };
+Result reference(Size paths, bool scaled, bool wide) {
+    const auto columns = wide ? coupons : buckets;
+    struct Point { double pv = -strike; std::array<double, coupons> delta{}; };
     std::array<Point, 64> table{};
     for (Size s = 0; s < table.size(); ++s) {
         for (Size k = 0; k < coupons; ++k) {
             const auto rate = rates[k%buckets] + shock(s)*loading(k);
             const auto value = std::exp(-maturity(k)*rate)/coupons;
             table[s].pv += value;
-            table[s].delta[k%buckets] -= maturity(k)*value;
+            table[s].delta[k%columns] -= maturity(k)*value;
         }
     }
-    Result result;
+    Result result(wide ? dates*coupons : buckets);
     for (Size i = 0; i < paths; ++i) {
         for (Size j = 0; j < dates; ++j) {
             const auto& point = table[scenario(i, j)];
@@ -101,7 +110,9 @@ Result reference(Size paths, bool scaled) {
             if (point.pv <= 0.0) continue;
             result.sums[2+2*j] += point.pv;
             result.sums[0] += point.pv/dates;
-            for (Size k = 0; k < buckets; ++k) result.gradient[k] += point.delta[k]/dates;
+            const Size offset = wide ? j*coupons : 0;
+            for (Size k = 0; k < columns; ++k)
+                result.gradient[offset+k] += point.delta[k]/dates;
         }
     }
     // Combine the factors in log space to avoid intermediate underflow.
@@ -115,33 +126,39 @@ int main(int argc, char** argv) {
     int first = uneven ? 2 : 1;
     const bool sweep = argc > first && std::string_view(argv[first]) == "--sweep";
     if (sweep) ++first;
+    const bool wide = argc > first && std::string_view(argv[first]) == "--wide";
+    if (wide) ++first;
     const bool scaled = argc > first && std::string_view(argv[first]) == "--scaled";
     if (scaled) ++first;
     const bool smoke = argc == first + 1 && std::string_view(argv[first]) == "--smoke";
     if (argc != first && !smoke) return 2;
     const Size paths = smoke ? 137 : 8195, samples = smoke ? 1 : 7, groups = uneven ? 5 : 8;
-    const auto f = model(scaled);
-    const auto expected = reference(paths, scaled);
+    const auto f = model(scaled, wide);
+    const auto expected = reference(paths, scaled, wide);
+    Buffer market(expected.gradient.size());
+    for (Size i = 0; i < market.size(); ++i) market[i] = rates[(i%coupons)%buckets];
     af::Aggregation reports;
     reports.addSum(0);
     for (Size j = 1; j <= dates; ++j) {
         reports.addSum(j);
         reports.addPositivePart(j);
     }
-    std::cout << (scaled ? "Scaled discount" : "Discount") << " exposure, groups " << groups << ", paths " << paths
+    if (wide) std::cout << (scaled ? "Wide scaled discount" : "Wide discount");
+    else std::cout << (scaled ? "Scaled discount" : "Discount");
+    std::cout << " exposure, groups " << groups << ", paths " << paths
               << ", nodes " << f.nodeCount() << ", samples " << samples << '\n';
     std::cout << "Math Engine Backend Workers Groups Paths Nodes Code_bytes Map_bytes Workspace_bytes Median_ms\n";
     for (const auto math : {af::MathMode::standard, af::MathMode::vectorMath}) {
         const af::Accelerator plan(f, af::Backend::automatic, af::Compilation::jit, math);
-        Result serial;
+        Result serial(market.size());
         for (Size workers = 1; workers <= 4; ++workers) {
             if (!sweep && workers != 1 && workers != 4) continue;
-            af::LoopReducer reducer(plan, buckets, {groups, workers, 0}, reports);
-            Result result;
+            af::LoopReducer reducer(plan, market.size(), {groups, workers, 0}, reports);
+            Result result(market.size());
             Buffer times;
             for (Size i = 0; i <= samples; ++i) {
                 const auto start = Clock::now();
-                reducer.reduceGenerated(paths, {rates.data(), rates.size()}, generate, result.buffers());
+                reducer.reduceGenerated(paths, {market.data(), market.size()}, generate, result.buffers());
                 const auto elapsed = std::chrono::duration<double, std::milli>(Clock::now()-start).count();
                 if (i) times.push_back(elapsed);
                 result.verify(expected);

@@ -122,6 +122,14 @@ including path generation, reduction and the final fold. Setup and
 verification are outside the timer. `--smoke` uses 137 paths and one
 warm sample. On Visual Studio the executable is in `perf/Release`.
 
+Use `--wide` after the optional `--sweep` to assign a separate curve
+parameter to each payment on each date. For example, run
+`./perf/adjointforge_discount_exposure_benchmark --sweep --wide`.
+The 768 parameters start at the corresponding bucket rates. This keeps
+the same exposure values and checks all 768 sensitivities individually
+against the analytical table. The wider input and gradient arrays also
+test the cost of accumulating and combining many independent gradients.
+
 Use `--scaled` before `--smoke` or at the end of a full run to exercise
 the checked pullback in every block. For example, run
 `./perf/adjointforge_discount_exposure_benchmark --uneven --sweep --scaled`.

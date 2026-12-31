@@ -115,6 +115,36 @@ void bounds(Index lanes) {
     validate(Op::div, 2, false, 0, 0, 0);
 }
 
+// Updating the running sum also starts a second pullback. Keeping the
+// sum across those intervening instructions avoids a store per payment.
+void interleaved(Index lanes) {
+    Graph graph;
+    graph.inputs = 3;
+    const auto x = graph.append({Op::input, 0});
+    const auto y = graph.append({Op::input, 1});
+    auto sum = graph.append({Op::input, 2});
+    constexpr Index steps = 2048;
+    for (Index i = 0; i < steps; ++i) {
+        const auto v = graph.append({Op::mul, x, y});
+        const auto t = graph.append({Op::add, v, y});
+        const auto term = graph.append({Op::unary, t, 0, 0.0, Unary::neg});
+        sum = graph.append({Op::add, sum, term});
+    }
+    const Program p(graph, {sum});
+    ReverseSlots layout;
+    layout.prepare(p, lanes);
+    layout.prepareValues(p, lanes);
+    const auto plan = compileNative(p, lanes, Sweeps::firstOrder, &layout);
+    check(plan && plan->reverse.size() == 2, "Missing interleaved pullback");
+    check(!exceedsArithmeticBudget(p, lanes, Sweeps::firstOrder, plan->bytes, &layout),
+          "Budget rejected the interleaved image");
+    if (lanes >= 4) {
+        const auto bytes = plan->bytes - plan->reverse.front().offset;
+        check(bytes <= steps * (lanes == 8 ? 48u : 34u),
+              "Repeated stores in interleaved pullback");
+    }
+}
+
 void projection(Index lanes) {
     Graph graph;
     graph.inputs = 3;
@@ -235,6 +265,7 @@ int main() {
         bounds(width);
         packedRanges(width);
         projection(width);
+        interleaved(width);
         indicators(width);
     }
     // A dense chain of active multiplications outgrows the initial

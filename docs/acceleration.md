@@ -308,15 +308,23 @@ can pass its seed to the exponential even if recording the weight placed
 a constant between them. The encoder protects both the incoming and
 outgoing seeds while updating the other parent. This requires a single
 final contribution to the next pullback and a rule that propagates
-nonfinite seeds to a checked slot. A repeated parent or cancellation
-prevents forwarding. Once both parent updates finish, the incoming register
-becomes available again. A copy into another freshly cleared slot can reuse
-the result of an earlier addition to positive zero, including its zero sign.
+nonfinite seeds to a checked slot. Repeated parents and cancellations
+prevent this direct handoff.
 
-Input adjoints occupy fixed slots throughout reverse execution. Compact AVX
-plans keep their running sums in registers until eviction or the end of
-the native region. They still add contributions in the original order and
-write every pending sum before the next region or final finiteness check.
+Compact AVX plans can also keep sums in registers across intervening
+pullbacks. For example, each payment adds to a running balance. The
+balance seed can stay in a register while the payment is differentiated.
+A later contribution consumes the previous sum in the recorded order.
+On reaching an intermediate's own pullback, the encoder protects the
+sum until both reads finish, then retires it before reusing its slot.
+Only rules that propagate nonfinite seeds qualify. Input gradients keep
+their fixed slots. Eviction and region exit write any pending sums to
+memory before replay continues or checks for nonfinite results.
+
+A handoff to a freshly cleared slot can reuse an already accumulated
+adjoint. Under round-to-nearest with gradual underflow, adding positive
+zero again preserves its sign. A raw product, even negative zero, still
+gets the first addition to positive zero.
 A forward operation can overwrite the register holding an adjacent
 temporary after resolving both operands. An adjoint update can reuse
 the register holding the previous sum. The read-only positive zero used
