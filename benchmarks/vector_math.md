@@ -14,6 +14,14 @@ range from six months to 4.5 years. Each option has its own spot `S`,
 annual volatility `v` and effective annual interest rate `r`, giving 51
 independent inputs. Rates and volatilities use decimal units.
 
+Use `--wide` to repeat the 17 maturities ten times, with independent
+market inputs for all 170 options. This gives 510 inputs and more than
+4,096 non-input nodes, exercising compact forward and reverse storage
+on AVX2 and AVX-512. The larger book uses 211 scenarios per sample
+to keep the total number of option valuations similar. Run
+`--wide --smoke` for one sample of 19 scenarios. Both sizes include
+a partial block at every SIMD width.
+
 The first scenario sets spots equal to strikes and rates to zero. A fixed
 seed generates the remaining scenarios with spot between 75% and 125%
 of strike, volatility between 12% and 40%, and rates from -1.5% to 5.5%.
@@ -54,7 +62,7 @@ identical scenarios and alternates execution order. If either plan emits
 no native code, the benchmark skips that JIT pair.
 
 - **Price ns** is the median time per scenario for the portfolio price.
-- **Price+g ns** includes the price and all 51 partials.
+- **Price+g ns** includes the price and all 51 or 510 partials.
 - **Price err** and **Grad err** show the largest errors scaled by
   `1 + abs(reference)` so the comparison also works near zero. The price
   column covers both evaluation paths.

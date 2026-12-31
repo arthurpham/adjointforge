@@ -128,10 +128,12 @@ struct ReverseSlots {
         }
     }
 
-    Index operator[](Index node) const noexcept { return entries[node] & mask; }
+    static Index decodeSlot(std::uint32_t entry) noexcept { return entry & mask; }
+    Index operator[](Index node) const noexcept { return decodeSlot(entries[node]); }
     // A bit per argument tells the first writer to start from positive
     // zero. Repeated arguments set the bit on their first occurrence only.
-    unsigned resets(Index node) const noexcept { return entries[node] >> shift; }
+    static unsigned decodeResets(std::uint32_t entry) noexcept { return entry >> shift; }
+    unsigned resets(Index node) const noexcept { return decodeResets(entries[node]); }
 
     static bool cancels(const Node& n) noexcept {
         return (n.op == Op::sub || n.op == Op::div) && n.a == n.b;

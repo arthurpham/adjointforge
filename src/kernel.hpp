@@ -26,152 +26,6 @@ typename Ops::Vec recoverArgument(const Block& block, Index i) {
     }
 }
 
-template<class Ops, bool compact = false>
-inline void packedPullback(const Block& block, double* adj, Index i, bool native,
-                           bool regularExp = false) {
-    using Vec = typename Ops::Vec;
-    constexpr Index width = Ops::width;
-    const auto& p = block.program;
-    const auto* nodes = p.nodes.data();
-    double* v = block.values;
-    auto read = [&](Index slot) { return Ops::load(v + width * block.primal(slot)); };
-    auto store = [](double* dest, Vec x) {
-        if (!Ops::finite(x)) throw std::overflow_error("Nonfinite SIMD result");
-        Ops::store(dest, x);
-    };
-    const Vec zero = Ops::splat(0.0);
-    const auto at = [&](Index k) {
-        if constexpr (compact) k = (*block.reverse)[k];
-        return adj + k * width;
-    };
-    auto add = [&](Index k, Vec delta) {
-        if (nodes[k].active) {
-            double* ptr = at(k);
-            store(ptr, Ops::add(Ops::load(ptr), delta));
-        }
-    };
-    const auto& n = nodes[i];
-    if (!n.active) return;
-    if constexpr (compact) {
-        // A lane rule may skip a zero seed or update only one branch.
-        // Reset all reused operands before any such early return.
-        const auto mask = block.reverse->resets(i);
-        if (mask & 1u) Ops::store(at(n.a), zero);
-        if (mask & 2u) Ops::store(at(n.b), zero);
-        if (mask & 4u) Ops::store(at(n.c), zero);
-    }
-    const Vec d = Ops::load(at(i));
-    if (native && !Ops::finite(d)) throw std::overflow_error("Nonfinite compiled derivative");
-    const Index a = n.a, b = n.b;
-    switch (n.op) {
-    case Op::input:
-    case Op::constant:
-    case Op::compare: return;
-    case Op::add: add(a, d); add(b, d); return;
-    case Op::sub:
-        if (a != b) { add(a, d); add(b, Ops::neg(d)); }
-        return;
-    case Op::mul:
-        if (nodes[a].active) add(a, Ops::mul(d, read(b)));
-        if (nodes[b].active) add(b, Ops::mul(d, read(a)));
-        return;
-    case Op::choose:
-        add(b, Ops::select(read(a), d, zero));
-        add(n.c, Ops::select(read(a), zero, d));
-        return;
-    case Op::unary:
-        if (n.unary == Unary::neg) { add(a, Ops::neg(d)); return; }
-        if (n.unary == Unary::sqrt && !Ops::anyZero(read(i))) {
-            add(a, Ops::div(d, Ops::add(read(i), read(i))));
-            return;
-        }
-        if (n.unary == Unary::log) { add(a, Ops::div(d, read(a))); return; }
-        if (n.unary == Unary::log1p) {
-            add(a, Ops::div(d, Ops::add(Ops::splat(1.0), read(a))));
-            return;
-        }
-        if (n.unary == Unary::exp) {
-            if (!regularExp) {
-                if constexpr (compact) {
-                    // Forward temporaries are dead. Give the checked lane
-                    // rule its original input in the same slot it used then.
-                    if (block.reverse->temporary(a))
-                        Ops::store(v + width * block.primal(a), recoverArgument<Ops>(block, a));
-                }
-                if (!Ops::all(Comparison::gt, read(a), Ops::splat(expScaleThreshold)))
-                    break;
-            }
-            add(a, Ops::mul(d, read(i)));
-            return;
-        }
-        if (block.math == MathMode::vectorMath && isNormalDistribution(n.unary)) {
-            Vec delta;
-            if (normalDerivative<Ops>(n.unary, read(a), read(i), d, delta)) {
-                add(a, delta);
-                return;
-            }
-        }
-        if (n.unary == Unary::tan) {
-            const Vec y = read(i);
-            add(a, Ops::mul(d, Ops::add(Ops::splat(1.0), Ops::mul(y, y))));
-            return;
-        }
-        if (n.unary == Unary::abs) {
-            const auto x = read(a);
-            const auto positive = Ops::select(Ops::compare(Comparison::gt, x, zero), d, zero);
-            add(a, Ops::select(Ops::compare(Comparison::lt, x, zero), Ops::neg(d), positive));
-            return;
-        }
-        break;
-    case Op::custom: break; // caller-owned derivative, one scalar lane at a time
-    case Op::binary:
-        if (n.binary == Binary::minimum || n.binary == Binary::maximum) {
-            const auto op = n.binary == Binary::minimum ? Comparison::le : Comparison::ge;
-            const Vec left = Ops::compare(op, read(a), read(b));
-            add(a, Ops::select(left, d, zero));
-            add(b, Ops::select(left, zero, d));
-            return;
-        }
-        break;
-    case Op::div: {
-        if (a == b) return;
-        if (!nodes[b].active) { add(a, Ops::div(d, read(b))); return; }
-        // Match denominatorContribution. A tiny quotient or a product
-        // outside the normal range requires the scaled scalar formula.
-        // Check before updating either input to avoid double counting.
-        const Vec quotient = read(i);
-        const Vec product = Ops::mul(d, quotient);
-        if (!Ops::normal(quotient) || !Ops::normal(product)) break;
-        if (nodes[a].active) add(a, Ops::div(d, read(b)));
-        add(b, Ops::neg(Ops::div(product, read(b))));
-        return;
-    }
-    case Op::fused:
-        // Combine repeated partials before adding the old adjoint. A
-        // separately rounded product could overflow or lose cancellation.
-        if (a == n.c && b == n.c) {
-            const auto x = read(a);
-            add(a, Ops::mul(d, Ops::add(Ops::add(x, x), Ops::splat(1.0))));
-            return;
-        }
-        if (a == n.c || b == n.c) {
-            if constexpr (width > 2) {
-                if (Ops::hasFma()) {
-                    add(a, a == n.c ? Ops::fused(d, read(b), d) : Ops::mul(d, read(b)));
-                    add(b, b == n.c ? Ops::fused(d, read(a), d) : Ops::mul(d, read(a)));
-                    return;
-                }
-            }
-            break;
-        }
-        add(a, Ops::mul(d, read(b)));
-        add(b, Ops::mul(d, read(a)));
-        add(n.c, d);
-        return;
-    }
-    if (!Ops::allZero(d)) laneReverse(block, adj, i, width);
-}
-
 // Keep one interval covering the scaled exponential arguments. A
 // grouped forward call contributes its entire span. Only intersecting
 // pullbacks need the checked rules on a compact first-order plan.
@@ -187,6 +41,159 @@ struct ScaledRange {
         return limit <= first || begin >= end;
     }
 };
+
+template<class Ops, bool compact = false>
+inline void packedPullbacks(const Block& block, double* adj, Index begin, Index end,
+                            bool native, const ScaledRange& scaled) {
+    using Vec = typename Ops::Vec;
+    constexpr Index width = Ops::width;
+    const auto& p = block.program;
+    const auto* nodes = p.nodes.data();
+    double* v = block.values;
+    // A compact plan can use direct primals and mapped adjoints.
+    // Resolve both maps once per range before visiting its nodes.
+    const auto* map = compact && width > 2 && !block.reverse->values.empty()
+        ? block.reverse->values.data() : nullptr;
+    auto read = [&](Index slot) { return Ops::load(v + width * (map ? map[slot] : slot)); };
+    auto store = [](double* dest, Vec x) {
+        if (!Ops::finite(x)) throw std::overflow_error("Nonfinite SIMD result");
+        Ops::store(dest, x);
+    };
+    const Vec zero = Ops::splat(0.0);
+    const auto* entries = compact ? block.reverse->entries.data() : nullptr;
+    const auto at = [&](Index k) {
+        if constexpr (compact) k = ReverseSlots::decodeSlot(entries[k]);
+        return adj + k * width;
+    };
+    auto add = [&](Index k, Vec delta) {
+        if (nodes[k].active) {
+            double* ptr = at(k);
+            store(ptr, Ops::add(Ops::load(ptr), delta));
+        }
+    };
+    for (Index i = end; i-- > begin;) {
+        const auto& n = nodes[i];
+        if (!n.active) continue;
+        if constexpr (compact) {
+            // A lane rule may skip a zero seed or update only one branch.
+            // Reset all reused operands before testing the seed.
+            const auto mask = ReverseSlots::decodeResets(entries[i]);
+            if (mask & 1u) Ops::store(at(n.a), zero);
+            if (mask & 2u) Ops::store(at(n.b), zero);
+            if (mask & 4u) Ops::store(at(n.c), zero);
+        }
+        const Vec d = Ops::load(at(i));
+        if (native && !Ops::finite(d)) throw std::overflow_error("Nonfinite compiled derivative");
+        const Index a = n.a, b = n.b;
+        switch (n.op) {
+        case Op::input:
+        case Op::constant:
+        case Op::compare: continue;
+        case Op::add: add(a, d); add(b, d); continue;
+        case Op::sub:
+            if (a != b) { add(a, d); add(b, Ops::neg(d)); }
+            continue;
+        case Op::mul:
+            if (nodes[a].active) add(a, Ops::mul(d, read(b)));
+            if (nodes[b].active) add(b, Ops::mul(d, read(a)));
+            continue;
+        case Op::choose:
+            add(b, Ops::select(read(a), d, zero));
+            add(n.c, Ops::select(read(a), zero, d));
+            continue;
+        case Op::unary:
+            if (n.unary == Unary::neg) { add(a, Ops::neg(d)); continue; }
+            if (n.unary == Unary::sqrt && !Ops::anyZero(read(i))) {
+                add(a, Ops::div(d, Ops::add(read(i), read(i))));
+                continue;
+            }
+            if (n.unary == Unary::log) { add(a, Ops::div(d, read(a))); continue; }
+            if (n.unary == Unary::log1p) {
+                add(a, Ops::div(d, Ops::add(Ops::splat(1.0), read(a))));
+                continue;
+            }
+            if (n.unary == Unary::exp) {
+                if (!compact || !scaled.outside(i, i+1)) {
+                    if constexpr (compact) {
+                        // Forward temporaries are dead. Give the checked lane
+                        // rule its original input in the same slot it used then.
+                        if (block.reverse->temporary(a))
+                            Ops::store(v + width * block.primal(a), recoverArgument<Ops>(block, a));
+                    }
+                    if (!Ops::all(Comparison::gt, read(a), Ops::splat(expScaleThreshold)))
+                        break;
+                }
+                add(a, Ops::mul(d, read(i)));
+                continue;
+            }
+            if (block.math == MathMode::vectorMath && isNormalDistribution(n.unary)) {
+                Vec delta;
+                if (normalDerivative<Ops>(n.unary, read(a), read(i), d, delta)) {
+                    add(a, delta);
+                    continue;
+                }
+            }
+            if (n.unary == Unary::tan) {
+                const Vec y = read(i);
+                add(a, Ops::mul(d, Ops::add(Ops::splat(1.0), Ops::mul(y, y))));
+                continue;
+            }
+            if (n.unary == Unary::abs) {
+                const auto x = read(a);
+                const auto positive = Ops::select(Ops::compare(Comparison::gt, x, zero), d, zero);
+                add(a, Ops::select(Ops::compare(Comparison::lt, x, zero), Ops::neg(d), positive));
+                continue;
+            }
+            break;
+        case Op::custom: break; // caller-owned derivative, one scalar lane at a time
+        case Op::binary:
+            if (n.binary == Binary::minimum || n.binary == Binary::maximum) {
+                const auto op = n.binary == Binary::minimum ? Comparison::le : Comparison::ge;
+                const Vec left = Ops::compare(op, read(a), read(b));
+                add(a, Ops::select(left, d, zero));
+                add(b, Ops::select(left, zero, d));
+                continue;
+            }
+            break;
+        case Op::div: {
+            if (a == b) continue;
+            if (!nodes[b].active) { add(a, Ops::div(d, read(b))); continue; }
+            // Match denominatorContribution. A tiny quotient or a product
+            // outside the normal range requires the scaled scalar formula.
+            // Check before updating either input to avoid double counting.
+            const Vec quotient = read(i);
+            const Vec product = Ops::mul(d, quotient);
+            if (!Ops::normal(quotient) || !Ops::normal(product)) break;
+            if (nodes[a].active) add(a, Ops::div(d, read(b)));
+            add(b, Ops::neg(Ops::div(product, read(b))));
+            continue;
+        }
+        case Op::fused:
+            // Combine repeated partials before adding the old adjoint. A
+            // separately rounded product could overflow or lose cancellation.
+            if (a == n.c && b == n.c) {
+                const auto x = read(a);
+                add(a, Ops::mul(d, Ops::add(Ops::add(x, x), Ops::splat(1.0))));
+                continue;
+            }
+            if (a == n.c || b == n.c) {
+                if constexpr (width > 2) {
+                    if (Ops::hasFma()) {
+                        add(a, a == n.c ? Ops::fused(d, read(b), d) : Ops::mul(d, read(b)));
+                        add(b, b == n.c ? Ops::fused(d, read(a), d) : Ops::mul(d, read(a)));
+                        continue;
+                    }
+                }
+                break;
+            }
+            add(a, Ops::mul(d, read(b)));
+            add(b, Ops::mul(d, read(a)));
+            add(n.c, d);
+            continue;
+        }
+        if (!Ops::allZero(d)) laneReverse(block, adj, i, width);
+    }
+}
 
 // A single strict range check establishes both that the fast math
 // approximation is valid and that the ordinary derivative is safe.
@@ -400,20 +407,26 @@ inline bool runPacked(const Block& block) {
     } else {
         Ops::store(seedAt(block.output), Ops::splat(1.0));
     }
-    next = nativeReverse ? block.native->reverse.data() : nullptr;
-    for (Index i = p.nodes.size(); i-- > p.inputs;) {
-        if (next && i + 1 == next->end) {
-            const auto& span = *next++;
-            if (scaled.outside(span.begin, span.end)) {
-                span.run(v, adj);
-                i = span.begin;
-                continue;
-            }
-        }
+    // Native spans are in descending order. Interpret each gap as
+    // one range. A span touched by a scaled exponential joins the gap
+    // so the checked lane rules see each node exactly once.
+    const auto interpret = [&](Index begin, Index end) {
+        if (begin == end) return;
         if (block.reverse)
-            packedPullback<Ops, true>(block, adj, i, next != nullptr, scaled.outside(i, i+1));
-        else packedPullback<Ops>(block, adj, i, next != nullptr);
+            packedPullbacks<Ops, true>(block, adj, begin, end, nativeReverse, scaled);
+        else packedPullbacks<Ops>(block, adj, begin, end, nativeReverse, scaled);
+    };
+    Index end = p.nodes.size();
+    if (nativeReverse) {
+        for (const auto& span : block.native->reverse) {
+            if (!span.run) break;
+            if (!scaled.outside(span.begin, span.end)) continue;
+            interpret(span.end, end);
+            span.run(v, adj);
+            end = span.begin;
+        }
     }
+    interpret(p.inputs, end);
     // Compiled updates accumulate into input and intermediate slots. An
     // infinite intermediate need not reach any input (e.g. x - x). Once
     // nonfinite, a slot cannot become finite through further additions.
@@ -441,7 +454,7 @@ inline const double* productSweep(const Block& block, Index column, bool nativeT
             continue;
         }
         if (!p.nodes[i].active) continue;
-        packedPullback<Ops>(block, db, i, next != nullptr);
+        packedPullbacks<Ops>(block, db, i, i+1, next != nullptr, {});
         packedCurvature<Ops>(block, i, d, db);
     }
     if (next) {

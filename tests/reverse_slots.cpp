@@ -333,6 +333,50 @@ void reportFailure(af::Backend backend, af::Compilation mode) {
     }
 }
 
+// Callbacks at both ends and between native spans must each see a live
+// seed exactly once, including when a scaled exponential joins two gaps.
+void gaps(af::Backend backend, af::Compilation mode, Size steps) {
+    Size visits = 0;
+    const af::CustomUnary identity([](double x) { return x; },
+                                   [&](double) { ++visits; return 1.0; });
+    af::Recorder r;
+    const auto x = r.input(), t = r.input();
+    auto y = identity(x);
+    for (Size part = 0; part < 3; ++part) {
+        for (Size k = 0; k < steps; ++k) y = y + x;
+        if (part == 1) y = y + 1e300 * af::exp(-t);
+        y = identity(y);
+    }
+    const auto f = r.finalizeAndReset({y, y});
+    const af::Accelerator plan(f, backend, mode);
+    if (plan.width() > 1)
+        check((plan.mappingBytes() != 0) == (steps == 128), "Unexpected gap layout");
+    auto work = plan.createWorkspace();
+    Vec inputs(2*rows), values(2*rows), seeds(2*rows), gradients(2*rows);
+    for (Size pass = 0; pass < 3; ++pass) {
+        Size active = 0;
+        for (Size i = 0; i < rows; ++i) {
+            inputs[2*i] = 0.125;
+            inputs[2*i+1] = pass == 1 && i%3 == 0 ? 760.0 : 695.0;
+            seeds[2*i] = 2.0;
+            seeds[2*i+1] = i%5 ? -1.0 : -2.0;
+            if (i%5) ++active;
+        }
+        visits = 0;
+        plan.evaluateVjp(work, inputs, rows, values, seeds, gradients);
+        check(visits == 4*active, "Wrong number of interpreted pullbacks");
+        for (Size i = 0; i < rows; ++i) {
+            const double dx = i%5 ? static_cast<double>(3*steps + 1) : 0.0;
+            check(gradients[2*i] == dx, "Lost a reverse span");
+            if (i%5) {
+                const double expected = -std::exp(std::log(1e300) - inputs[2*i+1]);
+                check(std::abs(gradients[2*i+1]/expected - 1.0) < 1e-12,
+                      "Wrong derivative in checked gap");
+            } else check(gradients[2*i+1] == 0.0, "Stale seed in checked gap");
+        }
+    }
+}
+
 // An overflowing seed must reach a checked slot even after a long chain.
 // The first two operations have a zero derivative, despite active inputs.
 void hiddenOverflow(af::Backend backend, af::Compilation mode, bool quotient) {
@@ -379,6 +423,8 @@ int main() {
             scanOverflow(target, mode, false);
             scanOverflow(target, mode, true);
             reportFailure(target, mode);
+            gaps(target, mode, 4);
+            gaps(target, mode, 128);
             hiddenOverflow(target, mode, true);
             hiddenOverflow(target, mode, false);
         }

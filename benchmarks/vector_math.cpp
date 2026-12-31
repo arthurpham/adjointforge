@@ -15,15 +15,14 @@
 namespace {
 namespace af = adjointforge;
 using Buffer = std::vector<double>;
-constexpr std::size_t trades = 17;
-constexpr std::size_t inputs = 3 * trades;
+constexpr std::size_t tenors = 17;
 
-double years(std::size_t k) { return 0.5 + 0.25 * static_cast<double>(k); }
-double strike(std::size_t k) { return 80.0 + 2.5 * static_cast<double>(k); }
-double notional(std::size_t k) { return 100.0 + 5.0 * static_cast<double>(k); }
+double years(std::size_t k) { return 0.5 + 0.25 * static_cast<double>(k % tenors); }
+double strike(std::size_t k) { return 80.0 + 2.5 * static_cast<double>(k % tenors); }
+double notional(std::size_t k) { return 100.0 + 5.0 * static_cast<double>(k % tenors); }
 
 // Each option pays notional * max(log(terminal spot / strike), 0).
-af::Function record() {
+af::Function record(std::size_t trades) {
     af::Recorder r;
     af::Scalar price = 0.0;
     for (std::size_t k = 0; k < trades; ++k) {
@@ -42,8 +41,10 @@ af::Function record() {
 }
 
 struct Markets {
+    const std::size_t inputs;
     Buffer levels, prices, gradients;
-    explicit Markets(std::size_t rows) : levels(rows * inputs), prices(rows), gradients(levels.size()) {
+    Markets(std::size_t rows, std::size_t trades)
+        : inputs(3 * trades), levels(rows * inputs), prices(rows), gradients(levels.size()) {
         std::mt19937 engine(877);
         auto draw = [&] { return static_cast<double>(engine() % 20001) * 0.0001 - 1.0; };
         const auto densityScale = 1.0L / std::sqrt(2.0L * std::acos(-1.0L));
@@ -99,7 +100,7 @@ struct Runner {
            af::MathMode math, std::size_t rows, std::size_t samples)
         : plan(f, target, mode, math),
           pricesOnly(plan.createWorkspace(af::WorkspaceMode::valuesOnly)),
-          reverse(plan.createWorkspace()), values(rows), gradients(rows * inputs),
+          reverse(plan.createWorkspace()), values(rows), gradients(rows * f.inputCount()),
           priceTimes(samples), gradientTimes(samples) {
         if (plan.backend() != target) throw std::runtime_error("Unexpected backend fallback");
     }
@@ -120,7 +121,7 @@ struct Runner {
             if (!pass) continue; // Warm-up.
             auto& times = risk ? gradientTimes : priceTimes;
             times[pass - 1] = elapsed.count() / static_cast<double>(rows);
-            checksum += values[pass] + (risk ? gradients[pass * inputs + inputs - 1] : 0.0);
+            checksum += values[pass] + (risk ? gradients[(pass + 1) * markets.inputs - 1] : 0.0);
         }
     }
 
@@ -139,10 +140,10 @@ struct Runner {
     }
 };
 
-void benchmark(std::size_t rows, std::size_t samples) {
-    const auto f = record();
-    const Markets markets(rows);
-    std::cout << "Log-return options, rows " << rows << ", inputs " << inputs << ", nodes "
+void benchmark(std::size_t rows, std::size_t samples, std::size_t trades) {
+    const auto f = record(trades);
+    const Markets markets(rows, trades);
+    std::cout << "Log-return options, rows " << rows << ", inputs " << markets.inputs << ", nodes "
               << f.nodeCount() << ", samples " << samples << '\n'
               << "Backend   Compilation  Math       Lanes     Price ns    Price+g ns    Price err     Grad err   Checksum\n";
     Runner scalar(f, af::Backend::scalar, af::Compilation::interpret, af::MathMode::standard, rows, samples);
@@ -176,10 +177,13 @@ void benchmark(std::size_t rows, std::size_t samples) {
 } // namespace
 
 int main(int argc, char** argv) {
-    const bool smoke = argc == 2 && std::string_view(argv[1]) == "--smoke";
-    if (argc != 1 && !smoke) {
-        std::cerr << "Usage: adjointforge_vector_math_benchmark [--smoke]\n";
+    const bool wide = argc > 1 && std::string_view(argv[1]) == "--wide";
+    const int next = wide ? 2 : 1;
+    const bool smoke = argc == next + 1 && std::string_view(argv[next]) == "--smoke";
+    if (argc != next && !smoke) {
+        std::cerr << "Usage: adjointforge_vector_math_benchmark [--wide] [--smoke]\n";
         return 2;
     }
-    benchmark(smoke ? 67 : 2051, smoke ? 1 : 7);
+    const auto rows = wide ? (smoke ? 19u : 211u) : (smoke ? 67u : 2051u);
+    benchmark(rows, smoke ? 1 : 7, wide ? 10 * tenors : tenors);
 }
