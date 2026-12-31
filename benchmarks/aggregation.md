@@ -34,6 +34,12 @@ Generated code size and logical scratch are separate. Scratch includes
 batch staging and partial results, and excludes the graph, thresholds,
 descriptors, caller inputs and destinations, and thread stacks.
 
+The expanded graph includes 492 selections between zero and one. Their
+comparisons need no derivative updates. Compact reverse storage uses
+602 adjoint slots for this graph, down from 1,060. This saves 458 packed
+vectors per worker. The forward comparisons still include exact ties,
+and the positive-part selections still propagate the active branch.
+
 Manual aggregation reuses one partial result. The reducer reserves all
 eight group results so the caller can request them without allocating
 during evaluation. This can raise scratch for a small graph with many

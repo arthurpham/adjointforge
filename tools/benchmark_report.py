@@ -452,9 +452,10 @@ def check_aggregation_size(key, sizes, check_scratch):
     code = sizes.get(key[:-3] + "_code")
     allowed = {scratch}
     if expanded and packed:
-        # The expanded graph has 1,060 live adjoint slots. Retain the
-        # dense measurement for comparisons with older schema-2 reports.
-        allowed.add(scratch - 8*packed*(nodes - 1060 - compiled))
+        # Conditions of fixed indicators share the zero seed. Older
+        # schema-2 runs used 1,060 live slots or a dense layout.
+        for live in (602, 1060):
+            allowed.add(scratch - 8*packed*(nodes - live - compiled))
     check_scratch(key, allowed, 16*nodes*workers if packed else 0)
     require((code != 0) == compiled, "Incorrect aggregation code size")
     if not expanded:

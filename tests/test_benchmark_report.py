@@ -713,6 +713,13 @@ Interleaved 524294 2097432 5.603"""
                 report(LOG + AGGREGATION.replace(old, new, 1))
         packed = AGGREGATION.replace("171416", "145560")
         self.assertEqual(report(LOG + packed, current)["bytes"][key + "expanded_scratch"], 145560)
+        indicators = AGGREGATION.replace("171416", "138232")
+        revised = report(LOG + indicators, report(LOG + packed))
+        self.assertEqual(revised["bytes"][key + "expanded_scratch"], 138232)
+        with self.assertRaises(ValueError):
+            report(LOG + indicators.replace("138232", "138216"))
+        fallback = AGGREGATION.replace("171416 9024", "138184 0")
+        self.assertIn("aggregation/SSE2/interpreted/expanded_ms", report(LOG + fallback)["times"])
         fallback = AGGREGATION.replace("171416 9024", "171384 0")
         self.assertIn("aggregation/SSE2/interpreted/expanded_ms", report(LOG + fallback)["times"])
         del current["bytes"][key + "manual_code"]

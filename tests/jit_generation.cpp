@@ -148,6 +148,41 @@ void projection(Index lanes) {
     }
 }
 
+// An indicator report depends on its comparison in the forward pass.
+// Neither outcome contributes to the comparison in the reverse pass.
+void indicators(Index lanes) {
+    Graph graph;
+    graph.inputs = 1;
+    const auto x = graph.append({Op::input, 0});
+    const auto zero = graph.append({Op::constant, 0, 0, 0.0});
+    const auto one = graph.append({Op::constant, 0, 0, 1.0});
+    auto sum = graph.append({Op::mul, x, x});
+    for (Index i = 0; i < 512; ++i) {
+        const auto limit = graph.append({Op::constant, 0, 0, static_cast<double>(i)});
+        const auto test = graph.append({Op::compare, x, limit});
+        Node choose{Op::choose, test, one};
+        choose.c = zero;
+        sum = graph.append({Op::add, sum, graph.append(choose)});
+    }
+    const Program p(graph, {sum});
+    ReverseSlots layout;
+    layout.prepare(p, lanes);
+    layout.prepareValues(p, lanes);
+    check(layout.count != 0, "Missing indicator layout");
+    Index condition = layout.count;
+    for (Index i = p.inputs; i < p.nodes.size(); ++i) {
+        if (p.nodes[i].op != Op::compare) continue;
+        if (condition == layout.count) condition = layout[i];
+        check(layout[i] == condition, "Allocated a seed per indicator condition");
+    }
+    const auto plan = compileNative(p, lanes, Sweeps::firstOrder, &layout);
+    check(plan && plan->reverse.size() == 2, "Fragmented fixed indicator pullback");
+    check(plan->reverse.front().begin == p.inputs && plan->reverse.front().end == p.nodes.size(),
+          "Missed a reporting boundary");
+    check(!exceedsArithmeticBudget(p, lanes, Sweeps::firstOrder, plan->bytes, &layout),
+          "Incorrect indicator budget");
+}
+
 void cancelled() {
     // At this length active products exceed the HVP budget. The same
     // number of cancelling differences must still get native code.
@@ -200,6 +235,7 @@ int main() {
         bounds(width);
         packedRanges(width);
         projection(width);
+        indicators(width);
     }
     // A dense chain of active multiplications outgrows the initial
     // estimate. A much larger one must fall back as a whole at 16 MiB.

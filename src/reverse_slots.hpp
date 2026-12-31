@@ -135,6 +135,14 @@ struct ReverseSlots {
         return (n.op == Op::sub || n.op == Op::div) && n.a == n.b;
     }
 
+    // A comparison has no derivative. A selection with two passive
+    // alternatives also writes no parent, even for an active condition.
+    // These nodes must keep their own seeds visible to the final scan.
+    static bool noContributions(const Program& p, const Node& n) noexcept {
+        return n.op == Op::compare || cancels(n) ||
+               (n.op == Op::choose && !p.nodes[n.b].active && !p.nodes[n.c].active);
+    }
+
     // A compiled sweep checks its remaining adjoints at the end. Reuse
     // only seeds whose nonfinite values necessarily reach an active parent
     // or a checked interpreter boundary. In particular x-x and x/x do not
@@ -177,7 +185,7 @@ struct ReverseSlots {
                     if (zero == unused) zero = next++;
                     slots[i] = zero;
                 }
-                if (n.op == Op::compare || cancels(n)) continue;
+                if (noContributions(p, n)) continue;
                 const auto seed = slots[i];
                 std::uint32_t bit = 1u << shift;
                 Program::operands(n, [&](Index id) {
