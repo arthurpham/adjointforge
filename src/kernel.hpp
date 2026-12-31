@@ -3,11 +3,32 @@
 #include "dispatch.hpp"
 #include "hvp_kernel.hpp"
 #include "vector_math.hpp"
+#include <algorithm>
 
 namespace adjointforge::detail {
 
+// Revisit only the few explicitly allowed operations in a released
+// argument. Stop at a saved primal. Each arm uses the original SIMD
+// operator, including the same rounding and ordering of the operands.
+template<class Ops>
+typename Ops::Vec recoverArgument(const Block& block, Index i) {
+    if (!block.reverse->temporary(i))
+        return Ops::load(block.values + Ops::width * block.primal(i));
+    const auto& n = block.program.nodes[i];
+    const auto a = recoverArgument<Ops>(block, n.a);
+    switch (n.op) {
+    case Op::unary: return Ops::neg(a);
+    case Op::add: return Ops::add(a, recoverArgument<Ops>(block, n.b));
+    case Op::sub: return Ops::sub(a, recoverArgument<Ops>(block, n.b));
+    case Op::mul: return Ops::mul(a, recoverArgument<Ops>(block, n.b));
+    case Op::div: return Ops::div(a, recoverArgument<Ops>(block, n.b));
+    default: throw std::logic_error("Invalid compact exponential argument");
+    }
+}
+
 template<class Ops, bool compact = false>
-inline void packedPullback(const Block& block, double* adj, Index i, bool native) {
+inline void packedPullback(const Block& block, double* adj, Index i, bool native,
+                           bool regularExp = false) {
     using Vec = typename Ops::Vec;
     constexpr Index width = Ops::width;
     const auto& p = block.program;
@@ -69,8 +90,17 @@ inline void packedPullback(const Block& block, double* adj, Index i, bool native
             add(a, Ops::div(d, Ops::add(Ops::splat(1.0), read(a))));
             return;
         }
-        if (n.unary == Unary::exp &&
-            !Ops::anyZero(Ops::compare(Comparison::gt, read(a), Ops::splat(expScaleThreshold)))) {
+        if (n.unary == Unary::exp) {
+            if (!regularExp) {
+                if constexpr (compact) {
+                    // Forward temporaries are dead. Give the checked lane
+                    // rule its original input in the same slot it used then.
+                    if (block.reverse->temporary(a))
+                        Ops::store(v + width * block.primal(a), recoverArgument<Ops>(block, a));
+                }
+                if (!Ops::all(Comparison::gt, read(a), Ops::splat(expScaleThreshold)))
+                    break;
+            }
             add(a, Ops::mul(d, read(i)));
             return;
         }
@@ -128,21 +158,69 @@ inline void packedPullback(const Block& block, double* adj, Index i, bool native
     if (!Ops::allZero(d)) laneReverse(block, adj, i, width);
 }
 
+// Keep one interval covering the scaled exponential arguments. A
+// grouped forward call contributes its entire span. Only intersecting
+// pullbacks need the checked rules on a compact first-order plan.
+struct ScaledRange {
+    Index first;
+    Index end = 0;
+
+    void include(Index begin, Index limit) noexcept {
+        first = (std::min)(first, begin);
+        end = (std::max)(end, limit);
+    }
+    bool outside(Index begin, Index limit) const noexcept {
+        return limit <= first || begin >= end;
+    }
+};
+
+// A single strict range check establishes both that the fast math
+// approximation is valid and that the ordinary derivative is safe.
+// At -700 the vector price is still valid, but the pullback is scaled.
+template<class Ops>
+inline bool vectorExponential(typename Ops::Vec x, MathMode math, ScaledRange* scaled,
+                              Index first, Index end) {
+    constexpr double limit = -expScaleThreshold;
+    static_assert(limit == 700.0);
+    const bool packed = math != MathMode::standard;
+    if (packed && Ops::all(Comparison::lt, Ops::magnitude(x), Ops::splat(limit)))
+        return true;
+    if (scaled && !Ops::all(Comparison::gt, x, Ops::splat(expScaleThreshold)))
+        scaled->include(first, end);
+    return packed && Ops::all(Comparison::le, Ops::magnitude(x), Ops::splat(limit));
+}
+
 // All arguments of a batch are ready. Keep the existing per-vector
 // math policy and the scaled derivative guard. The enclosing span
 // checks every result, including the inputs to the second native part.
 template<class Ops>
-inline void runExponentials(const ExpBatch& batch, double* v, MathMode math, bool& nativeReverse) {
+inline void runExponentials(const ExpBatch& batch, double* v, MathMode math,
+                            ScaledRange* scaled, Index end) {
     constexpr Index width = Ops::width;
-    for (Index j = 0; j < batch.count; ++j) {
+    // Independent pairs let the compiler overlap the two polynomial
+    // evaluations. An outlier and the remaining groups take the usual
+    // per-vector path, preserving its exact library fallback policy.
+    Index j = 0;
+    if (math != MathMode::standard) {
+        const auto limit = Ops::splat(-expScaleThreshold);
+        for (; j+2 <= batch.count; j+=2) {
+            const auto p0 = batch.slots[j];
+            const auto x0 = Ops::load(v + width * p0.argument);
+            const auto p1 = batch.slots[j+1];
+            const auto x1 = Ops::load(v + width * p1.argument);
+            if (Ops::all(Comparison::lt, Ops::magnitude(x0), limit) &&
+                Ops::all(Comparison::lt, Ops::magnitude(x1), limit)) {
+                Ops::store(v + width * p0.result, vectorExp<Ops>(x0));
+                Ops::store(v + width * p1.result, vectorExp<Ops>(x1));
+            } else break;
+        }
+    }
+    for (; j < batch.count; ++j) {
         const auto pair = batch.slots[j];
         const auto* arg = v + width * pair.argument;
         auto* dest = v + width * pair.result;
         const auto x = Ops::load(arg);
-        if (nativeReverse && Ops::anyZero(Ops::compare(Comparison::gt, x, Ops::splat(expScaleThreshold))))
-            nativeReverse = false;
-        if (math != MathMode::standard &&
-            !Ops::anyZero(Ops::compare(Comparison::le, Ops::magnitude(x), Ops::splat(700.0)))) {
+        if (vectorExponential<Ops>(x, math, scaled, batch.begin, end)) {
             Ops::store(dest, vectorExp<Ops>(x));
         } else {
             for (Index k = 0; k < width; ++k) dest[k] = std::exp(arg[k]);
@@ -165,7 +243,10 @@ inline bool runPacked(const Block& block) {
         if (!Ops::finite(x)) throw std::overflow_error("Nonfinite SIMD result");
         Ops::store(dest, x);
     };
-    bool nativeReverse = block.native && block.adjoints;
+    // Guard before the next region reuses temporary arguments. Checked
+    // reverse execution needs the same information as the native sweep.
+    ScaledRange scaled{p.nodes.size()};
+    auto* guard = block.adjoints ? &scaled : nullptr;
     const Span* next = block.native ? block.native->forward.data() : nullptr;
     Index batch = 0;
     for (Index i = p.inputs; i < p.nodes.size(); ++i) {
@@ -174,7 +255,7 @@ inline bool runPacked(const Block& block) {
             if constexpr (width >= 4) {
                 const auto& groups = block.native->exponentials;
                 if (batch < groups.size() && groups[batch].begin == i)
-                    runExponentials<Ops>(groups[batch++], v, block.math, nativeReverse);
+                    runExponentials<Ops>(groups[batch++], v, block.math, guard, next->end);
             }
             // An invalid temporary can be hidden by a later operation
             // such as a reciprocal. Check the full region before continuing.
@@ -201,14 +282,9 @@ inline bool runPacked(const Block& block) {
             store(dest, Ops::div(read(a), read(b)));
             continue;
         case Op::unary:
-            // If any scaled exponential is needed, retain packed forward
-            // execution but use checked reverse and tangent rules for this block.
-            if (nativeReverse && n.unary == Unary::exp && n.active &&
-                Ops::anyZero(Ops::compare(Comparison::gt, read(a), Ops::splat(expScaleThreshold))))
-                nativeReverse = false;
-            if (n.unary == Unary::exp && block.math != MathMode::standard) {
+            if (n.unary == Unary::exp) {
                 const Vec x = read(a);
-                if (Ops::allZero(Ops::compare(Comparison::gt, Ops::magnitude(x), Ops::splat(700.0)))) {
+                if (vectorExponential<Ops>(x, block.math, n.active ? guard : nullptr, i, i+1)) {
                     store(dest, vectorExp<Ops>(x));
                     continue;
                 }
@@ -254,6 +330,8 @@ inline bool runPacked(const Block& block) {
 
     auto* adj = block.adjoints;
     if (!adj) return false;
+    // Directional sweeps use a direct layout and must switch together.
+    bool nativeReverse = block.native && (!scaled.end || block.reverse);
     // A zero root needs a lane-wise seed check: zero adjoints are legal,
     // other seeds must report the singularity at the first affected row.
     if (nativeReverse) {
@@ -288,12 +366,15 @@ inline bool runPacked(const Block& block) {
     next = nativeReverse ? block.native->reverse.data() : nullptr;
     for (Index i = p.nodes.size(); i-- > p.inputs;) {
         if (next && i + 1 == next->end) {
-            next->run(v, adj);
-            i = next->begin;
-            ++next;
-            continue;
+            const auto& span = *next++;
+            if (scaled.outside(span.begin, span.end)) {
+                span.run(v, adj);
+                i = span.begin;
+                continue;
+            }
         }
-        if (block.reverse) packedPullback<Ops, true>(block, adj, i, next != nullptr);
+        if (block.reverse)
+            packedPullback<Ops, true>(block, adj, i, next != nullptr, scaled.outside(i, i+1));
         else packedPullback<Ops>(block, adj, i, next != nullptr);
     }
     // Compiled updates accumulate into input and intermediate slots. An

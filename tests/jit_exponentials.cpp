@@ -47,7 +47,7 @@ bool layout(Index lanes) {
         return true;
     }
     check(!slots.values.empty() && !plan->exponentials.empty(), "Missing compact exponential batches");
-    Index batched = 0;
+    Index batched = 0, released = 0;
     for (const auto& batch : plan->exponentials) {
         const auto span = std::find_if(plan->forward.begin(), plan->forward.end(),
             [&](const Span& s) { return s.begin == batch.begin; });
@@ -70,6 +70,7 @@ bool layout(Index lanes) {
                 const auto pair = batch.slots[count++];
                 check(pair.argument == slots.primal(n.a) && pair.result == slots.primal(i),
                       "Wrong physical exponential slots");
+                if (slots.temporary(n.a)) ++released;
                 late = true;
             }
             dependent[i-span->begin] = late;
@@ -77,6 +78,7 @@ bool layout(Index lanes) {
         check(count == batch.count, "Missing grouped operation");
         batched += count;
     }
+    check(released > 900, "Too many saved exponential arguments");
     check(batched > 900, "Unexpected fragmentation of independent expressions");
     return true;
 }
@@ -157,6 +159,86 @@ void prices(const af::Function& f, af::Backend backend, af::MathMode math) {
     }
 }
 
+// A repeated argument doubles the work of rebuilding its expression.
+// Four doublings cost 15 additions. Adding a negation fits the budget,
+// but one further operation must keep the original argument instead.
+void recoveryBounds(Index lanes) {
+    if (lanes < 4) return;
+    Graph graph;
+    graph.inputs = 1;
+    const auto x = graph.append({Op::input, 0});
+    auto a = x;
+    for (Index i = 0; i < 4; ++i) a = graph.append({Op::add, a, a});
+    a = graph.append({Op::unary, a, 0, 0.0, Unary::neg});
+    auto sum = graph.append({Op::unary, a, 0, 0.0, Unary::exp});
+    const auto b = graph.append({Op::sub, a, x});
+    sum = graph.append({Op::add, sum, graph.append({Op::unary, b, 0, 0.0, Unary::exp})});
+    while (graph.nodes.size() < ReverseSlots::region + graph.inputs)
+        sum = graph.append({Op::add, sum, x});
+    const auto boundary = sum;
+    sum = graph.append({Op::unary, sum, 0, 0.0, Unary::exp});
+    const auto exported = graph.append({Op::mul, x, x});
+    sum = graph.append({Op::add, sum, graph.append({Op::unary, exported, 0, 0.0, Unary::exp})});
+    while (graph.nodes.size() < 5000) sum = graph.append({Op::add, sum, x});
+    const Program p(graph, {sum, exported});
+    ReverseSlots layout;
+    layout.prepare(p, lanes);
+    layout.prepareValues(p, lanes);
+    check(layout.temporary(a), "Short exponential argument was retained");
+    check(!layout.temporary(b), "Exceeded the recovery work limit");
+    check(!layout.temporary(boundary), "Discarded a cross-region operand");
+    check(!layout.temporary(exported), "Discarded an exported argument");
+}
+
+// Force a later region to reuse the first argument's slot. At -760,
+// the recorded exponential is zero but the weighted derivative survives.
+// The second exponent uses a repeated expression beyond the work limit.
+void recoverTiny(af::Backend backend, af::MathMode math) {
+    af::Recorder r;
+    const auto u = r.input(), v = r.input(), x = r.input();
+    const auto arg = -((u-0.25)/2.0)*2.0;
+    const auto first = 1e300*af::exp(arg);
+    auto sum = x;
+    for (Index k = 0; k < 900; ++k) {
+        sum = sum + af::exp(-(x*x + x)*0.125);
+        if (k%225 == 224) sum = af::sin(sum); // Separate native pullbacks.
+    }
+    auto doubled = -v/32.0;
+    for (Index k = 0; k < 5; ++k) doubled = doubled + doubled;
+    const auto second = 1e300*af::exp(doubled);
+    const auto f = r.finalizeAndReset({first, second, sum, first});
+    const af::Accelerator jit(f, backend, af::Compilation::jit, math);
+    auto scalar = f.createWorkspace();
+    auto work = jit.createWorkspace();
+    const auto rows = 2*jit.width()+1;
+    Buffer inputs(3*rows), seeds(4*rows), y(4*rows), g(3*rows), ref(y), grad(g);
+    // Visit each end separately, both ends and neither on one workspace.
+    for (Index pass = 0; pass < 4; ++pass) {
+        const bool start = pass == 0 || pass == 2, end = pass == 1 || pass == 2;
+        for (Index i = 0; i < rows; ++i) {
+            const double tiny = i%2 ? 700.0 : 760.0;
+            const double normal = i%2 ? std::nextafter(700.0, 0.0) : 695.0;
+            inputs[3*i] = (start ? tiny : normal) + 0.25;
+            inputs[3*i+1] = end ? tiny : normal;
+            inputs[3*i+2] = static_cast<double>(i+1)/128;
+            seeds[4*i] = 0.25;
+            seeds[4*i+1] = -1;
+            seeds[4*i+2] = 0.5;
+            seeds[4*i+3] = 0.5;
+        }
+        af::evaluateBatchVjp(f, scalar, inputs, rows, ref, seeds, grad);
+        jit.evaluateVjp(work, inputs, rows, y, seeds, g);
+        check((y[0] == 0) == start && (y[1] == 0) == end, "Wrong rounded price");
+        for (Index i = 0; i < rows; ++i) {
+            check(std::abs(g[3*i+2] - grad[3*i+2]) < 1e-10*(1.0+std::abs(grad[3*i+2])),
+                  "Unaffected span disagrees with scalar replay");
+            for (Index k = 3*i; k < 3*i+2; ++k)
+                check(grad[k] != 0 && std::abs(g[k]/grad[k]-1.0) < 1e-12,
+                      "Scaled derivative disagrees with scalar replay");
+        }
+    }
+}
+
 void failure(af::Backend backend) {
     af::Recorder r;
     const auto x = r.input(), other = r.input();
@@ -194,8 +276,11 @@ int main() {
         const Index width = target == af::Backend::sse2 ? 2 : target == af::Backend::avx2 ? 4 : 8;
         if (!layout(width)) return 77;
         discounts(width);
-        for (auto math : {af::MathMode::standard, af::MathMode::vectorExp, af::MathMode::vectorMath})
+        recoveryBounds(width);
+        for (auto math : {af::MathMode::standard, af::MathMode::vectorExp, af::MathMode::vectorMath}) {
             prices(f, target, math);
+            recoverTiny(target, math);
+        }
         failure(target);
         tested = true;
     }

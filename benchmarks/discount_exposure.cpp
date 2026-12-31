@@ -38,7 +38,7 @@ void generate(Size first, Size n, af::BufferView tile) {
             tile.data[i*dates+j] = shock(scenario(first+i, j));
 }
 
-af::Function model() {
+af::Function model(bool scaled) {
     af::Recorder r;
     std::array<af::Scalar, buckets> curve;
     std::array<af::Scalar, dates> shifts;
@@ -55,6 +55,12 @@ af::Function model() {
         outputs[0] += af::select(pv > 0.0, pv, 0.0);
     }
     outputs[0] /= static_cast<double>(dates);
+    if (scaled) {
+        // At the base market the price rounds to zero. A large seed
+        // and a large slope give a measurable first-bucket derivative.
+        const auto arg = -760.0 + (curve[0]-rates[0])*1e30;
+        outputs[0] += 1e300*af::exp(arg);
+    }
     return r.finalizeAndReset(outputs);
 }
 
@@ -76,7 +82,7 @@ struct Result {
     }
 };
 
-Result reference(Size paths) {
+Result reference(Size paths, bool scaled) {
     struct Point { double pv = -strike; std::array<double, buckets> delta{}; };
     std::array<Point, 64> table{};
     for (Size s = 0; s < table.size(); ++s) {
@@ -98,6 +104,8 @@ Result reference(Size paths) {
             for (Size k = 0; k < buckets; ++k) result.gradient[k] += point.delta[k]/dates;
         }
     }
+    // Combine the factors in log space to avoid intermediate underflow.
+    if (scaled) result.gradient[0] += paths * std::exp(330*std::log(10.0)-760);
     return result;
 }
 } // namespace
@@ -107,18 +115,20 @@ int main(int argc, char** argv) {
     int first = uneven ? 2 : 1;
     const bool sweep = argc > first && std::string_view(argv[first]) == "--sweep";
     if (sweep) ++first;
+    const bool scaled = argc > first && std::string_view(argv[first]) == "--scaled";
+    if (scaled) ++first;
     const bool smoke = argc == first + 1 && std::string_view(argv[first]) == "--smoke";
     if (argc != first && !smoke) return 2;
     const Size paths = smoke ? 137 : 8195, samples = smoke ? 1 : 7, groups = uneven ? 5 : 8;
-    const auto f = model();
-    const auto expected = reference(paths);
+    const auto f = model(scaled);
+    const auto expected = reference(paths, scaled);
     af::Aggregation reports;
     reports.addSum(0);
     for (Size j = 1; j <= dates; ++j) {
         reports.addSum(j);
         reports.addPositivePart(j);
     }
-    std::cout << "Discount exposure, groups " << groups << ", paths " << paths
+    std::cout << (scaled ? "Scaled discount" : "Discount") << " exposure, groups " << groups << ", paths " << paths
               << ", nodes " << f.nodeCount() << ", samples " << samples << '\n';
     std::cout << "Math Engine Backend Workers Groups Paths Nodes Code_bytes Map_bytes Workspace_bytes Median_ms\n";
     for (const auto math : {af::MathMode::standard, af::MathMode::vectorMath}) {

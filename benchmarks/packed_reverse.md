@@ -121,3 +121,12 @@ Each median covers seven warm calls
 including path generation, reduction and the final fold. Setup and
 verification are outside the timer. `--smoke` uses 137 paths and one
 warm sample. On Visual Studio the executable is in `perf/Release`.
+
+Use `--scaled` before `--smoke` or at the end of a full run to exercise
+the checked pullback in every block. For example, run
+`./perf/adjointforge_discount_exposure_benchmark --uneven --sweep --scaled`.
+This stress case adds a term with value `1e300 * exp(-760)` at the base
+market, with a slope of `1e30` in the exponent for the first rate.
+The exponential rounds to zero. Its sensitivity remains measurable
+and is checked independently by combining the factors in log space.
+The ordinary benchmark has no such term.

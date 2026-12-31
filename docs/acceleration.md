@@ -76,6 +76,24 @@ value in the chain therefore covers every intermediate. Native code
 keeps the intermediate in a register when both operations execute in
 the same call. The interpreter checks each arithmetic result as usual.
 
+An exponential usually needs only its output in reverse. For arguments
+at or below −700 the scaled derivative also needs the original argument,
+even when the exponential rounded to zero. The forward sweep detects
+these blocks before releasing any temporary. For a short expression,
+the checked pullback can recover its argument from saved operands using
+the same packed additions, subtractions, multiplications, divisions and
+negations. Each expression is limited to 16 operations, counting repeated
+subexpressions on each visit. The planner retains the argument if recovery
+would exceed that limit or require another operation, such as a user
+callback. Recovery never repeats a callback or regenerates path data.
+
+When an active exponential requires scaling, a compact first-order plan
+marks the interval from the first affected operation through the last.
+A group of exponentials counts as one forward span. Reverse spans that
+intersect the interval use the checked rules. The other spans can still
+run native code unless a singular square root requires a full check.
+Directional sweeps retain their existing block-wide fallback.
+
 Each optional map uses four bytes per node. The planner keeps a map
 only when it saves more than that in one derivative workspace. Small graphs, scalar replay
 and first-order views of an HVP plan retain direct addressing. The latter
@@ -247,17 +265,21 @@ code. This includes a model consisting of a single `log` operation.
 
 For a zero square root, a block uses the interpreted reverse sweep. This
 preserves the zero derivative of an unused branch and raises a domain
-error for a nonzero seed at the singularity. For `exp`, the default forward pass calls the math library. The reverse pass reuses
-the result. If any active exponent in the block is at or below -700, the
-reverse sweep for that block runs in the SIMD interpreter, where a scaled
-formula can recover a derivative even if the exponential underflowed to zero.
-Subsequent blocks can use compiled code again.
+error for a nonzero seed at the singularity. For `exp`, the default forward
+pass calls the math library. The reverse pass normally reuses the result.
+At or below −700 the [scaled derivative](#packed-reverse-storage) can
+recover a contribution even if the exponential underflowed to zero.
+Compact plans can still run native reverse code outside the affected
+interval. Direct layouts use checked reverse execution for the block.
 
 On compact first-order AVX2 and AVX-512 plans, the compiler groups
 four to eight independent active exponentials within one 256-node region.
 One native call computes their arguments. The SIMD kernel evaluates the
 exponentials with the requested math policy, then a second native call
-finishes the dependent arithmetic in graph order. A dependent exponential
+finishes the dependent arithmetic in graph order. Vector math can evaluate
+two independent vectors together when all their arguments lie strictly
+between −700 and 700. Each vector keeps its own fallback policy at the
+limits and beyond them. A dependent exponential
 or another interpreted operation ends the group. The compiler stores
 values needed across the two native calls, including a product whose
 only consumer adds an exponential. It checks all required slots before
@@ -295,7 +317,11 @@ Input adjoints occupy fixed slots throughout reverse execution. Compact AVX
 plans keep their running sums in registers until eviction or the end of
 the native region. They still add contributions in the original order and
 write every pending sum before the next region or final finiteness check.
-The register cache resets at every region boundary.
+A forward operation can overwrite the register holding an adjacent
+temporary after resolving both operands. An adjoint update can reuse
+the register holding the previous sum. The read-only positive zero used
+by first contributions stays separate. The register cache resets at
+every region boundary.
 
 Each native forward span records the contiguous retained and temporary
 slot ranges it writes. Replay checks every slot in both ranges before

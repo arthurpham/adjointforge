@@ -73,6 +73,9 @@ struct Avx512Ops {
         throw std::logic_error("Unknown comparison");
     }
 
+    static bool all(Comparison op, Vec x, Vec y) {
+        return mask(op, x, y) == 0xff;
+    }
     static Vec compare(Comparison op, Vec x, Vec y) {
         return _mm512_maskz_mov_pd(mask(op, x, y), splat(1.0));
     }
