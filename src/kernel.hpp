@@ -229,6 +229,21 @@ inline void runExponentials(const ExpBatch& batch, double* v, MathMode math,
     batch.finish(v, nullptr);
 }
 
+// Test four vectors per branch on AVX. Never read beyond the checked
+// range, which can end inside a region of reused temporaries.
+template<class Ops>
+inline bool finiteRange(const double* p, Index count) {
+    constexpr Index width = Ops::width;
+    Index k = 0;
+    if constexpr (width >= 4) {
+        for (; count - k >= 4; k += 4)
+            if (!Ops::finiteFour(p + k*width)) return false;
+    }
+    for (; k < count; ++k)
+        if (!Ops::finite(Ops::load(p + k*width))) return false;
+    return true;
+}
+
 // Return whether native tangent rules may reuse this block's primal
 // values. Keep the native workspace layout even if the guard fails.
 template<class Ops>
@@ -260,9 +275,10 @@ inline bool runPacked(const Block& block) {
             // An invalid temporary can be hidden by a later operation
             // such as a reciprocal. Check the full region before continuing.
             const auto check = [&](Index first, Index count) {
-                for (Index k = first; k < first + count; ++k)
-                    if (!Ops::finite(Ops::load(v + width*k)))
-                        throw std::overflow_error("Nonfinite compiled value");
+                // For an empty range, first can still be a logical node
+                // index beyond the end of the compact value buffer.
+                if (count && !finiteRange<Ops>(v + width*first, count))
+                    throw std::overflow_error("Nonfinite compiled value");
             };
             next->checkRanges(check);
             i = next->end - 1;
@@ -352,7 +368,14 @@ inline bool runPacked(const Block& block) {
         const auto id = p.outputs[k];
         return adj + (block.reverse ? (*block.reverse)[id] : id) * width;
     };
-    for (Index k = 0; k < count; ++k) Ops::store(adj + k * width, zero);
+    // The skipped interval has a first writer for each input. A native
+    // update starts at +0 and the interpreter clears before branching.
+    // Always clear seeded or unused inputs and the shared zero slot.
+    if (block.reverse) {
+        for (Index k = 0; k < block.reverse->skipBegin; ++k) Ops::store(adj + k * width, zero);
+    }
+    const Index start = block.reverse ? block.reverse->skipEnd : 0;
+    for (Index k = start; k < count; ++k) Ops::store(adj + k * width, zero);
     if (block.seeds) {
         // Several output indices may refer to a single graph node. Accumulate
         // in declaration order, checking intermediate sums just like reverse().
@@ -381,10 +404,8 @@ inline bool runPacked(const Block& block) {
     // infinite intermediate need not reach any input (e.g. x - x). Once
     // nonfinite, a slot cannot become finite through further additions.
     // Recycled seeds were already checked or propagated to a parent.
-    if (nativeReverse)
-        for (Index i = 0; i < count; ++i)
-            if (!Ops::finite(Ops::load(adj + i * width)))
-                throw std::overflow_error("Nonfinite compiled derivative");
+    if (nativeReverse && !finiteRange<Ops>(adj, count))
+        throw std::overflow_error("Nonfinite compiled derivative");
     return nativeReverse;
 }
 

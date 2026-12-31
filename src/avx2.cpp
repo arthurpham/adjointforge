@@ -76,6 +76,18 @@ struct Avx2Ops {
         const Vec take = _mm256_cmp_pd(condition, _mm256_setzero_pd(), _CMP_NEQ_UQ);
         return _mm256_blendv_pd(no, yes, take);
     }
+    static bool finiteFour(const double* p) {
+        const auto mask = _mm256_set1_epi64x(0x7ff0000000000000LL);
+        const auto field = [&](Index j) {
+            return _mm256_and_si256(_mm256_castpd_si256(load(p + j*width)), mask);
+        };
+        // Masking leaves each exponent wholly in the high 32 bits.
+        // Unsigned dword maxima therefore work without a qword maximum.
+        const auto left = _mm256_max_epu32(field(0), field(1));
+        const auto right = _mm256_max_epu32(field(2), field(3));
+        const auto matches = _mm256_cmpeq_epi64(_mm256_max_epu32(left, right), mask);
+        return !_mm256_movemask_pd(_mm256_castsi256_pd(matches));
+    }
     static bool finite(Vec x) {
         constexpr double infinity = std::numeric_limits<double>::infinity();
         const Vec exponent = splat(infinity);

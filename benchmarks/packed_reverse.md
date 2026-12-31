@@ -53,6 +53,13 @@ The driver checks all three derivatives and the balance against closed
 forms after every call. `--mixed --smoke` keeps the compact graph and
 uses 67 rows to exercise a scalar tail.
 
+Use `--coupons` for a separate sensitivity to each of 1,024 payments
+on 1,027 paths. The 1,026 inputs include the opening balance and growth
+factor. Payments start at equal amounts within each path. At unit growth
+each individual payment derivative equals one. The benchmark verifies
+all of them along with the growth and opening balance derivatives.
+`--coupons --smoke` uses 257 payments and 67 paths.
+
 These counters exclude input and result arrays, the graph, runtime and
 thread stacks. Generated code is listed separately before page rounding.
 Use the [peak memory benchmark](peak.md) to measure one configuration

@@ -61,6 +61,13 @@ slots, so returned gradients stay in declaration order. The interpreter
 and generated code share the schedule. A guarded block can still switch
 to checked reverse rules or retry individual rows.
 
+On compact AVX2 and AVX-512 plans with at least 128 inputs, the first
+pullback that contributes to an input can start its sum from positive
+zero. The plan records the longest contiguous run of these inputs so
+each block can skip clearing that range in advance. Directly seeded and
+unused inputs still start with an explicit clear. Input order, per-worker
+storage and the size of the shared slot maps stay the same.
+
 For at least 4,096 non-input nodes on AVX2 or AVX-512, plans with
 a reverse map can also reuse forward storage across regions of 256 nodes.
 Outputs, literals, values read by the reverse sweep and dependencies
@@ -75,6 +82,10 @@ these operations, including multiplication by zero. Checking the last
 value in the chain therefore covers every intermediate. Native code
 keeps the intermediate in a register when both operations execute in
 the same call. The interpreter checks each arithmetic result as usual.
+For long ranges of compiled values and adjoints on AVX2 and AVX-512,
+the kernel checks four vectors together. It compares the largest exponent
+in each lane with the all-ones exponent and checks any remaining vectors
+individually.
 
 An exponential usually needs only its output in reverse. For arguments
 at or below −700 the scaled derivative also needs the original argument,
