@@ -60,6 +60,15 @@ each individual payment derivative equals one. The benchmark verifies
 all of them along with the growth and opening balance derivatives.
 `--coupons --smoke` uses 257 payments and 67 paths.
 
+Use `--ladder` to differentiate each growth factor and each payment
+independently over 2,049 steps. The 515 paths each have 4,099 inputs.
+Growth factors are one and payments vary by date and path. Each
+growth derivative equals the balance at the start of its period.
+The driver checks all derivatives and the final balance after each
+call. `--ladder --smoke` keeps the compact graph and uses 67 paths.
+This case exercises the signed displacement boundaries of AVX-512
+loads and stores across many consecutive workspace slots.
+
 These counters exclude input and result arrays, the graph, runtime and
 thread stacks. Generated code is listed separately before page rounding.
 Use the [peak memory benchmark](peak.md) to measure one configuration

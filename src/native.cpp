@@ -95,6 +95,7 @@ class Encoder {
     static constexpr Index maxBytes = CodeMemory::limit;
     const bool fused_;
     const Program& p_;
+    const Index nodeCount_;
     const ReverseSlots* slots_;
     std::shared_ptr<CodeMemory> storage_;
     Byte* code_ = nullptr;
@@ -129,14 +130,47 @@ class Encoder {
 
     // VEX.vvvv and EVEX.vvvv encode the complemented first source. The
     // reserved field on moves and square roots must remain all ones.
-    template<class... Tail>
+    template<bool highBase = false, class... Tail>
     void instruction(Byte opcode, Byte left, Tail... tail) {
         const auto source = static_cast<Byte>(0xfd ^ (left << 3));
+        constexpr Byte prefix = highBase ? 0xd1 : 0xf1;
         if (lanes_ == 2) emit(0x66, 0x0f, opcode, tail...);
         else if (lanes_ == 4) emit(0xc5, source, opcode, tail...);
         else if (opcode == bitXor)
-            emit(0x62, 0xf1, source & 0x7f, 0x48, 0xef, tail...); // VPXORD needs only AVX-512F.
-        else emit(0x62, 0xf1, source, 0x48, opcode, tail...);
+            emit(0x62, prefix, source & 0x7f, 0x48, 0xef, tail...); // VPXORD needs only AVX-512F.
+        else emit(0x62, prefix, source, 0x48, opcode, tail...);
+    }
+
+    // On x64, R8..R11 are caller-saved in both ABIs. Use each as a
+    // second base for a run of nearby ZMM operands. A signed disp8
+    // spans 256 consecutive slots with the base at the midpoint.
+    static constexpr bool canRebase = lanes_ == 8 && sizeof(void*) == 8;
+    std::array<std::uint32_t, 4> bases_{};
+    bool rebase_ = false;
+    int savedBytes_ = 0;
+
+    // LEA takes seven bytes. Changing a disp32 to disp8 saves three.
+    bool rebased(Byte opcode, Byte reg, Byte base, Index slot, Byte left) {
+        const auto group = static_cast<std::uint32_t>(slot >> 8);
+        const auto tag = (group << 3) | base;
+        // Offset the primal index so corresponding primal and adjoint
+        // groups can coexist. Collisions use the original ABI base.
+        const auto index = (group + (base == values)) & 3u;
+        if (bases_[index] != tag) {
+            if (bases_[index]) return false;
+            // Each register is initialized at most once in this region.
+            // A midpoint fits the signed displacement whenever the slot does.
+            const auto displacement = (group * 256u + 128u) * 64u;
+            emit(0x4c, 0x8d, 0x80 | (index << 3) | base, displacement,
+                 displacement >> 8, displacement >> 16, displacement >> 24);
+            bases_[index] = tag;
+            savedBytes_ -= 7;
+        }
+        // Clear the inverted EVEX.B bit to select a high base register.
+        // Toggling bit 7 encodes (slot % 256) - 128 as a signed byte.
+        savedBytes_ += 3;
+        instruction<true>(opcode, left, 0x40 | (reg << 3) | index, (slot & 255) ^ 128);
+        return true;
     }
 
     void memory(Byte opcode, Byte reg, Byte base, Index slot, Byte left = 0) {
@@ -147,10 +181,9 @@ class Encoder {
         // access so a later occupant never hits the previous register.
         // SSE2 uses direct primal addresses even with compact adjoints.
         if (lanes_ != 2 && slots_ && base == values && !slots_->values.empty())
-            slot = slot == p_.nodes.size() ? slots_->valueCount : slots_->primal(slot);
+            slot = slot == nodeCount_ ? slots_->valueCount : slots_->primal(slot);
         if (slots_ && base == adjoints) {
-            const Index n = p_.nodes.size();
-            slot = slot < n ? (*slots_)[slot] : slots_->count + (slot - n);
+            slot = slot < nodeCount_ ? (*slots_)[slot] : slots_->count + (slot - nodeCount_);
         }
         const auto address = static_cast<Byte>((reg << 3) | base);
         const auto bytes = static_cast<std::uint32_t>(slot * lanes_ * sizeof(double));
@@ -160,6 +193,9 @@ class Encoder {
         } else if (shortDisp <= 127) {
             instruction(opcode, left, 0x40 | address, shortDisp);
         } else {
+            if constexpr (canRebase) {
+                if (rebase_ && rebased(opcode, reg, base, slot, left)) return;
+            }
             instruction(opcode, left, 0x80 | address, bytes, bytes >> 8, bytes >> 16, bytes >> 24);
         }
     }
@@ -303,11 +339,11 @@ class Encoder {
     void accumulate(Index dest, Byte term, bool reset = false) {
         if (reset && lanes_ != 2) {
             // Keep the read-only zero available for subsequent first writes.
-            const auto zero = read(adjoints, p_.nodes.size() + 1, term);
+            const auto zero = read(adjoints, nodeCount_ + 1, term);
             registers(plus, term, zero, term);
             store(term, adjoints, dest);
         } else {
-            const auto prior = reset ? p_.nodes.size() + 1 : dest;
+            const auto prior = reset ? nodeCount_ + 1 : dest;
             store(apply<true>(plus, term, adjoints, prior), adjoints, dest);
         }
     }
@@ -321,7 +357,7 @@ class Encoder {
             outgoing_ = incoming_;
             return;
         }
-        const auto old = read(adjoints, reset ? p_.nodes.size() + 1 : dest);
+        const auto old = read(adjoints, reset ? nodeCount_ + 1 : dest);
         // The update consumes the previous sum. The seed has
         // another logical name, even when physical slots are recycled.
         if (!reset) cache_[old] = {};
@@ -350,7 +386,7 @@ class Encoder {
     // scalar rule in both differentiation directions.
     Byte triplePartial(Index x) {
         const auto twice = apply(plus, read(values, x), values, x);
-        return apply(plus, twice, adjoints, p_.nodes.size());
+        return apply(plus, twice, adjoints, nodeCount_);
     }
 
     std::uint32_t prologue() {
@@ -374,6 +410,42 @@ class Encoder {
     void epilogue() {
         if (lanes_ != 2) emit(0xc5, 0xf8, 0x77, 0xc3); // VZEROUPPER, RET
         else emit(0xc3);
+    }
+
+    // Retry an unprofitable region once with the ordinary addressing
+    // mode. Each candidate is a leaf with no internal branches or labels.
+    template<class Body>
+    std::uint32_t region(Index length, Body body) {
+        const auto start = used_;
+        if constexpr (canRebase) {
+            // Short regions seldom cover the LEA cost. On long sweeps
+            // the four bases cover little of the working set. Near the
+            // code limit leave room for a full trial, including alignment.
+            rebase_ = slots_ && !slots_->values.empty() && length >= 24 && length <= 4096 &&
+                      length <= (maxBytes - used_) / 1024;
+        }
+        for (;;) {
+            if constexpr (canRebase) {
+                savedBytes_ = 0;
+                if (rebase_) bases_ = {};
+            }
+            const auto offset = prologue();
+            const auto initial = used_;
+            body();
+            if (initial == used_) {
+                used_ = start;
+                return 0;
+            }
+            if constexpr (canRebase) {
+                if (savedBytes_ < 0) {
+                    used_ = start;
+                    rebase_ = false;
+                    continue;
+                }
+            }
+            epilogue();
+            return offset;
+        }
     }
 
     enum class Sweep { forward, reverse, tangent, curvature };
@@ -430,7 +502,7 @@ class Encoder {
         const auto left = read(values, n.a, temporary_);
         Byte result;
         switch (n.op) {
-        case Op::unary: result = apply(bitXor, left, values, p_.nodes.size()); break;
+        case Op::unary: result = apply(bitXor, left, values, nodeCount_); break;
         case Op::add: result = apply(plus, left, values, n.b); break;
         case Op::sub: result = apply(minus, left, values, n.b); break;
         case Op::mul: result = apply(times, left, values, n.b); break;
@@ -453,7 +525,7 @@ class Encoder {
 
         // Form the denominator or multiplier first. Pin this temporary
         // when loading the seed, including on two-operand SSE2 targets.
-        const auto one = p_.nodes.size();
+        const auto one = nodeCount_;
         Byte factor;
         if (n.unary == Unary::sqrt) {
             factor = apply(plus, read(values, i), values, i);
@@ -530,7 +602,7 @@ class Encoder {
     void tangent(Index i) {
         const auto& n = p_.nodes[i];
         if (!n.active) return; // Passive tangent slots stay zero.
-        const Index offset = p_.nodes.size() + 1;
+        const Index offset = nodeCount_ + 1;
         const Index a = n.a, b = n.b;
         Byte result;
         if (n.op == Op::fused) {
@@ -566,7 +638,7 @@ class Encoder {
             case Op::add: result = apply(plus, left, values, offset + b); break;
             case Op::sub: result = apply(minus, left, values, offset + b); break;
             case Op::div: result = apply(divide, left, values, b); break;
-            case Op::unary: result = apply(bitXor, left, values, p_.nodes.size()); break;
+            case Op::unary: result = apply(bitXor, left, values, nodeCount_); break;
             default: throw std::logic_error("Invalid native tangent operation");
             }
         }
@@ -574,7 +646,7 @@ class Encoder {
     }
 
     void curvature(Index i) {
-        const Index offset = p_.nodes.size() + 1;
+        const Index offset = nodeCount_ + 1;
         // First differentiate the incoming adjoint. Then differentiate
         // the local partial in the same accumulation order as scalar replay.
         reverse(i, offset);
@@ -637,12 +709,11 @@ class Encoder {
         }
         if (batch.count < ExpBatch::minimum || !haveEarly || !haveLate) return first;
         const auto part = [&](Phase phase) {
-            const auto offset = prologue();
-            for (Index k = first; k < i; ++k)
-                if (schedule[k-first] == phase)
-                    forward(k, sharedResult(k, i) && schedule[k+1-first] == phase);
-            epilogue();
-            return offset;
+            return region(i - first, [&] {
+                for (Index k = first; k < i; ++k)
+                    if (schedule[k-first] == phase)
+                        forward(k, sharedResult(k, i) && schedule[k+1-first] == phase);
+            });
         };
         auto& span = plan.forward.emplace_back(first, i, part(early), nullptr);
         ranges(span);
@@ -660,9 +731,9 @@ class Encoder {
             return supported(n, sweep) ||
                    (slots_ && sweep == Sweep::reverse && ReverseSlots::noContributions(p_, n));
         };
-        for (Index i = p_.inputs; i < p_.nodes.size();) {
+        for (Index i = p_.inputs; i < nodeCount_;) {
             const Index first = i;
-            Index limit = p_.nodes.size();
+            Index limit = nodeCount_;
             if (lanes_ != 2 && sweep == Sweep::forward && slots_ && !slots_->values.empty()) {
                 // Check all temporary results before the next region reuses them.
                 const Index left = ReverseSlots::region - (i - p_.inputs) % ReverseSlots::region;
@@ -678,33 +749,28 @@ class Encoder {
                 if (!included(p_.nodes[i])) { ++i; continue; }
                 do { ++i; } while (i < limit && included(p_.nodes[i]));
             }
-            const Index start = used_;
-            const auto offset = prologue();
-            const Index body = used_;
-            if (backwards) {
-                for (Index k = i; k-- > first;) {
-                    if (sweep == Sweep::reverse) {
-                        if constexpr (lanes_ != 2) {
-                            if (p_.nodes[k].op == Op::constant) continue;
-                            beginSeed(k, first);
-                        }
-                        reverse(k);
-                        if constexpr (lanes_ != 2) finishSeed();
-                    } else curvature(k);
+            const auto offset = region(i - first, [&] {
+                if (backwards) {
+                    for (Index k = i; k-- > first;) {
+                        if (sweep == Sweep::reverse) {
+                            if constexpr (lanes_ != 2) {
+                                if (p_.nodes[k].op == Op::constant) continue;
+                                beginSeed(k, first);
+                            }
+                            reverse(k);
+                            if constexpr (lanes_ != 2) finishSeed();
+                        } else curvature(k);
+                    }
+                } else {
+                    for (Index k = first; k < i; ++k) {
+                        if (sweep == Sweep::forward) forward(k, sharedResult(k, i));
+                        else tangent(k);
+                    }
                 }
-            } else {
-                for (Index k = first; k < i; ++k) {
-                    if (sweep == Sweep::forward) forward(k, sharedResult(k, i));
-                    else tangent(k);
-                }
-            }
-            if (lanes_ != 2 && slots_ && sweep == Sweep::reverse)
-                for (Byte r = 0; r < count; ++r) writeBack(r);
-            if (body == used_) {
-                used_ = start;
-                continue;
-            }
-            epilogue();
+                if (lanes_ != 2 && slots_ && sweep == Sweep::reverse)
+                    for (Byte r = 0; r < count; ++r) writeBack(r);
+            });
+            if (!offset) continue;
             out.emplace_back(first, i, offset, nullptr);
             if (lanes_ != 2 && sweep == Sweep::forward && slots_ && !slots_->values.empty())
                 ranges(out.back());
@@ -714,21 +780,22 @@ class Encoder {
 
 public:
     Encoder(const Program& program, const ReverseSlots* slots)
-        : fused_(lanes_ == 8 || (lanes_ == 4 && cpuFeatures().avx2Fma)), p_(program), slots_(slots) {}
+        : fused_(lanes_ == 8 || (lanes_ == 4 && cpuFeatures().avx2Fma)), p_(program),
+          nodeCount_(program.nodes.size()), slots_(slots) {}
 
     std::shared_ptr<const NativePlan> build(Sweeps sweeps) {
         const bool tangents = sweeps != Sweeps::firstOrder;
         // The last addressable slot is N for ordinary plans, 2*N for tangent code.
         // Divide before multiplying so the bound is also safe on Win32.
-        if (p_.nodes.size() > (std::numeric_limits<std::int32_t>::max)() /
-                              (lanes_ * sizeof(double)) / (tangents ? 2u : 1u)) return {};
+        if (nodeCount_ > (std::numeric_limits<std::int32_t>::max)() /
+                             (lanes_ * sizeof(double)) / (tangents ? 2u : 1u)) return {};
         if (exceedsArithmeticBudget(p_, lanes_, sweeps, maxBytes, slots_)) return {};
         auto plan = std::make_shared<NativePlan>();
         // Reuse the root scan to estimate native volume. The estimates
         // cover common arithmetic chains and are only allocation hints.
         Index candidates = 0, exponentials = 0;
         bool arithmeticOnly = true;
-        for (Index i = p_.inputs; i < p_.nodes.size(); ++i) {
+        for (Index i = p_.inputs; i < nodeCount_; ++i) {
             const auto& n = p_.nodes[i];
             if (n.op == Op::constant) continue;
             if (arithmetic(n.op)) {
@@ -767,7 +834,7 @@ public:
             if (sweeps != Sweeps::hvp && ranges == &plan->curvature) continue;
             if (sweeps == Sweeps::jvp && ranges == &plan->reverse) continue;
             for (auto& range : *ranges) range.run = entry(range.offset);
-            ranges->push_back({p_.nodes.size(), 0, 0, nullptr}); // sentinel
+            ranges->push_back({nodeCount_, 0, 0, nullptr}); // sentinel
         }
         return plan;
     }
