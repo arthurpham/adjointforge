@@ -93,7 +93,11 @@ af::Function model() {
         if (j == 3) term = 1e300 * af::exp(low + rate);
         if (j == 5) term = 1e-300 * af::exp(high - rate);
         if (j%29 == 12) term = af::exp(-term * t);
-        sum = sum + term*t;
+        // An independent product immediately feeds a dependent sum.
+        // Its physical slot crosses the transition to library math.
+        const auto offset = rate*t;
+        const auto adjusted = j%2 ? offset + term : term + offset;
+        sum = sum + adjusted*t;
         if (j%53 == 51) sum = af::sin(sum);
     }
     return r.finalizeAndReset({sum, rate - sum, sum});

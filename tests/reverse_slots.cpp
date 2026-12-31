@@ -131,6 +131,29 @@ void regions(af::Backend backend, af::Compilation mode) {
     }
 }
 
+// Combine chains with readers outside the chain, both operand orders,
+// repeated operands, overwritten branches and a passive denominator.
+af::Function chains() {
+    af::Recorder r;
+    auto x = r.input(), y = r.input(), z = r.input();
+    (void)r.input();
+    auto running = x;
+    std::vector<af::Scalar> outputs;
+    for (Size i = 0; i < 540; ++i) {
+        auto stored = y - running;
+        auto left = -(stored + x);
+        auto right = y - left;
+        auto twice = right + right;
+        auto scale = i%2 ? 0.125*twice : twice*0.125;
+        auto candidate = (scale + stored)/4.0;
+        auto branch = af::select(z > 0, candidate, -candidate);
+        running = branch + y*right;
+        if (i%131 == 5) outputs.push_back(stored);
+    }
+    outputs.insert(outputs.end(), {running, running});
+    return r.finalizeAndReset(outputs);
+}
+
 // A nonfinite result in the first region must be reported even if
 // later operations would hide it. Retry borrows the same value buffer.
 void regionFailure(af::Backend backend, af::Compilation mode) {
@@ -138,6 +161,9 @@ void regionFailure(af::Backend backend, af::Compilation mode) {
     auto x = r.input(), y = r.input();
     auto v = x + x;
     for (Size k = 0; k < 5000; ++k) v = v + y;
+    // A nonfinite value must survive the shared chain, including
+    // multiplication by zero, until it is checked before a reciprocal.
+    v = 1.0 / (1.0 + 0.0*(-v));
     auto f = r.finalizeAndReset(af::select(v > 0, x, y));
     af::Accelerator plan(f, backend, mode);
     auto w = plan.createWorkspace();
@@ -209,12 +235,13 @@ void hiddenOverflow(af::Backend backend, af::Compilation mode, bool quotient) {
 } // namespace
 
 int main() {
-    const auto raw = model(), reduced = af::optimize(raw);
+    const auto raw = model(), reduced = af::optimize(raw), adjacent = chains();
     for (auto target : {af::Backend::scalar, af::Backend::sse2, af::Backend::avx2, af::Backend::avx512}) {
         if (!af::isAvailable(target)) continue;
         for (auto mode : {af::Compilation::interpret, af::Compilation::jit}) {
             regions(target, mode);
             regionFailure(target, mode);
+            verify(adjacent, target, mode);
             verify(raw, target, mode);
             verify(reduced, target, mode);
             inputOverflow(target, mode);

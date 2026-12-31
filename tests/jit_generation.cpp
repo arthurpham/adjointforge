@@ -71,11 +71,11 @@ void packedRanges(Index lanes) {
         std::vector<Index> expected, observed;
         for (Index k = span.begin; k < span.end; ++k)
             expected.push_back(layout.primal(k));
-        for (Index k = 0; k < span.retainedCount; ++k)
-            observed.push_back(span.retained+k);
-        for (Index k = 0; k < span.end-span.begin-span.retainedCount; ++k)
-            observed.push_back(span.temporaries+k);
+        span.checkRanges([&](Index first, Index count) {
+            for (Index k = 0; k < count; ++k) observed.push_back(first+k);
+        });
         std::sort(expected.begin(), expected.end());
+        expected.erase(std::unique(expected.begin(), expected.end()), expected.end());
         check(observed == expected, "Finiteness scan skipped or duplicated a slot");
     }
     if (lanes >= 4) {
@@ -132,9 +132,14 @@ void projection(Index lanes) {
     layout.prepareValues(p, lanes);
     const auto plan = compileNative(p, lanes, Sweeps::firstOrder, &layout);
     check(plan && plan->reverse.size() == 2, "Missing projection pullback");
-    check(!exceedsArithmeticBudget(p, lanes, Sweeps::firstOrder, plan->bytes, true),
+    check(!exceedsArithmeticBudget(p, lanes, Sweeps::firstOrder, plan->bytes, &layout),
           "Budget rejected the compact image");
     if (lanes >= 4) {
+        check(layout.valueCount == steps+3, "Projection allocated separate product vectors");
+        for (Index k = 3; k < p.nodes.size(); k += 2)
+            check(layout.primal(k) == layout.primal(k+1), "Product did not use the balance slot");
+        check(plan->reverse.front().offset <= steps * (lanes == 8 ? 28u : 21u),
+              "Repeated product stores in the forward projection");
         // Two products and three additions in the steady state. Allow
         // displacement bytes, the prologue and the final gradient stores.
         const auto bytes = plan->bytes - plan->reverse.front().offset;
@@ -180,6 +185,10 @@ void power(Index exponent, bool native) {
 
 int main() {
     if (!af::isAvailable(af::Backend::sse2)) return 77;
+    const Span direct(51, 120005, 0, nullptr);
+    direct.checkRanges([](Index first, Index count) {
+        check(first == 51 && count == 119954, "Truncated a long direct span");
+    });
     const auto p = fragmented();
     for (Index lanes : {0, 1, 3, 7, 16})
         check(!compileNative(p, lanes), "Invalid vector width");

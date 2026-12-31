@@ -51,8 +51,8 @@ inline void packedPullback(const Block& block, double* adj, Index i, bool native
         if (a != b) { add(a, d); add(b, Ops::neg(d)); }
         return;
     case Op::mul:
-        add(a, Ops::mul(d, read(b)));
-        add(b, Ops::mul(d, read(a)));
+        if (nodes[a].active) add(a, Ops::mul(d, read(b)));
+        if (nodes[b].active) add(b, Ops::mul(d, read(a)));
         return;
     case Op::choose:
         add(b, Ops::select(read(a), d, zero));
@@ -183,8 +183,7 @@ inline bool runPacked(const Block& block) {
                     if (!Ops::finite(Ops::load(v + width*k)))
                         throw std::overflow_error("Nonfinite compiled value");
             };
-            check(next->retained, next->retainedCount);
-            check(next->temporaries, next->end - i - next->retainedCount);
+            next->checkRanges(check);
             i = next->end - 1;
             ++next;
             continue;

@@ -25,10 +25,18 @@ struct ReverseSlots {
         return values.empty() ? i : values[i];
     }
 
+    // A nonfinite operand must stay nonfinite through the consumer, so
+    // checking the last result of a chain also checks every earlier one.
+    static bool chain(const Node& n) noexcept {
+        return n.op == Op::add || n.op == Op::sub || n.op == Op::mul ||
+               (n.op == Op::unary && n.unary == Unary::neg);
+    }
+
     void prepareValues(const Program& p, Index lanes) {
         const Index size = p.nodes.size();
         if (entries.empty() || size - p.inputs < 4096 || lanes < 4) return;
         try {
+            constexpr auto adjacent = (std::numeric_limits<std::uint32_t>::max)();
             std::vector<std::uint32_t> map(size);
             for (Index id : p.outputs) map[id] = 1;
             for (Index i = p.inputs; i < size; ++i) {
@@ -36,25 +44,53 @@ struct ReverseSlots {
                 const Index first = i - (i - p.inputs) % region;
                 // Literal vectors are loaded once, before the first block.
                 if (n.op == Op::constant) map[i] = 1;
-                // Preserve both inputs and results for general lane rules.
-                // Addition, subtraction and comparisons need no primals.
-                const bool general = n.active && n.op != Op::add &&
-                    n.op != Op::sub && n.op != Op::compare;
-                if (general && n.op != Op::mul) map[i] = 1;
+                // A consumer in another region always needs the primal.
                 Program::operands(n, [&](Index id) {
-                    if (general || id < first) map[id] = 1;
+                    if (id < first) map[id] = 1;
+                    else if (map[id] != 1) {
+                        // Only the immediately following arithmetic operation
+                        // may overwrite this temporary. Any later reader
+                        // cancels the offer, as does a reverse dependency.
+                        map[id] = id+1 == i && chain(n) && chain(p.nodes[id]) ? adjacent : 0;
+                    }
                 });
+                if (!n.active) continue;
+                switch (n.op) {
+                case Op::add:
+                case Op::sub:
+                case Op::compare: continue;
+                case Op::mul:
+                    if (p.nodes[n.a].active) map[n.b] = 1;
+                    if (p.nodes[n.b].active) map[n.a] = 1;
+                    continue;
+                case Op::div:
+                    if (!p.nodes[n.b].active) { map[n.b] = 1; continue; }
+                    break;
+                case Op::choose: map[n.a] = 1; continue;
+                case Op::unary:
+                    if (n.unary == Unary::neg) continue;
+                    break;
+                default: break;
+                }
+                // General lane rules may inspect all operands and outputs.
+                map[i] = 1;
+                Program::operands(n, [&](Index id) { map[id] = 1; });
             }
             std::uint32_t next = 0;
             for (Index i = 0; i < size; ++i)
-                if (i < p.inputs || map[i]) map[i] = ++next;
+                if (i < p.inputs || map[i] == 1) map[i] = ++next;
             std::uint32_t high = next, cursor = next;
             for (Index i = 0; i < size; ++i) {
                 if (i >= p.inputs && (i - p.inputs) % region == 0) cursor = next;
+                if (map[i] == adjacent) continue;
                 if (map[i]) --map[i];
                 else map[i] = cursor++;
                 high = (std::max)(high, cursor);
             }
+            // Resolve adjacent chains from consumer to producer after
+            // allocating the final destination of each chain.
+            for (Index i = size; i-- > p.inputs;)
+                if (map[i] == adjacent) map[i] = map[i+1];
             // Scalar retries borrow two full arrays from the packed buffer.
             const Index slots = (std::max)(Index(high), (2*size + lanes-1)/lanes);
             if (static_cast<std::uint64_t>(size - slots)*lanes <= (size+1)/2) return;

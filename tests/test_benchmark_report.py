@@ -235,10 +235,14 @@ def finance_log(target="SSE2", native=True):
     return "\n".join(lines + ["End financial workloads"])
 
 
-def process_log(scalar=False, compile_plans=True):
+def process_log(scalar=False, compile_plans=True, compact=None):
     backend = "scalar" if scalar else "SSE2"
     shared = 0 if scalar else 524300
     scratch = (1048600, 2097200, 2097200, 4194400) if scalar else (2097200, 2097280, 4194400, 8388800)
+    if compact is not None:
+        backend, lanes, values = compact
+        shared = 8*131075
+        scratch = tuple(8*lanes*n for n in (values, values+5, 2*131075, 4*131075))
     lines = ["Process peaks, nodes 131075, fresh processes"]
     for op, size in zip(("values", "reverse", "jvp", "hvp"), scratch):
         mapping = shared if op in ("values", "reverse") else 0
@@ -253,7 +257,7 @@ def process_log(scalar=False, compile_plans=True):
             lines.append("Native compilation unavailable")
         else:
             lines.append("Operation Backend Workers Nodes Code_bytes Map_bytes Peak_process_bytes Build_ms")
-            lines.append(f"compile SSE2 {n} 131075 {n*6750000} {n*shared} 48758784 25.9")
+            lines.append(f"compile {backend} {n} 131075 {n*6750000} {n*shared} 48758784 25.9")
     return "\n".join(lines + ["End process peaks"])
 
 
@@ -631,15 +635,33 @@ Interleaved 524294 2097432 5.603"""
         with self.assertRaises(ValueError):
             report(log, current)
 
+    def test_compact_process_peaks(self):
+        for backend, lanes in (("AVX2", 4), ("AVX-512", 8)):
+            for values in (65539, 65667):
+                lines = process_log(compact=(backend, lanes, values)).splitlines()
+                sizes = {}
+                tracker.process_peaks(lines, sizes, backend)
+                self.assertEqual(len(sizes), 13)
+                other = 65667 if values == 65539 else 65539
+                lines[4] = process_log(compact=(backend, lanes, other)).splitlines()[4]
+                with self.assertRaises(ValueError):
+                    tracker.process_peaks(lines, {}, backend)
+
     def test_packed_primal_accounting(self):
         for backend, lanes in (("AVX2", 4), ("AVX-512", 8)):
             key = f"reverse/{backend}/JIT/"
             for compact in (False, True):
                 sizes = {key + "map": 8195 * (8 if compact else 4), key + "native_code": 123}
+                values = (4099, 4227) if compact else (8195,)
                 def check_size(_, candidates, saved):
-                    slots = (4227 if compact else 8195) + 8
-                    self.assertEqual({n - saved for n in candidates}, {4*8*lanes*slots})
-                tracker.check_reverse_sizes(key + "pool_4_ms", sizes, check_size)
+                    self.assertEqual({n - saved for n in candidates}, {4*8*lanes*(v+8) for v in values})
+                for n in values:
+                    sizes[key + "pool_1_scratch"] = 8*lanes*(n+8)
+                    sizes[key + "pool_4_scratch"] = 4*8*lanes*(n+8)
+                    tracker.check_reverse_sizes(key + "pool_4_ms", sizes, check_size)
+                sizes[key + "pool_4_scratch"] -= 4*8*lanes*128
+                with self.assertRaises(ValueError):
+                    tracker.check_reverse_sizes(key + "pool_4_ms", sizes, check_size)
 
     def test_packed_reverse(self):
         log = LOG + REVERSE
