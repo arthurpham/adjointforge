@@ -33,6 +33,14 @@ The size sweep omits the separate sharing and code budget tests.
 `--sizes --smoke` runs one sample at each of the three sizes, keeping
 the same correctness checks.
 
+Use `--repeated` to exercise repeated operands in all three sweeps.
+After each arithmetic step it records `t = y+y` followed by
+`y = t*0.5 + (t-t)`. The addition needs both derivatives. The
+subtraction contributes none. The intermediate values stay in range
+on this data, so the reference remains the original arithmetic
+recurrence. This variant uses 31, 257 and 2,049 steps. Add `--smoke`
+for one sample per size.
+
 The reference propagates all three input partials and their directional
 derivatives directly through the recurrence. The benchmark checks the
 warm-up and last measured plans on nine scenarios, covering a full SIMD

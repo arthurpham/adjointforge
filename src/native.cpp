@@ -325,11 +325,18 @@ class Encoder {
         // Legacy SSE2 arithmetic requires aligned memory and overwrites
         // the left input. Load a missing right input with MOVUPD and never
         // evict the left register while doing so. AVX can use memory directly.
-        const auto right = lanes_ == 2 ? read(base, slot, left, keep) : find(base, slot);
+        if constexpr (lanes_ == 2) {
+            const auto right = read(base, slot, left, keep);
+            registers(opcode, left, right);
+            if constexpr (consumeRight) cache_[right] = {};
+            cache_[left] = {};
+            return left;
+        }
+        const auto right = find(base, slot);
         // Forwarding selected this immediate consumer as the last
         // reader. After the lookup, its temporary can be overwritten
         // regardless of which operand used it, even if both did.
-        const auto dest = lanes_ == 2 || !cache_[left].key ? left :
+        const auto dest = !cache_[left].key ? left :
             (compactAvx && temporary_ != count ? temporary_ : victim(keep));
         if (right == count) memory(opcode, dest, base, slot, left);
         else registers(opcode, dest, right, left);
@@ -556,7 +563,6 @@ class Encoder {
 
     void reverse(Index i, Index offset = 0) {
         const auto& n = p_.nodes[i];
-        if (!n.active || ReverseSlots::noContributions(p_, n)) return;
         const auto resets = hasMap() ? slots_->resets(i) : 0u;
         auto scaled = [&](Index dest, Byte opcode, Index factor, bool reset) {
             // The forwarded seed stays pinned for both products.
@@ -760,11 +766,12 @@ class Encoder {
             const auto offset = region(i - first, [&] {
                 if (backwards) {
                     for (Index k = i; k-- > first;) {
+                        // Neither reverse sweep emits a parent update for
+                        // these nodes. Their own seeds remain checked.
+                        const auto& node = p_.nodes[k];
+                        if (!node.active || ReverseSlots::noContributions(p_, node)) continue;
                         if (sweep == Sweep::reverse) {
-                            if constexpr (compactAvx) {
-                                if (p_.nodes[k].op == Op::constant) continue;
-                                beginSeed(k, first);
-                            }
+                            if constexpr (compactAvx) beginSeed(k, first);
                             reverse(k);
                             if constexpr (compactAvx) finishSeed();
                         } else if constexpr (!compactAvx) curvature(k);
