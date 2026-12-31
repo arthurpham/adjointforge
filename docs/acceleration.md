@@ -236,11 +236,12 @@ reports errors alongside timings for the same backend.
 
 Record `adjointforge::fma(a, b, c)` to compute the product plus the addend
 with one rounding. Ordinary `a * b + c` keeps two operations. The packed
-interpreter and native compiler use hardware FMA for values and tangents
-on AVX2 with FMA3, and on AVX-512F. Without hardware support the scalar
-`std::fma` rule applies lane by lane. A distinct addend also permits packed
-reverse derivatives on SSE2. When the addend is a repeated operand, its
-partials are combined before accumulating into the previous adjoint.
+interpreter and native compiler use hardware FMA for values, tangents
+and repeated-addend pullbacks on AVX2 with FMA3 and on AVX-512F. If
+the addend repeats a factor, its partials are combined before updating
+the previous adjoint. SSE2 can still pack the reverse step for a distinct
+addend or three identical operands. Operations requiring fusion without
+hardware support use the [scalar rule](binary.md) lane by lane.
 
 The [polynomial benchmark](../benchmarks/fused.md) compares these paths.
 On a numerical error, the first unpublished block

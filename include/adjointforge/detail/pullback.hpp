@@ -38,11 +38,11 @@ inline void pullback(const std::vector<Node>& nodes, Index i, const Values& v,
         if (a == n.c && b == n.c) {
             add(a, d * (2.0 * v[a] + 1.0));
         } else if (a == n.c) {
-            add(a, std::fma(d, v[b], d));
+            add(a, fusedMultiplyAdd(d, v[b], d));
             add(b, d * v[a]);
         } else if (b == n.c) {
             add(a, d * v[b]);
-            add(b, std::fma(d, v[a], d));
+            add(b, fusedMultiplyAdd(d, v[a], d));
         } else {
             add(a, d * v[b]);
             add(b, d * v[a]);

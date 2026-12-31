@@ -23,6 +23,12 @@ coefficients. Two fused accumulations add the weighted polynomial and
 the cross term to the portfolio. A fixed seed generates factor levels
 in [−0.875, 0.875] and independent directions in [−0.01, 0.01].
 
+Add `--repeated` to evaluate each weighted leg with
+`fma(leg, w[i] - 1, leg)` before adding it to the portfolio. Odd indices
+swap the first two operands. This variant exercises both orders of a
+repeated addend on the same polynomial and input rows. The accumulation
+order changes, so compare timings for a given variant across builds.
+
 ## Reference and timing
 
 The independent reference expands the polynomial into powers of each

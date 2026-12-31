@@ -1,5 +1,6 @@
 #pragma once
 
+#include "fused.hpp"
 #include "unary.hpp"
 #include <algorithm>
 #include <initializer_list>
@@ -37,7 +38,7 @@ public:
         const double right = std::scalbn(mc, ec + ed - e);
         const double rounded = right * md;
         exponent_ += e;
-        return multiply(std::fma(left, mb, -rounded) + std::fma(-right, md, rounded));
+        return multiply(fusedMultiplyAdd(left, mb, -rounded) + fusedMultiplyAdd(-right, md, rounded));
     }
     CurvatureScale& exponential(double x) {
         if (x > expScaleThreshold) return multiply(std::exp(x));
@@ -75,8 +76,8 @@ inline double weightedCustomDot(double x, double dx, double y, double dy, double
         moderateFactor(dy) && moderateFactor(seed)) {
         // Use the same compensated sum as the scaled determinant.
         const double rounded = y * dy;
-        const double error = std::fma(y, dy, -rounded);
-        return (std::fma(x, dx, rounded) + error) * seed;
+        const double error = fusedMultiplyAdd(y, dy, -rounded);
+        return (fusedMultiplyAdd(x, dx, rounded) + error) * seed;
     }
     if (!x || !dx) return customProduct(y, dy, seed);
     if (!y || !dy) return customProduct(x, dx, seed);

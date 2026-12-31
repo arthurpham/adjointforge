@@ -35,10 +35,17 @@ T discount(T rate, double years) {
   selected argument. A tie selects the left argument, including when it
   is a constant.
 
-- `fma(a, b, c)` uses `std::fma` for one rounding of the product plus the
-  addend. The local derivatives are `b`, `a` and `1`. All combinations of
+- `fma(a, b, c)` rounds the product plus the addend once. The local
+  derivatives are `b`, `a` and `1`. All combinations of
   recorded scalars and double constants with at least one active argument
   are supported.
+
+Scalar evaluation uses `std::fma` on MSVC, Linux and MinGW with the
+Universal CRT. Some legacy MinGW math libraries round early or overflow
+on a finite sum. On x86 and x64 MinGW builds with binary128 support and
+the legacy runtime, AdjointForge uses a widened product and corrects
+midpoint rounding. The x64 build uses the hardware instruction when
+available. Use the default round-to-nearest mode.
 
 Invalid recorded inputs to these operations raise `std::domain_error` during
 the forward pass. A singular derivative can fail separately during reverse.

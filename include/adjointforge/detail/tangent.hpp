@@ -78,8 +78,8 @@ inline double tangentNode(const Program& p, Index i, const Values& v, const Valu
         return d[a] / v[b] - denominatorContribution(d[b], v[a], v[b], result);
     case Op::fused:
         if (a == n.c && b == n.c) return d[a] * (2.0 * v[a] + 1.0);
-        if (a == n.c) return std::fma(d[b], v[a], std::fma(d[a], v[b], d[a]));
-        return std::fma(d[a], v[b], std::fma(d[b], v[a], d[n.c]));
+        if (a == n.c) return fusedMultiplyAdd(d[b], v[a], fusedMultiplyAdd(d[a], v[b], d[a]));
+        return fusedMultiplyAdd(d[a], v[b], fusedMultiplyAdd(d[b], v[a], d[n.c]));
     case Op::binary: {
         if (n.binary == Binary::minimum) return v[a] <= v[b] ? d[a] : d[b];
         if (n.binary == Binary::maximum) return v[a] >= v[b] ? d[a] : d[b];
