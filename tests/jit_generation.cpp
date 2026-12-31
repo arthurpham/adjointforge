@@ -171,6 +171,32 @@ void inputRanges(Index lanes) {
     }
 }
 
+// The first region has one distant operand, the sign mask. A single
+// three-byte saving cannot pay for setting up a seven-byte address base.
+void isolatedMask() {
+    Graph graph;
+    graph.inputs = 2;
+    const auto x = graph.append({Op::input, 0});
+    auto y = graph.append({Op::input, 1});
+    y = graph.append({Op::unary, y, 0, 0.0, Unary::neg});
+    for (Index i = 0; i < 32; ++i) y = graph.append({Op::add, y, x});
+    const auto boundary = graph.append({Op::unary, y, 0, 0.0, Unary::sin});
+    y = boundary;
+    for (Index i = 0; i < 4096; ++i) y = graph.append({Op::add, y, x});
+    const Program p(graph, {y});
+    ReverseSlots layout;
+    layout.prepare(p, 8);
+    layout.prepareValues(p, 8);
+    check(layout.valueCount > 127, "Expected a distant sign mask");
+    const auto plan = compileNative(p, 8, Sweeps::firstOrder, &layout);
+    check(plan && plan->forward.size() > 2 && plan->forward.front().end == boundary,
+          "Missing isolated mask region");
+    // 32 six-byte adds, with 32 bytes for entry, load, negation, store
+    // and return. Even one extra byte needs another alignment block.
+    check(plan->forward[1].offset - plan->forward[0].offset <= 224,
+          "An isolated displacement increased the code size");
+}
+
 void projection(Index lanes) {
     Graph graph;
     graph.inputs = 3;
@@ -196,6 +222,9 @@ void projection(Index lanes) {
             check(layout.primal(k) == layout.primal(k+1), "Product did not use the balance slot");
         check(plan->reverse.front().offset <= steps * (lanes == 8 ? 28u : 21u),
               "Repeated product stores in the forward projection");
+        if (lanes == 8 && sizeof(void*) == 8)
+            check(plan->reverse.front().offset <= steps * 22u,
+                  "Expected short AVX-512 displacements in the forward projection");
         // Two products and three additions in the steady state. Allow
         // displacement bytes, the prologue and the final gradient stores.
         const auto bytes = plan->bytes - plan->reverse.front().offset;
@@ -292,6 +321,7 @@ int main() {
         packedRanges(width);
         inputRanges(width);
         projection(width);
+        if (width == 8 && sizeof(void*) == 8) isolatedMask();
         interleaved(width);
         indicators(width);
     }

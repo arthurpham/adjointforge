@@ -343,6 +343,17 @@ the register holding the previous sum. The read-only positive zero used
 by first contributions stays separate. The register cache resets at
 every region boundary.
 
+On x64, compact AVX-512 regions can use up to four additional address
+registers (R8 through R11, volatile on Windows and System V). Each
+points to the middle of 256 consecutive 64-byte workspace slots. A
+signed one-byte displacement reaches all 256 slots, saving three bytes
+per access that previously needed a four-byte displacement. The encoder
+keeps the original base for collisions and short direct accesses. For
+regions of 24 through 4,096 nodes with enough code budget, it tries
+the shorter encoding and retries with direct addresses if setup would
+increase the region size. This changes neither the slot maps nor the
+numeric workspace. Win32, SSE2 and AVX2 keep direct addressing.
+
 In compact reverse sweeps, a native region can span comparisons and
 selections between two passive values. Fixed threshold reports use this
 case. The forward sweep still evaluates each comparison. The reverse

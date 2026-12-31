@@ -61,6 +61,46 @@ bool verify(Index lanes, Index inputs) {
     return true;
 }
 
+// Cross signed displacement boundaries and reuse the same input and
+// temporary ranges in successive native regions, including the tail.
+void windowedSums(af::Backend target, Index lanes) {
+    constexpr Index count = 1031;
+    const Index rows = 2*lanes + 1;
+    af::Recorder recorder;
+    std::vector<af::Scalar> x;
+    for (Index j = 0; j < count; ++j) x.push_back(recorder.input());
+    af::Scalar total = 0.0;
+    for (Index j = 0; j < count; ++j) {
+        const auto square = x[j]*x[j];
+        const auto term = j%2 ? -square : square;
+        // The intermediate sum can have a different physical slot
+        // from the square. A sign change also reads the sign mask.
+        total = (total + term) + term;
+        total = total + term;
+    }
+    const auto f = recorder.finalizeAndReset({total});
+    const af::Accelerator plan(f, target, af::Compilation::jit);
+    if (!plan.compiled()) throw std::runtime_error("Missing native accumulation");
+    auto work = plan.createWorkspace();
+    std::vector<double> inputs(rows*count), values(rows), gradient(inputs.size());
+    for (Index pass = 0; pass < 2; ++pass) {
+        for (Index k = 0; k < inputs.size(); ++k)
+            inputs[k] = (static_cast<int>((k + pass*13)%2047) - 1023)/1024.0;
+        plan.evaluate(work, inputs, rows, values, &gradient);
+        for (Index i = 0; i < rows; ++i) {
+            double expected = 0.0;
+            for (Index j = 0; j < count; ++j) {
+                const auto k = i*count + j;
+                const double factor = j%2 ? -3.0 : 3.0;
+                expected += factor*inputs[k]*inputs[k];
+                if (gradient[k] != 2.0*factor*inputs[k])
+                    throw std::runtime_error("Incorrect wide input derivative");
+            }
+            if (values[i] != expected) throw std::runtime_error("Incorrect wide sum");
+        }
+    }
+}
+
 bool verifyPullbacks(Index lanes) {
     // All four operations in log1p(sqrt(x)) + tan(y) share a reverse region.
     // Supply the primal values directly to isolate its packed calling convention.
@@ -125,6 +165,7 @@ int main() {
         for (Index inputs : {2, 3, 4, 7, 8, 124, 127, 128, 129})
             if (!verify(width, inputs)) return 77;
         if (!verifyPullbacks(width)) return 77;
+        windowedSums(target, width);
         ran = true;
         std::cout << af::backendName(target) << " unaligned layout passed\n";
     }
