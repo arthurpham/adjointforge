@@ -181,6 +181,62 @@ void limits() {
 
 struct Failure { Size row; };
 
+void longGroups(af::Backend backend) {
+    af::Recorder r;
+    const auto x = r.input(), z = r.input();
+    auto b = z;
+    for (Size i = 0; i < 520; ++i) b = b*0.987 + x*z;
+    const af::Accelerator plan(r.finalizeAndReset({b, z}), backend, af::Compilation::jit);
+    const Size width = plan.width(), groups = 5, rows = groups*(129*width + 1) + 2;
+    const Vec market{0.12};
+    Vec data(rows);
+    for (Size i = 0; i < rows; ++i) data[i] = static_cast<double>(i%173)/173.0 - 0.5;
+    af::LoopReducer many(plan, 1, {groups, 4, 0});
+    const auto wanted = reference(plan, market, data, 2, 2, rows, {groups, 1, 0});
+    Totals actual(2, 1, groups, -123);
+    const auto untouched = actual;
+    std::vector<Size> edges(groups+1);
+    for (Size g = 0; g <= groups; ++g) edges[g] = many.firstRow(rows, g);
+    auto next = edges;
+    bool fail = true;
+    const auto fill = [&](Size first, Size n, af::BufferView tile) {
+        const Size g = static_cast<Size>(std::upper_bound(edges.begin(), edges.end(), first) - edges.begin()) - 1;
+        // A group can move between workers. Its state is still sequential.
+        check(g < groups && first == next[g] && n == (std::min)(width, edges[g+1]-first),
+              "Incorrect row order, repeated callback or early scalar tail");
+        next[g] += n;
+        // All five groups can fail, with the earliest row late in
+        // group zero. Four workers must still finish its earlier slices.
+        if (fail && first == edges[g] + (groups-1-g)*20*width) throw Failure{first};
+        std::copy_n(data.data()+first, n, tile.data);
+    };
+    try {
+        many.reduceGenerated(rows, read(market), fill, actual.buffers());
+        throw std::runtime_error("Missed generator failure in long group");
+    } catch (const Failure& error) {
+        check(error.row == 80*width, "Wrong failure after a group handoff");
+    }
+    check(actual == untouched, "Published a partial group on failure");
+    fail = false;
+    next = edges;
+    many.reduceGenerated(rows, read(market), fill, actual.buffers());
+    check(actual == wanted, "Changed addition order or stale partial after failure");
+    for (Size g = 0; g < groups; ++g) check(next[g] == edges[g+1], "Missing generated rows");
+
+    // Larger groups write partials directly. The cumulative prefix sum
+    // must run only once, after the last block and any scalar tail.
+    af::Aggregation reports;
+    reports.addSum(0);
+    reports.addPositivePart(0);
+    reports.addCumulativeCounts(1, {-0.5,-0.4,-0.3,-0.2,-0.1,-0.05,0,0,0.05,0.1,0.2,0.3,0.4,0.45,0.5});
+    af::LoopReducer serial(plan, 1, {groups, 1, 0}, reports);
+    af::LoopReducer parallel(plan, 1, {groups, 3, 0}, reports);
+    Totals a(reports.size(), 1, groups), binned(reports.size(), 1, groups);
+    serial.reduce(rows, read(market), read(data), a.buffers());
+    parallel.reduce(rows, read(market), read(data), binned.buffers());
+    check(a == binned && binned.y.back() == rows, "Changed cumulative counts or group gradients");
+}
+
 void failures(af::Backend backend) {
     af::Recorder r;
     const auto x = r.input(), z = r.input();
@@ -266,6 +322,7 @@ int main() try {
     for (auto backend : {af::Backend::scalar, af::Backend::sse2, af::Backend::avx2, af::Backend::avx512}) {
         if (!af::isAvailable(backend)) continue;
         failures(backend);
+        if (backend != af::Backend::scalar) longGroups(backend);
         compare(af::Accelerator(f, backend));
         compare(af::Accelerator(f, backend, af::Compilation::jit, af::MathMode::vectorMath));
         std::cout << "Checked " << af::backendName(backend) << '\n';
