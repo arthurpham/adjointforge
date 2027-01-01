@@ -145,6 +145,57 @@ void contracts() {
           "Packed scratch estimate");
 }
 
+// A large multiplier sends a large seed and directional seed to the
+// cancellation. Adding then subtracting either can erase a prior sum.
+void arithmetic(Index block) {
+    af::Recorder r;
+    const auto x = r.input(), b = r.input(), scale = r.input();
+    const auto square = x*x;
+    const auto zero = square-square;
+    const auto cancelled = zero*scale;
+    const auto twice = square+square;
+    const auto price = -(b - (twice + b*square + cancelled));
+    const af::CheckpointPlan plan(r.finalize({price, -zero}), block);
+    af::ParallelEvaluator values(plan.valuePlan(), 4), reverse(plan, 4);
+    af::ParallelJvpEvaluator dual(plan.valuePlan(), 4);
+    af::ParallelHvpEvaluator second(plan, 4);
+    constexpr Index rows = 17;
+    Data inputs, directions, expected, gradient, products, tangent, prices;
+    for (Index i = 0; i < rows; ++i) {
+        const double a = static_cast<double>(i) - 5;
+        const double d = i%2 ? 0.25 : -0.5;
+        inputs.insert(inputs.end(), {a, 0.5, 0x1p900});
+        directions.insert(directions.end(), {d, -2.0, -0x1p900});
+        // (2+b)*a^2 - b with b = 1/2 and db = -2.
+        prices.push_back(2.5*a*a - 0.5);
+        expected.insert(expected.end(), {prices.back(), -0.0});
+        tangent.insert(tangent.end(), {5*a*d - 2*(a*a-1), 0.0});
+        gradient.insert(gradient.end(), {5*a, a*a-1, 0.0});
+        products.insert(products.end(), {5*d - 4*a, 2*a*d, 0.0});
+    }
+    Data y(2*rows), t(y.size()), g(inputs.size()), v(rows), h(g.size());
+    const auto run = [&] {
+        values.evaluate(inputs, rows, y);
+        check(y == expected, "Compact arithmetic");
+        for (Index i = 0; i < rows; ++i)
+            check(std::signbit(y[2*i+1]), "Lost negative zero");
+        dual.evaluate(inputs, directions, rows, y, t);
+        check(y == expected && t == tangent, "Compact tangent arithmetic");
+        reverse.evaluate(inputs, rows, y, &g);
+        check(y == expected && g == gradient, "Checkpoint cancellation");
+        second.evaluate(inputs, directions, rows, v, g, h);
+        check(v == prices && g == gradient && h == products, "Checkpoint curvature cancellation");
+    };
+    run();
+    const auto saved = inputs[3*9];
+    inputs[3*9] = (std::numeric_limits<double>::max)();
+    rejects<std::overflow_error>([&] { values.evaluate(inputs, rows, y); });
+    rejects<std::overflow_error>([&] { second.evaluate(inputs, directions, rows, v, g, h); });
+    check(v[8] == prices[8] && std::isnan(v[9]) && std::isnan(h.back()), "Arithmetic failure suffix");
+    inputs[3*9] = saved;
+    run();
+}
+
 void constants() {
     af::Recorder r;
     const af::CheckpointPlan plan(r.finalize({3,5}));
@@ -162,5 +213,6 @@ int main() {
     batches(3,(std::numeric_limits<Index>::max)());
     failures();
     contracts();
+    for (Index block : {1, 3, 32}) arithmetic(block);
     constants();
 }

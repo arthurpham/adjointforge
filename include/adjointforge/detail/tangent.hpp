@@ -54,8 +54,8 @@ inline Index markPaths(const Program& p, const double* v, double* d, const Index
 }
 
 template<class Values>
-inline double tangentNode(const Program& p, Index i, const Values& v, const Values& d,
-                          double result) {
+inline double generalTangent(const Program& p, Index i, const Values& v, const Values& d,
+                             double result) {
     const auto& n = p.nodes[i];
     const Index a = n.a, b = n.b;
     switch (n.op) {
@@ -70,9 +70,9 @@ inline double tangentNode(const Program& p, Index i, const Values& v, const Valu
     }
     case Op::unary:
         return d[a] == 0.0 ? 0.0 : unaryPullback(n.unary, v[a], result, d[a]);
-    case Op::add: return d[a] + d[b];
-    case Op::sub: return d[a] - d[b];
-    case Op::mul: return d[a] * v[b] + d[b] * v[a];
+    case Op::add:
+    case Op::sub:
+    case Op::mul: break;
     case Op::div:
         if (a == b) return 0.0;
         return d[a] / v[b] - denominatorContribution(d[b], v[a], v[b], result);
@@ -95,6 +95,18 @@ inline double tangentNode(const Program& p, Index i, const Values& v, const Valu
     }
     }
     throw std::logic_error("Unknown tangent operation");
+}
+
+// Allow replay to inline arithmetic independently of the general rules.
+template<class Values>
+inline double tangentNode(const Program& p, Index i, const Values& v, const Values& d,
+                          double result) {
+    const auto& n = p.nodes[i];
+    const Index a = n.a, b = n.b;
+    if (n.op == Op::mul) return d[a] * v[b] + d[b] * v[a];
+    if (n.op == Op::add) return d[a] + d[b];
+    if (n.op == Op::sub) return d[a] - d[b];
+    return generalTangent(p, i, v, d, result);
 }
 
 template<class Values>

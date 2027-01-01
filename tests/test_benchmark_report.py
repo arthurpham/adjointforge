@@ -654,7 +654,9 @@ Interleaved 524294 2097432 5.603"""
                 sizes = {key + "map": 8195 * (8 if compact else 4), key + "native_code": 123}
                 values = (4099, 4227) if compact else (8195,)
                 def check_size(_, candidates, saved):
-                    self.assertEqual({n - saved for n in candidates}, {4*8*lanes*(v+8) for v in values})
+                    expected = {4*8*lanes*(v+8) for v in values}
+                    expected.add(4*8*lanes*(min(values)+7))
+                    self.assertEqual({n - saved for n in candidates}, expected)
                 for n in values:
                     sizes[key + "pool_1_scratch"] = 8*lanes*(n+8)
                     sizes[key + "pool_4_scratch"] = 4*8*lanes*(n+8)
@@ -675,6 +677,10 @@ Interleaved 524294 2097432 5.603"""
                          ("samples 7", "samples 1"), ("40.0", "nan")):
             with self.subTest(old=old), self.assertRaises(ValueError):
                 report(LOG + REVERSE.replace(old, new, 1))
+        register = REVERSE.replace("262368", "262352").replace("1049472", "1049408")
+        self.assertEqual(report(LOG + register, current)["bytes"][key + "pool_4_scratch"], 1049408)
+        with self.assertRaises(ValueError):
+            report(LOG + register.replace("262352", "262336").replace("1049408", "1049344"))
         fallback = REVERSE.replace("465000", "0").replace("JIT", "interpreted")
         fallback = fallback.replace("262368", "262320").replace("1049472", "1049280")
         self.assertIn("reverse/SSE2/interpreted/pool_1_ms", report(LOG + fallback)["times"])
@@ -716,8 +722,10 @@ Interleaved 524294 2097432 5.603"""
         indicators = AGGREGATION.replace("171416", "138232")
         revised = report(LOG + indicators, report(LOG + packed))
         self.assertEqual(revised["bytes"][key + "expanded_scratch"], 138232)
+        register = indicators.replace("138232", "138216")
+        self.assertEqual(report(LOG + register, revised)["bytes"][key + "expanded_scratch"], 138216)
         with self.assertRaises(ValueError):
-            report(LOG + indicators.replace("138232", "138216"))
+            report(LOG + register.replace("138216", "138200"))
         fallback = AGGREGATION.replace("171416 9024", "138184 0")
         self.assertIn("aggregation/SSE2/interpreted/expanded_ms", report(LOG + fallback)["times"])
         fallback = AGGREGATION.replace("171416 9024", "171384 0")

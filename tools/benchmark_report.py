@@ -401,11 +401,14 @@ def check_reverse_sizes(key, sizes, check_scratch):
     compiled = mode == "JIT"
     workers = 4 if label == "pool_4_ms" else 1
     # Three inputs, one live seed and one incoming intermediate. The
-    # unit and zero vectors follow the adjoints in generated code.
+    # JIT reserves sign and unit vectors. Older reports also include a
+    # zero vector. Only the current primal layout uses register zero.
     nodes = 8195
     compact = width >= 4 and sizes.get(prefix + "map") == 8*nodes
     values = projection_layouts(nodes) if compact else (nodes,)
     scratch = {workers*(16*nodes + 8*width*(v + 5 + 3*compiled)) for v in values}
+    if compiled:
+        scratch.add(workers*(16*nodes + 8*width*(min(values) + 5 + 2)))
     require(sizes.get(prefix + "pool_4_scratch") == 4*sizes.get(prefix + "pool_1_scratch", 0),
             "Inconsistent packed reverse pool sizes")
     check_scratch(key, scratch, 16*nodes*workers if width else 0)
@@ -454,6 +457,8 @@ def check_aggregation_size(key, sizes, check_scratch):
     if expanded and packed:
         # Conditions of fixed indicators share the zero seed. Older
         # schema-2 runs used 1,060 live slots or a dense layout.
+        # Current 602-slot images construct zero in a register.
+        allowed.add(scratch - 8*packed*(nodes - 602))
         for live in (602, 1060):
             allowed.add(scratch - 8*packed*(nodes - live - compiled))
     check_scratch(key, allowed, 16*nodes*workers if packed else 0)

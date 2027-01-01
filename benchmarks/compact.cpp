@@ -189,7 +189,7 @@ void parallelTiming(const char* operation, Pool& pool, std::size_t samples, std:
 
 void parallel(const af::CheckpointPlan& plan, const std::vector<Scenario>& scenarios,
               const std::vector<Scenario>& directional, const std::vector<Scenario>& second,
-              const Buffer& direction, std::size_t samples) {
+              const Buffer& direction, std::size_t samples, bool sweep = false) {
     const auto rows = scenarios.size();
     Buffer x, d;
     Report prices, first, dual, curvature;
@@ -209,7 +209,8 @@ void parallel(const af::CheckpointPlan& plan, const std::vector<Scenario>& scena
     curvature.changes = first.changes;
     std::cout << "Parallel projection, shared map bytes " << plan.mappingBytes()
               << "\nOperation Workers PoolScratchBytes MedianUsPerScenario\n";
-    for (std::size_t workers : {1u, 4u}) {
+    for (std::size_t workers : {1u, 2u, 3u, 4u}) {
+        if (!sweep && workers != 1 && workers != 4) continue;
         {
             af::ParallelEvaluator pool(plan.valuePlan(), workers);
             parallelTiming("Values", pool, samples, rows, prices,
@@ -234,9 +235,9 @@ void parallel(const af::CheckpointPlan& plan, const std::vector<Scenario>& scena
 }
 #endif
 
-void benchmark(bool smoke) {
+void benchmark(bool smoke, bool pools) {
     const std::size_t days = smoke ? 365 : 30 * 365;
-    const std::size_t count = smoke ? 2 : 8;
+    const std::size_t count = pools ? (smoke ? 5 : 24) : (smoke ? 2 : 8);
     const std::size_t samples = smoke ? 1 : 7;
     const Buffer direction{0.5, -0.25, 0.125, -0.0625};
     std::vector<Scenario> scenarios, directional, second, jacobians, hessians, midFirst, midSecond, midHessian;
@@ -249,6 +250,7 @@ void benchmark(bool smoke) {
         directional.push_back({x, expected, tangent});
         gradient.insert(gradient.begin(), expected[2]);
         second.push_back({x, gradient, product});
+        if (pools) continue;
 
         // Output three is survival halfway through the term. It depends
         // only on initial hazard and slope, with a linear log probability.
@@ -278,6 +280,15 @@ void benchmark(bool smoke) {
         hessians.push_back({x, {}, hessian});
     }
     const auto f = policy(days);
+#ifdef AF_BENCH_PARALLEL
+    if (pools) {
+        const af::CheckpointPlan risk(f);
+        std::cout << "Days " << days << ", scenarios " << count << ", samples " << samples
+                  << ", nodes " << f.nodeCount() << '\n' << std::fixed;
+        parallel(risk, scenarios, directional, second, direction, samples, true);
+        return;
+    }
+#endif
     const auto start = Clock::now();
     const af::ValuePlan plan(f);
     const std::chrono::duration<double, std::milli> setup = Clock::now() - start;
@@ -385,10 +396,20 @@ void benchmark(bool smoke) {
 } // namespace
 
 int main(int argc, char** argv) {
-    const bool smoke = argc == 2 && std::string_view(argv[1]) == "--smoke";
-    if (argc != 1 && !smoke) {
-        std::cerr << "Usage: adjointforge_compact_benchmark [--smoke]\n";
+#ifdef AF_BENCH_PARALLEL
+    const bool pools = argc > 1 && std::string_view(argv[1]) == "--pools";
+#else
+    constexpr bool pools = false;
+#endif
+    const int next = pools ? 2 : 1;
+    const bool smoke = argc == next + 1 && std::string_view(argv[next]) == "--smoke";
+    if (argc != next && !smoke) {
+        std::cerr << "Usage: adjointforge_compact_benchmark "
+#ifdef AF_BENCH_PARALLEL
+                     "[--pools] "
+#endif
+                     "[--smoke]\n";
         return 2;
     }
-    benchmark(smoke);
+    benchmark(smoke, pools);
 }

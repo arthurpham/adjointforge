@@ -126,7 +126,7 @@ int main() {
     if (expansions != 1 || publications != 1) return 12;
     denial = Denial::allocation;
     // The slot schedule survives a denied native allocation. Its checked
-    // interpreter needs neither the native unit vector nor its zero vector.
+    // interpreter needs no native unit vector.
     auto z = x;
     for (int i = 0; i < 300; ++i) z += 1.0;
     af::Accelerator large(recorder.finalize(z), af::Backend::sse2, af::Compilation::jit);

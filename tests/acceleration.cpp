@@ -149,6 +149,46 @@ void division(Backend request, af::Compilation mode) {
     }
 }
 
+// Zero seeds must leave earlier sums untouched. Nonzero seeds still
+// need scaled division when the quotient or product loses range.
+void maskedDivision(Backend request, af::Compilation mode, int terms) {
+    af::Recorder r;
+    const auto x = r.input(), y = r.input();
+    const auto q = x/y, reciprocal = 0.5/y;
+    auto tail = x+y;
+    for (int j = 0; j < terms; ++j) tail += y;
+    const auto f = r.finalize({q, reciprocal, tail});
+    const af::Accelerator plan(f, request, mode);
+    auto w = plan.createWorkspace();
+    auto scalar = f.createWorkspace();
+    constexpr std::size_t rows = 35;
+    Buffer in(2*rows), seeds(3*rows), out(seeds.size()), ref(out.size());
+    Buffer d(in.size()), expected(d.size());
+    for (int pass = 0; pass < 4; ++pass) {
+        for (std::size_t j = 0; j < rows; ++j) {
+            in[2*j] = j%3 ? 1.25 : -0.5;
+            in[2*j+1] = j%3 ? -2.0 : 0.25;
+            seeds[3*j] = pass == 1 || j%2 ? -0.0 : -2.0;
+            seeds[3*j+1] = pass == 1 || j%2 ? 0.0 : 0.75;
+            seeds[3*j+2] = 0.25;
+        }
+        if (pass == 2) {
+            in[0] = 0x1p960;
+            in[1] = 0x1p400;
+            seeds[0] = 0x1p560;
+            in[4] = 0x1p-900;
+            in[5] = 0x1p200;
+            seeds[6] = 0x1p600;
+            seeds[7] = seeds[8] = 0.0;
+        }
+        af::evaluateBatchVjp(f, scalar, in, rows, ref, seeds, expected);
+        plan.evaluateVjp(w, in, rows, out, seeds, d);
+        check(out == ref && d == expected, "Masked division pullback");
+        for (std::size_t j = 0; j < d.size(); ++j)
+            check(std::signbit(d[j]) == std::signbit(expected[j]), "Masked division sign");
+    }
+}
+
 void recovery(Backend request) {
     af::Recorder r;
     auto x = r.input();
@@ -208,6 +248,8 @@ int main() {
         scenarios(request);
         for (auto mode : {af::Compilation::interpret, af::Compilation::jit}) {
             division(request, mode);
+            maskedDivision(request, mode, 0);
+            maskedDivision(request, mode, 512);
             packedMath(request, mode);
         }
         recovery(request);
