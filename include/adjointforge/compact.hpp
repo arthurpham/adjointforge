@@ -102,6 +102,12 @@ inline double scheduledValue(const Program& p, Index i, const Read& read) {
     const auto& n = p.nodes[i];
     if (n.op == Op::constant) return n.literal;
     const auto a = read[n.a];
+    // Keep ordinary arithmetic in the replay loop. Only the general
+    // rules need ternary operands, activity flags or callback dispatch.
+    if (n.op == Op::mul) return checked(a * read[n.b]);
+    if (n.op == Op::add) return checked(a + read[n.b]);
+    if (n.op == Op::sub) return checked(a - read[n.b]);
+    if (n.op == Op::unary && n.unary == Unary::neg) return -a;
     const auto b = n.op == Op::unary ? 0.0 : read[n.b];
     const auto c = n.ternary() ? read[n.c] : 0.0;
     const bool activeExponent = n.op == Op::binary && p.nodes[n.b].active;

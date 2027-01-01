@@ -161,9 +161,23 @@ inline void packedPullbacks(const Block& block, double* adj, Index begin, Index 
             // Match denominatorContribution. A tiny quotient or a product
             // outside the normal range requires the scaled scalar formula.
             // Check before updating either input to avoid double counting.
+            if (Ops::allZero(d)) continue;
             const Vec quotient = read(i);
             const Vec product = Ops::mul(d, quotient);
-            if (!Ops::normal(quotient) || !Ops::normal(product)) break;
+            if (!Ops::normal(quotient)) break;
+            if (!Ops::normal(product)) {
+                // Inactive lanes have a zero product. Only active lanes need
+                // the scaled fallback, and skipped sums must keep their sign.
+                if (!Ops::normal(Ops::select(d, product, Ops::splat(1.0)))) break;
+                const auto divAdd = [&](Index k, Vec change) {
+                    auto* ptr = at(k);
+                    const auto prior = Ops::load(ptr);
+                    store(ptr, Ops::select(d, Ops::add(prior, change), prior));
+                };
+                if (nodes[a].active) divAdd(a, Ops::div(d, read(b)));
+                divAdd(b, Ops::neg(Ops::div(product, read(b))));
+                continue;
+            }
             if (nodes[a].active) add(a, Ops::div(d, read(b)));
             add(b, Ops::neg(Ops::div(product, read(b))));
             continue;

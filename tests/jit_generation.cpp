@@ -167,11 +167,51 @@ void inputRanges(Index lanes) {
         ReverseSlots layout;
         layout.prepare(p, lanes);
         check(!layout.entries.empty(), "Missing input slot map");
-        for (Index j = 0; j < n; ++j) check(layout[j] == j, "Moved an input slot");
+        for (Index j = 0; j < n; ++j) {
+            check(layout[j] == j, "Moved an input slot");
+            // Only the initial sum has one writer. Each square
+            // contributes twice, even when both terms use one node.
+            const bool single = lanes >= 4 && n >= 128 && j == 0;
+            check(layout.singleInput(j) == single, "Wrong input writer count");
+        }
         if (lanes >= 4 && n >= 128)
             check(layout.skipBegin == 12 && layout.skipEnd == n-1, "Wrong fresh input range");
         else
             check(layout.skipBegin == layout.skipEnd, "Unexpected input range");
+    }
+}
+
+// Compare with the same compact layout without the one-writer hint.
+// The repeated payment case must retain both contributions.
+void coupons(Index lanes) {
+    constexpr Index count = 257;
+    for (Index uses : {1, 2}) {
+        Graph graph;
+        graph.inputs = count + 2;
+        for (Index j = 0; j < graph.inputs; ++j) graph.append({Op::input, j});
+        Index balance = 0;
+        for (Index j = 0; j < count; ++j) {
+            for (Index k = 0; k < uses; ++k) {
+                balance = graph.append({Op::mul, balance, 1});
+                balance = graph.append({Op::add, balance, 2+j});
+            }
+        }
+        const Program p(graph, {balance});
+        ReverseSlots layout;
+        layout.prepare(p, lanes);
+        check(!layout.entries.empty(), "Missing coupon slot map");
+        for (Index j = 0; j < graph.inputs; ++j) {
+            const bool single = lanes >= 4 && (j == 0 || (j >= 2 && uses == 1));
+            check(layout.singleInput(j) == single, "Misclassified coupon");
+        }
+        const auto plan = compileNative(p, lanes, Sweeps::firstOrder, &layout);
+        check(plan && !exceedsArithmeticBudget(p, lanes, Sweeps::firstOrder, plan->bytes, &layout),
+              "Budget rejected the coupon image");
+        for (Index j = 0; j < graph.inputs; ++j) layout.entries[j] &= ReverseSlots::mask;
+        const auto control = compileNative(p, lanes, Sweeps::firstOrder, &layout);
+        check(control && plan->bytes <= control->bytes, "Coupon code grew");
+        if (lanes >= 4 && uses == 1)
+            check(control->bytes - plan->bytes >= 3*count, "Redundant coupon additions");
     }
 }
 
@@ -372,6 +412,7 @@ int main() {
         bounds(width);
         packedRanges(width);
         inputRanges(width);
+        coupons(width);
         projection(width);
         if (width == 8 && sizeof(void*) == 8) isolatedMask();
         interleaved(width);

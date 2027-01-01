@@ -135,6 +135,11 @@ struct ReverseSlots {
     static unsigned decodeResets(std::uint32_t entry) noexcept { return entry >> shift; }
     unsigned resets(Index node) const noexcept { return decodeResets(entries[node]); }
 
+    // Input nodes have no parents, so their first reset bit is free.
+    // Record a single writer only for unseeded wide inputs.
+    static constexpr auto single = 1u << shift;
+    bool singleInput(Index id) const noexcept { return (entries[id] & single) != 0; }
+
     static bool cancels(const Node& n) noexcept {
         return (n.op == Op::sub || n.op == Op::div) && n.a == n.b;
     }
@@ -178,7 +183,7 @@ struct ReverseSlots {
             // 4 KiB. Reuse the reset bits to initialize wide inputs at
             // first use. Inputs that are also outputs need their seeds.
             const bool wide = lanes >= 4 && p.inputs >= 128;
-            constexpr auto written = unused - 1;
+            constexpr auto written = unused - 1, repeated = unused - 2;
             auto next = static_cast<std::uint32_t>(p.inputs);
             if (!wide)
                 for (std::uint32_t i = 0; i < next; ++i) slots[i] = i;
@@ -200,7 +205,8 @@ struct ReverseSlots {
                 const auto seed = slots[i];
                 std::uint32_t bit = 1u << shift;
                 Program::operands(n, [&](Index id) {
-                    if (p.nodes[id].active && slots[id] == unused) {
+                    if (slots[id] == written) slots[id] = repeated;
+                    else if (p.nodes[id].active && slots[id] == unused) {
                         if (id < p.inputs) {
                             // Reserve the original input position, never a free slot.
                             slots[id] = written;
@@ -216,7 +222,7 @@ struct ReverseSlots {
                 });
                 if (seed != zero && propagates(n)) free.push_back(seed);
             }
-            // Charge the shared table and a native zero vector against
+            // Charge the shared table and a one-vector margin against
             // savings from a single gradient workspace before keeping it.
             const auto saved = static_cast<std::uint64_t>(size - next) * lanes;
             if (saved <= lanes + (size + 1)/2) return;
@@ -226,12 +232,12 @@ struct ReverseSlots {
                 // two ranges. Restore each input's declaration index.
                 std::uint32_t start = 0;
                 for (std::uint32_t i = 0; i < p.inputs; ++i) {
-                    if (slots[i] != written) start = i+1;
+                    if (slots[i] != written && slots[i] != repeated) start = i+1;
                     else if (i+1 - start > skipEnd - skipBegin) {
                         skipBegin = start;
                         skipEnd = i+1;
                     }
-                    slots[i] = i;
+                    slots[i] = i | (slots[i] == written ? single : 0u);
                 }
             }
             count = next;

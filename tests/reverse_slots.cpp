@@ -245,6 +245,44 @@ void wideSeeds(af::Backend backend, af::Compilation mode) {
     }
 }
 
+// A forwarded sum can be stored directly. A first raw product must
+// still be added to positive zero, even when only one term is active.
+void coupons(af::Backend backend, af::Compilation mode) {
+    constexpr Size count = 257, n = count + 2, rows = 19;
+    af::Recorder r;
+    auto balance = r.input();
+    const auto growth = r.input();
+    std::vector<af::Scalar> terms;
+    for (Size k = 0; k < count; ++k) terms.push_back(r.input());
+    for (Size k = 0; k < count; ++k) {
+        const auto& payment = terms[k];
+        balance = balance*growth + payment;
+        if (k%3 == 1) balance = balance*growth + payment;
+    }
+    const auto f = r.finalizeAndReset({balance, balance, terms.back()});
+    const af::Accelerator plan(f, backend, mode);
+    if (plan.width() > 1) check(plan.mappingBytes() != 0, "Missing coupon map");
+    auto w = plan.createWorkspace();
+    auto scalar = f.createWorkspace();
+    Vec in(n*rows), out(3*rows), y(out.size()), seed(out.size()), d(in.size()), ref(in.size());
+    const double factors[]{-0.0, 0.0, 1.0, -1.0};
+    for (Size pass = 0; pass < 3; ++pass) {
+        for (Size i = 0; i < rows; ++i) {
+            for (Size j = 0; j < n; ++j)
+                in[n*i+j] = static_cast<double>((i+j+pass)%7)/8 - 0.5;
+            in[n*i+1] = factors[(i+pass)%4];
+            seed[3*i] = pass == 0 ? -1.0 : 1.0;
+            seed[3*i+1] = pass == 2 ? -1.0 : 0.0;
+            seed[3*i+2] = 0.25;
+        }
+        af::evaluateBatchVjp(f, scalar, in, rows, y, seed, ref);
+        plan.evaluateVjp(w, in, rows, out, seed, d);
+        check(out == y && d == ref, "Stale or missing coupon contribution");
+        for (Size j = 0; j < d.size(); ++j)
+            check(std::signbit(d[j]) == std::signbit(ref[j]), "Wrong coupon zero sign");
+    }
+}
+
 // Cover every lane, both ends of a checked range and a scalar tail.
 // Retry the same workspace after an overflow in each direction.
 void scanOverflow(af::Backend backend, af::Compilation mode, bool reverse) {
@@ -420,6 +458,7 @@ int main() {
             verify(reduced, target, mode);
             inputOverflow(target, mode);
             wideSeeds(target, mode);
+            coupons(target, mode);
             scanOverflow(target, mode, false);
             scanOverflow(target, mode, true);
             reportFailure(target, mode);

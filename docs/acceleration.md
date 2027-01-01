@@ -311,8 +311,8 @@ padding and excludes workspace and page rounding. Keep the accelerator alive
 across batches to amortize setup. Copies share the plan and its code pages.
 A compiled plan stores negative zero in an extra value slot for sign
 changes and one in an extra adjoint slot for `log1p` and `tan`. The
-compact reverse layout also reserves positive zero to start new sums
-when a slot is reused. The [volatility swap benchmark](../benchmarks/transforms.md)
+compact reverse layout creates positive zero in a register to start new
+sums. The [volatility swap benchmark](../benchmarks/transforms.md)
 compares the two execution modes at each supported vector width.
 
 The compiler selects an encoder once per plan. On AVX2 and AVX-512
@@ -354,6 +354,9 @@ A handoff to a freshly cleared slot can reuse an already accumulated
 adjoint. Under round-to-nearest with gradual underflow, adding positive
 zero again preserves its sign. A raw product, even negative zero, still
 gets the first addition to positive zero.
+On wide AVX plans, a single unseeded input contribution can go directly
+to its destination when the incoming sum is already accumulated. Repeated
+inputs keep their running sums available for later contributions.
 A forward operation can overwrite the register holding an adjacent
 temporary after resolving both operands. An adjoint update can reuse
 the register holding the previous sum. The read-only positive zero used

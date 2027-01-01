@@ -165,6 +165,9 @@ void selectors() {
         directions.insert(directions.end(), {1.0 + i/8.0, -3.0});
     }
     exercise("ties and inactive paths", f, 19, inputs, directions);
+    const auto ratios = r.finalize({af::select(y > 0.0, y/(x+1.0), 0.0),
+                                    af::select(y < 0.0, 0.5/(x+1.0), y)});
+    exercise("masked ratios", ratios, 19, inputs, directions);
 
     // Differentiating the unused arm on zero lanes would overflow. The next
     // output ignores x completely while the first needs it on selected lanes.

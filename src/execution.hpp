@@ -111,7 +111,7 @@ struct Execution {
 
     std::uint64_t adjointSlots() const noexcept {
         if (!target.kernel) return 0;
-        const auto extra = native ? (reverse() ? 2u : 1u) : 0u;
+        const auto extra = native ? 1u : 0u;
         return (static_cast<std::uint64_t>(adjointCount()) + extra) * target.width;
     }
 
@@ -143,12 +143,10 @@ struct Execution {
         const auto lanes = target.width;
         constants(values, program.nodes.size());
         std::fill_n(values + valueCount() * lanes, lanes, -0.0);
-        // The adjoint clear stops before the unit and optional zero
-        // vectors. Both are read-only for the life of this workspace.
+        // The adjoint clear stops before the read-only unit vector.
         if (derivatives) {
             auto* one = derivatives + adjointCount() * lanes;
             std::fill_n(one, lanes, 1.0);
-            if (reverse()) std::fill_n(one + lanes, lanes, 0.0);
         }
     }
 

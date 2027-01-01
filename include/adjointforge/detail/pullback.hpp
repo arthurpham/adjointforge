@@ -6,15 +6,11 @@
 
 namespace adjointforge::detail {
 
-// Indexing and accumulation are supplied by the scalar or packed workspace.
 template<class Values, class Add>
-inline void pullback(const std::vector<Node>& nodes, Index i, const Values& v,
-                     double d, Add add) {
+inline void generalPullback(const std::vector<Node>& nodes, Index i, const Values& v,
+                            double d, Add& add) {
     const auto& n = nodes[i];
     const auto a = n.a, b = n.b;
-    // Identical operands cancel exactly. Accumulating each term can
-    // erase an existing gradient or overflow before cancellation.
-    if (a == b && (n.op == Op::sub || n.op == Op::div)) return;
     switch (n.op) {
     case Op::input:
     case Op::constant: break;
@@ -57,13 +53,38 @@ inline void pullback(const std::vector<Node>& nodes, Index i, const Values& v,
         add(b, partials.second);
         break;
     }
-    case Op::add: add(a, d); add(b, d); break;
-    case Op::sub: add(a, d); add(b, -d); break;
-    case Op::mul: add(a, d * v[b]); add(b, d * v[a]); break;
+    case Op::add:
+    case Op::sub:
+    case Op::mul: throw std::logic_error("Expected a general pullback");
     case Op::div:
+        if (a == b) return;
         add(a, d / v[b]);
         add(b, -detail::denominatorContribution(d, v[a], v[b], v[i]));
         break;
+    }
+}
+
+// Keep these small rules inline in both dense and checkpoint sweeps.
+// The workspace supplies indexing and checked accumulation.
+template<class Values, class Add>
+inline void pullback(const std::vector<Node>& nodes, Index i, const Values& v,
+                     double d, Add add) {
+    const auto& n = nodes[i];
+    const Index a = n.a, b = n.b;
+    if (n.op == Op::mul) {
+        add(a, d * v[b]);
+        add(b, d * v[a]);
+    } else if (n.op == Op::add) {
+        add(a, d);
+        add(b, d);
+    } else if (n.op == Op::sub) {
+        // As with x/x, adding the two cancelling contributions separately
+        // can erase a previously accumulated term or even overflow.
+        if (a == b) return;
+        add(a, d);
+        add(b, -d);
+    } else {
+        generalPullback(nodes, i, v, d, add);
     }
 }
 

@@ -14,7 +14,12 @@ using Size = std::size_t;
 using Buffer = std::vector<double>;
 using Clock = std::chrono::steady_clock;
 
-enum class Case { projection, sums, mixed, coupons, ladder };
+enum class Case { projection, sums, mixed, coupons, pairs, ladder };
+
+Size paymentCount(Size steps, Case kind) {
+    if (kind == Case::pairs) return steps/2;
+    return kind == Case::coupons ? steps : 1;
+}
 
 af::Function projection(Size steps, Case kind) {
     af::Recorder r;
@@ -27,15 +32,14 @@ af::Function projection(Size steps, Case kind) {
         for (Size k = 0; k < steps; ++k) balance = balance*terms[2*k] + terms[2*k+1];
         return r.finalizeAndReset(balance);
     }
-    const bool separate = kind == Case::coupons;
-    const Size count = separate ? steps : 1;
+    const Size count = paymentCount(steps, kind);
     r.reserveNodes(2 + count + 2*steps);
     auto balance = r.input(), growth = r.input();
     std::vector<af::Scalar> payments;
     payments.reserve(count);
     for (Size k = 0; k < count; ++k) payments.push_back(r.input());
     for (Size k = 0; k < steps; ++k) {
-        const auto& coupon = payments[separate ? k : 0];
+        const auto& coupon = payments[kind == Case::pairs ? k/2 : kind == Case::coupons ? k : 0];
         if (kind == Case::sums) balance = balance + growth + coupon;
         else if (kind == Case::mixed && k%2) balance = coupon + growth*balance;
         else balance = balance*growth + coupon;
@@ -48,7 +52,7 @@ struct Scenarios {
     Buffer x, y, d;
 
     Scenarios(Size rows, Size n, Case kind)
-        : steps(n), stride(kind == Case::ladder ? 2*n + 1 : kind == Case::coupons ? n + 2 : 3),
+        : steps(n), stride(kind == Case::ladder ? 2*n + 1 : 2 + paymentCount(n, kind)),
           x(stride*rows), y(rows), d(stride*rows) {
         constexpr double factors[]{1.0, -1.0, 0.0, -0.0};
         for (Size i = 0; i < rows; ++i) {
@@ -59,6 +63,12 @@ struct Scenarios {
                     row[1+2*k] = 1.0;
                     row[2+2*k] = static_cast<double>((i+k)%8)/16;
                 }
+                continue;
+            }
+            if (kind == Case::pairs) {
+                row[1] = 1.0;
+                for (Size j = 0; j < n/2; ++j)
+                    row[2+j] = static_cast<double>((i+j)%8)/16;
                 continue;
             }
             row[1] = kind == Case::mixed ? factors[i%4] : 1.0;
@@ -85,6 +95,21 @@ struct Scenarios {
                     balance += x[j+1];
                 }
                 if (y[i] != balance) throw std::runtime_error("Incorrect ladder balance");
+                total += balance;
+                continue;
+            }
+            if (kind == Case::pairs) {
+                // Both periods pay the same coupon. Their opening
+                // balances sum to twice the opening balance plus one coupon.
+                double balance = x[offset], dg = 0.0;
+                for (Size k = 0; k < steps/2; ++k) {
+                    const auto j = offset + 2 + k;
+                    dg += 2*balance + x[j];
+                    balance += 2*x[j];
+                    if (d[j] != 2.0) throw std::runtime_error("Incorrect repeated coupon gradient");
+                }
+                if (y[i] != balance || d[offset] != 1.0 || d[offset+1] != dg)
+                    throw std::runtime_error("Incorrect repeated coupon projection");
                 total += balance;
                 continue;
             }
@@ -121,16 +146,18 @@ int main(int argc, char** argv) {
     const auto kind = flag == "--sums" ? Case::sums :
                       flag == "--mixed" ? Case::mixed :
                       flag == "--coupons" ? Case::coupons :
+                      flag == "--pairs" ? Case::pairs :
                       flag == "--ladder" ? Case::ladder : Case::projection;
     const int first = kind == Case::projection ? 1 : 2;
     const bool smoke = argc == first + 1 && std::string_view(argv[first]) == "--smoke";
     if (argc != first && !smoke) return 2;
     const Size steps = kind == Case::mixed ? 4097 :
                        kind == Case::ladder ? 2049 :
+                       kind == Case::pairs ? (smoke ? 514 : 2048) :
                        smoke && kind != Case::sums ? 257 :
                        kind == Case::coupons ? 1024 : 4096;
     const Size rows = smoke ? 67 : kind == Case::ladder ? 515 :
-                      kind == Case::coupons ? 1027 : 4096;
+                      kind == Case::coupons || kind == Case::pairs ? 1027 : 4096;
     const Size samples = smoke ? 1 : 7;
     const auto f = projection(steps, kind);
     const af::Accelerator plan(f, af::Backend::automatic, af::Compilation::jit);
@@ -152,6 +179,7 @@ int main(int argc, char** argv) {
     }
     std::cout << (kind == Case::sums ? "Packed sums, " : kind == Case::mixed ? "Mixed projection, " :
                   kind == Case::ladder ? "Growth and coupon ladder, " :
+                  kind == Case::pairs ? "Repeated coupons, " :
                   kind == Case::coupons ? "Separate coupons, " : "Packed reverse, ")
               << af::backendName(plan.backend())
               << (plan.compiled() ? " JIT" : " interpreted") << ", rows " << rows

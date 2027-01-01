@@ -116,6 +116,15 @@ synchronization. Pool construction, a warm-up and the checks against the
 independent model are outside the timed interval. The smoke run supplies
 only two rows, so at most two workers participate.
 
+Run `adjointforge_compact_benchmark --pools` to isolate the worker
+pools. This sweep measures values, JVPs, gradients and HVPs for one,
+two, three and four workers. Each pool evaluates the same 24 scenarios
+on the 30-year graph, giving every worker count an equal division of
+rows. Divide the one-worker time per scenario by each parallel time
+to get speedup for that operation. Use `--pools --smoke` for one
+sample and five scenarios on the one-year graph. The uneven batch
+exercises a remainder with each multiworker pool.
+
 `PoolScratchBytes` is the sum of all worker buffers. Add the shared map
 once for the whole pool. For example, four HVP workers use 242,932 bytes
 of scratch plus 153,316 bytes for the map on the 30-year model.

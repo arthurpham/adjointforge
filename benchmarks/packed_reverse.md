@@ -60,6 +60,13 @@ each individual payment derivative equals one. The benchmark verifies
 all of them along with the growth and opening balance derivatives.
 `--coupons --smoke` uses 257 payments and 67 paths.
 
+Use `--pairs` to pay each of 1,024 coupons in two consecutive periods
+on 1,027 paths. With unit growth each coupon sensitivity is two. The
+growth sensitivity adds the opening balances of both periods in each
+pair. Payments vary by path and by pair. This case checks that a second
+contribution to the same input can reuse the first one.
+`--pairs --smoke` uses 257 coupons, 514 periods and 67 paths.
+
 Use `--ladder` to differentiate each growth factor and each payment
 independently over 2,049 steps. The 515 paths each have 4,099 inputs.
 Growth factors are one and payments vary by date and path. Each
@@ -154,3 +161,13 @@ market, with a slope of `1e30` in the exponent for the first rate.
 The exponential rounds to zero. Its sensitivity remains measurable
 and is checked independently by combining the factors in log space.
 The ordinary benchmark has no such term.
+
+### Conditional payment ratios
+
+Run `adjointforge_packed_exposure_benchmark --ratios` to compare all,
+alternating and no exercised paths for 257 conditional payments on 4,099
+paths. Each payment divides an amount by an active basis times a factor
+cycling through 1, 2, 4 and 8. The alternating case mixes zero and nonzero
+seeds within each SIMD block. Each call checks the price and all three
+derivatives against the sum of reciprocal factors. The interpreter and
+JIT rows use one and four workers. Add `--smoke` for 67 paths and one sample.

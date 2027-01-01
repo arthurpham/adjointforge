@@ -347,18 +347,28 @@ class Encoder {
         return dest;
     }
 
+    Byte positiveZero(Byte pinned = count) {
+        const Index slot = nodeCount_ + 1;
+        auto r = find(adjoints, slot);
+        if (r == count) {
+            r = victim(pinned);
+            registers(bitXor, r, r, r);
+            cache_[r] = {key(adjoints, slot), ++tick_};
+        }
+        return r;
+    }
+
     // Updating an adjoint invalidates its previous register. We already
     // located it as either the right or left operand of the arithmetic.
     // Preserve +0 arithmetic, including the sign of a first -0 term.
     void accumulate(Index dest, Byte term, bool reset = false) {
-        if (reset && compactAvx) {
+        if (reset) {
             // Keep the read-only zero available for subsequent first writes.
-            const auto zero = read(adjoints, nodeCount_ + 1, term);
+            const auto zero = positiveZero(term);
             registers(plus, term, zero, term);
             store(term, adjoints, dest);
         } else {
-            const auto prior = reset ? nodeCount_ + 1 : dest;
-            store(apply<true>(plus, term, adjoints, prior), adjoints, dest);
+            store(apply<true>(plus, term, adjoints, dest), adjoints, dest);
         }
     }
 
@@ -367,12 +377,17 @@ class Encoder {
         // start at +0 and addition or subtraction from such a sum cannot
         // produce -0 under round-to-nearest with gradual underflow.
         // Keep the first addition of every raw product, including -0.
-        if (compactAvx && reset && opcode == plus && incoming_ != count &&
-            forwardTo_ && dest == forwardTo_) {
-            outgoing_ = incoming_;
-            return;
+        if (compactAvx && reset && opcode == plus && incoming_ != count) {
+            if (forwardTo_ && dest == forwardTo_) {
+                outgoing_ = incoming_;
+                return;
+            }
+            if (dest < p_.inputs && slots_->singleInput(dest)) {
+                memory(0x11, incoming_, adjoints, dest);
+                return;
+            }
         }
-        const auto old = read(adjoints, reset ? nodeCount_ + 1 : dest);
+        const auto old = reset ? positiveZero() : read(adjoints, dest);
         // The update consumes the previous sum. The seed has
         // another logical name, even when physical slots are recycled.
         if (!reset) cache_[old] = {};
